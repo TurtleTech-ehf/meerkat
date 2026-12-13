@@ -75,7 +75,7 @@
 
   const installOptions = [
     {
-      title: 'GitHub Action (weekly)',
+      title: 'GitHub Actions step',
       lines: [
         { text: '# .github/workflows/update_stats.yml', type: 'comment' as const },
         { text: '- uses: TurtleTech-ehf/meerkat@v1', type: 'cmd' as const },
@@ -84,10 +84,10 @@
       ],
     },
     {
-      title: 'Python (stdlib-only)',
+      title: 'Python and Git',
       lines: [
-        { text: '# zero third-party dependencies (Python 3.11+)', type: 'comment' as const },
-        { text: 'pip install meerkat-stats', type: 'cmd' as const },
+        { text: '# Python 3.11+ in an active environment', type: 'comment' as const },
+        { text: 'python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@9be1bfcc7a7ddeca37c50eb92056c98457bee79e', type: 'cmd' as const },
         { text: 'meerkat fetch --config meerkat.toml', type: 'cmd' as const },
       ],
     },
@@ -102,7 +102,7 @@
     {
       title: 'Portfolio Rollup',
       lines: [
-        { text: '# deduplicate shared DOIs across your fleet', type: 'comment' as const },
+        { text: '# count each shared paper once', type: 'comment' as const },
         { text: 'meerkat rollup --manifest rollup.toml', type: 'cmd' as const },
       ],
     },

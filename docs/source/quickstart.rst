@@ -1,11 +1,13 @@
 Quickstart
 ==========
 
-Install from PyPI (zero third-party dependencies, Python 3.11+):
+Use Python 3.11 or later and Git. In an active Python environment, install
+the public source revision and check the command line help.
 
 .. code-block:: bash
 
-   pip install meerkat-stats
+   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@9be1bfcc7a7ddeca37c50eb92056c98457bee79e
+   meerkat --help
 
 Create ``meerkat.toml`` in your repository root:
 
@@ -38,7 +40,17 @@ Create ``meerkat.toml`` in your repository root:
    svg_doc_path = "/_static/adoption_summary.svg"
    page = "docs/orgmode/stats.org"
 
-Run locally or schedule weekly in GitHub Actions:
+Generate the report from the directory containing the configuration.
+
+.. code-block:: bash
+
+   meerkat fetch --config meerkat.toml
+
+Open the page under ``docs/orgmode/`` and check the totals against the JSON
+under ``docs/source/_static/``. To compare several projects, see :doc:`rollups`.
+
+To run the same command in GitHub Actions, add this step to a job that
+checks out the repository.
 
 .. code-block:: yaml
 
