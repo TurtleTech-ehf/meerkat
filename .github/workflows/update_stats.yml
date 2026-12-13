@@ -1,0 +1,27 @@
+name: Update adoption statistics
+
+on:
+  schedule:
+    # Weekly on Sunday at 05:15 UTC
+    - cron: "15 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-stats
+  cancel-in-progress: false
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./
+        with:
+          config: meerkat.toml
+          commit: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
