@@ -6,6 +6,10 @@ author = "TurtleTech ehf."
 release = "0.2.0"
 
 extensions = []
+if importlib.util.find_spec("myst_parser") is not None:
+    extensions.append("myst_parser")
+if importlib.util.find_spec("sphinx_sitemap") is not None:
+    extensions.append("sphinx_sitemap")
 exclude_patterns = ["_build"]
 html_static_path = ["_static"]
 html_css_files = ["meerkat.css"]
