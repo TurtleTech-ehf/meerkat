@@ -3,42 +3,54 @@
     "name": "eOn",
     "url": "https://eondocs.org/stats.html",
     "repo": "https://github.com/TheochemUI/eOn",
-    "description": "Long-timescale atomistic kinetics engine with C++20 method-aware citations (120k+ downloads, 135 scholarly citations)."
+    "description": "Simulates rare events and transitions between atomic structures."
   },
   {
     "name": "GPRidge",
-    "url": "https://gpridge.rgoswami.me/stats.html",
+    "url": "https://gpridge.rgoswami.me/",
     "repo": "https://github.com/TheochemUI/gpridge",
-    "description": "Gaussian-process accelerated NEB & dimer saddle searches with Zenodo & arXiv/JCTC citation tracking."
+    "description": "Finds transition states with Gaussian process models."
   },
   {
     "name": "rgpot",
-    "url": "https://rgpot.rgoswami.me/stats.html",
+    "url": "https://rgpot.rgoswami.me/",
     "repo": "https://github.com/OmniPotentRPC/rgpot",
-    "description": "Cap'n Proto RPC potential energy surfaces across crates.io and PyPI (23k+ downloads) with Metatomic hooks."
+    "description": "Connects simulation codes to potential energy models in several languages."
   },
   {
     "name": "d-SEAMS",
-    "url": "https://docs.dseams.info/stats.html",
+    "url": "https://docs.dseams.info/",
     "repo": "https://github.com/d-SEAMS/seams-core",
-    "description": "Deferred structural elucidation for molecular simulations with C++20 & Python runtime citations (CHILL+, Franzblau rings)."
+    "description": "Identifies water and ice structures in molecular simulations."
   },
   {
     "name": "anneal",
     "url": "https://anneal.rgoswami.me/stats.html",
     "repo": "https://github.com/HaoZeke/anneal",
-    "description": "Typed simulated-annealing algebra in Rust & Python with crates.io, PyPI, and Zenodo tracking."
+    "description": "Implements simulated annealing in Rust and Python."
   },
   {
     "name": "rsx",
     "url": "https://rsx.rgoswami.me/stats.html",
-    "repo": "https://github.com/HaoZeke/rsx-rs",
-    "description": "Reaction-space exploration CLI and Rust crate with weekly crates.io, GitHub, and Crossref/OpenAlex snapshots."
+    "repo": "https://github.com/rgbiotools/rsx-rs",
+    "description": "Explores chemical reaction paths with a command line tool and Rust library."
   },
   {
     "name": "Snapper",
     "url": "https://snapper.turtletech.us/docs/stats.html",
     "repo": "https://github.com/TurtleTech-ehf/snapper",
-    "description": "Format-aware semantic line break formatter for academic writing tracked across crates.io and GitHub Releases."
+    "description": "Formats prose with one sentence per line while preserving markup."
+  },
+  {
+    "name": "rgpycrumbs",
+    "url": "https://rgpycrumbs.rgoswami.me/stats.html",
+    "repo": "https://github.com/HaoZeke/rgpycrumbs",
+    "description": "Provides reusable tools for computational research workflows."
+  },
+  {
+    "name": "chemparseplot",
+    "url": "https://chemparseplot.rgoswami.me/stats.html",
+    "repo": "https://github.com/HaoZeke/chemparseplot",
+    "description": "Parses and plots results from computational chemistry programs."
   }
 ]

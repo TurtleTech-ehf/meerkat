@@ -39,13 +39,14 @@
 
 <main>
   <header>
-    <span class="label">Community mob</span>
+    <span class="label">Community</span>
     <h1>Meerkat in the wild.</h1>
-    <p>Open-source and scientific software publishing transparent weekly adoption metrics and method-aware runtime citations with zero runtime telemetry.</p>
+    <p>Explore public reports and documentation for open-source software.</p>
   </header>
 
   <section id="directory">
-    <h2>Onboarded projects</h2>
+    <h2>Projects</h2>
+    <p><a href="https://research.rgoswami.me/software/stats/">Compare research software projects</a> by downloads, citations or GitHub stars.</p>
     <ul>
       {#each projects as site (site.url)}
         <li>
@@ -83,7 +84,7 @@
     <p>
       Using Meerkat on your docs or scientific package? Open a pull request editing
       <a href={repo + '/edit/main/site-svelte/src/lib/community.json'}><code>site-svelte/src/lib/community.json</code></a>
-      with your project name, public <code>/stats</code> URL, repository URL, and a one-line summary.
+      with your project name, public report or documentation URL, repository URL, and a one-line summary.
     </p>
   </section>
 
@@ -109,7 +110,7 @@
   h2 { font-size: clamp(1.6rem, 3.5vw, 2.2rem); margin: 0 0 .8rem; }
   p { color: var(--text); max-width: 65ch; font-size: 1.08rem; line-height: 1.55; }
   section { border-top: 1px solid color-mix(in srgb, var(--text) 18%, transparent); padding: 2.2rem 0; }
-  ul { margin: 1.2rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0 2rem; list-style: none; }
+  ul { margin: 1.2rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 0 2rem; list-style: none; }
   li { border-top: 1px solid color-mix(in srgb, var(--text) 16%, transparent); }
   li a { display: grid; padding: 1rem 0; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .65rem; text-decoration: none; color: var(--text-muted); }
   strong { color: var(--primary); font-size: 1.12rem; }
@@ -117,9 +118,11 @@
   .arrow { grid-column: 2; grid-row: 1 / 3; align-self: center; color: var(--accent); font-size: 1.35rem; }
   .pair, .formats { display: flex; align-items: center; gap: .8rem 1rem; flex-wrap: wrap; }
   .pair { justify-content: space-between; }
-  button { cursor: pointer; min-height: 44px; color: var(--primary); font: 600 .95rem inherit; border: 1.5px solid var(--primary); background: transparent; padding: .45em 1em; border-radius: 2rem; }
+  button { cursor: pointer; min-height: 44px; color: var(--primary); font: inherit; font-weight: 600; border: 1.5px solid var(--primary); background: transparent; padding: .45em 1em; border-radius: 2rem; }
   button:hover, .formats [aria-pressed=true] { color: var(--on-primary); background: var(--primary); }
   pre { background: var(--code-bg); color: var(--code-text); border-radius: .6rem; margin: 1.2rem 0; padding: 1.2rem; font: .88rem/1.6 'JetBrains Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  a, code { overflow-wrap: anywhere; }
+  button:focus-visible, a:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
   a { color: var(--primary); font-weight: 600; }
   .back { display: inline-block; margin-top: 1rem; }
   .status:not(:empty) { position: fixed; bottom: 1rem; inset-inline: 5%; width: fit-content; max-width: 90%; margin: auto; padding: .65rem 1.4rem; background: var(--text); color: var(--bg); border-radius: 1rem; pointer-events: none; }
