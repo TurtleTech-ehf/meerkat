@@ -18,3 +18,4 @@ with **zero runtime telemetry**.
    citations
    antics
    rollups
+   stats
