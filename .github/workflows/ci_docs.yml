@@ -1,0 +1,82 @@
+name: Build and Deploy Site
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check ttech-ui access
+        id: ui
+        env:
+          TTECH_UI_TOKEN: ${{ secrets.TTECH_UI_TOKEN }}
+        run: |
+          if [ -n "$TTECH_UI_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::TTECH_UI_TOKEN is not available; building Sphinx docs only"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.ui.outputs.available == 'true'
+        with:
+          repository: TurtleTech-ehf/ttech-ui
+          token: ${{ secrets.TTECH_UI_TOKEN }}
+          path: ttech-ui
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        if: steps.ui.outputs.available == 'true'
+        with:
+          node-version: 22
+
+      - name: Install Python and Sphinx docs dependencies
+        run: |
+          pip install -e . sphinx shibuya myst-parser sphinx-sitemap
+
+      - name: Build landing page, docs, and assemble site
+        if: steps.ui.outputs.available == 'true'
+        env:
+          TTECH_UI_DIR: ${{ github.workspace }}/ttech-ui
+        run: |
+          cd site-svelte
+          npm install --legacy-peer-deps --no-audit --no-fund
+          cd ..
+          bash scripts/assemble_site.sh
+
+      - name: Build docs only (no ttech-ui secret)
+        if: steps.ui.outputs.available != 'true'
+        run: |
+          sphinx-build -b html docs/source docs/build
+          mkdir -p dist
+          cp -r docs/build dist/docs
+
+      - name: Deploy to Cloudflare Pages
+        if: env.DEPLOY == 'true' && steps.ui.outputs.available == 'true' && secrets.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: >-
+          npx --yes wrangler@4 pages deploy dist/
+          --project-name=meerkat --branch=main --commit-dirty=true
