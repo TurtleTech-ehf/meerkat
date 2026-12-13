@@ -19,6 +19,7 @@ html_baseurl = "https://meerkat.turtletech.us/docs/"
 
 if importlib.util.find_spec("shibuya") is not None:
     html_theme = "shibuya"
+    html_theme_options = {"accent_color": "jade"}
 else:
     html_theme = "alabaster"
     html_theme_options = {

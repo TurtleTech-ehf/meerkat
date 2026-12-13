@@ -1,35 +1,43 @@
-:root {
-  --mk-bg: #fdfbf6;
-  --mk-surface: #f6efe2;
-  --mk-primary: #114232;
-  --mk-accent: #c7622b;
-  --mk-ink: #1d261f;
+/* Let Shibuya switch text, surfaces, code and controls as one palette. */
+html[data-accent-color="jade"] {
+  --sy-c-background: #fdfbf6;
+  --sy-c-heading: #133e31;
+  --sy-c-light: #52635c;
+  --sy-c-link: #12634e;
+  --sy-c-link-hover: #84411e;
+  --accent-9: #12634e;
 }
-body {
-  background: var(--mk-bg);
-  color: var(--mk-ink);
-  font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, sans-serif;
+
+html.dark[data-accent-color="jade"] {
+  --sy-c-background: #121d19;
+  --sy-c-heading: #f3f8f2;
+  --sy-c-light: #bccbc5;
+  --sy-c-link: #7de2ba;
+  --sy-c-link-hover: #ffbf8f;
+  --accent-9: #7de2ba;
 }
-div.sphinxsidebar {
-  background: var(--mk-surface);
-  border-right: 1px solid rgba(17, 66, 50, 0.14);
+
+.yue .highlight pre,
+.yue .highlight pre [data-line] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
+
+.yue :is(a, code, .pre) {
+  overflow-wrap: anywhere;
+}
+
+.yue code .pre {
+  white-space: normal;
+}
+
+:focus-visible {
+  outline: 2px solid var(--sy-c-link, currentColor);
+  outline-offset: 3px;
+}
+
 div.sphinxsidebar img.logo {
   max-width: 148px;
   border-radius: 50%;
-}
-h1, h2, h3 {
-  color: var(--mk-primary);
-}
-a {
-  color: var(--mk-primary);
-}
-a:hover {
-  color: var(--mk-accent);
-}
-pre {
-  background: #0d1f14;
-  color: #e6efe9;
-  border-radius: 8px;
-  padding: 0.9rem 1.1rem;
 }
