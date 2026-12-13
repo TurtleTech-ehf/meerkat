@@ -89,3 +89,51 @@ format = "org"
     assert "<details>" in page
     assert "https://antics-api.turtletech.us/d/tok1/widget?sig=abc" in page
     assert 'loading="lazy"' in page
+
+
+def test_table_rows_never_contain_unescaped_pipe_in_cells(tmp_path: Path) -> None:
+    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path.write_text(
+        """
+schema_version = 1
+
+[project]
+name = "Demo"
+slug = "demo"
+repo = "TheochemUI/eOn"
+
+[registries]
+crates = ["rsxcore"]
+pypi = ["pyrsx"]
+conda_forge = ["eon"]
+
+[output]
+format = "org"
+""",
+        encoding="utf-8",
+    )
+    cfg = load_project_config(cfg_path)
+    fixtures = {
+        "https://crates.io/api/v1/crates/rsxcore": {
+            "crate": {"max_stable_version": "0.3.1", "downloads": 100, "recent_downloads": 10},
+            "versions": [1, 2],
+        },
+        "https://pypi.org/pypi/pyrsx/json": {"info": {"version": "0.3.1"}, "releases": {"0.3.1": []}},
+        "https://pypistats.org/api/packages/pyrsx/recent": {"data": {"last_month": 50}},
+        "https://pypistats.org/api/packages/pyrsx/overall?mirrors=false": {"data": []},
+        "https://api.anaconda.org/package/conda-forge/eon": {
+            "latest_version": "2.9.0",
+            "versions": ["2.9.0"],
+            "files": [{"ndownloads": 10, "attrs": {"subdir": "linux-64"}}],
+        },
+        "https://api.github.com/repos/TheochemUI/eOn": {"stargazers_count": 5},
+        "https://api.github.com/repos/TheochemUI/eOn/releases?per_page=100": [],
+        "https://api.github.com/repos/TheochemUI/eOn/contributors?per_page=100": [],
+    }
+    run_fetch(cfg, fetcher=lambda u, _h, _t: fixtures.get(u), now_utc="2026-12-13T08:00:00Z")
+    page = (tmp_path / "docs/orgmode/stats.org").read_text(encoding="utf-8")
+    table_lines = [ln for ln in page.splitlines() if ln.startswith("| ") and "Channel" not in ln]
+    assert len(table_lines) == 4
+    for ln in table_lines:
+        # 5 columns -> 6 pipe delimiters
+        assert ln.count("|") == 6, ln

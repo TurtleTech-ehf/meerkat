@@ -17,7 +17,7 @@ def _channel_rows(stats: dict[str, Any]) -> list[dict[str, str]]:
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
                 "downloads": f"{int(info.get('downloads', 0)):,}",
-                "notes": f"{int(info.get('recent_downloads', 0)):,} (90d) | {int(info.get('versions', 0))} versions",
+                "notes": f"{int(info.get('recent_downloads', 0)):,} (90d), {int(info.get('versions', 0))} versions",
             }
         )
     for name, info in stats.get("pypi", {}).items():
@@ -28,14 +28,14 @@ def _channel_rows(stats: dict[str, Any]) -> list[dict[str, str]]:
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
                 "downloads": f"{int(info.get('downloads', 0)):,}",
-                "notes": f"{int(info.get('last_month', 0)):,} (30d) | {int(info.get('releases', 0))} releases",
+                "notes": f"{int(info.get('last_month', 0)):,} (30d), {int(info.get('releases', 0))} releases",
             }
         )
     for name, info in stats.get("conda_forge", {}).items():
         plats = ", ".join(info.get("platforms", [])[:4])
         note = f"{int(info.get('versions', 0))} versions"
         if plats:
-            note = f"{note} | {plats}"
+            note = f"{note} ({plats})"
         rows.append(
             {
                 "channel": "conda-forge",
