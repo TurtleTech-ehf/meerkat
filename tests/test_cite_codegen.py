@@ -1,0 +1,271 @@
+"""Compile-and-run smoke tests for C++20, Rust, and Python runtime citation codegen."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from adoption_stats.cite_codegen import (
+    check_citations,
+    generate_cpp_header,
+    generate_python_module,
+    generate_rust_module,
+)
+from adoption_stats.config import CitationsConfig, load_citations_config
+
+SAMPLE_TOML = """
+schema_version = 1
+
+[meta]
+software = "DemoSim"
+slug = "demosim"
+env_disable = "DEMOSIM_NO_CITE"
+bibtex_filename = "demosim_citations.bib"
+
+[[entries]]
+key = "base"
+label = "DemoSim"
+own = true
+always = true
+doi = "10.1000/demosim.2026"
+citation = "Author et al., J. Comp. Chem. (2026)"
+bibtex = '''@article{demosim2026,
+  author = {Author, A.},
+  title  = {DemoSim},
+  year   = {2026},
+  doi    = {10.1000/demosim.2026}
+}'''
+
+[[entries]]
+key = "gpr_dimer"
+label = "GPR-Dimer"
+own = true
+always = false
+trigger = "saddle.method = gpr_dimer"
+doi = "10.1063/5.0251754"
+citation = "Goswami et al., JCTC (2025)"
+bibtex = '''@article{goswami2025gpr,
+  author = {Goswami, Rohit},
+  title  = {GPR-Dimer},
+  year   = {2025},
+  doi    = {10.1063/5.0251754}
+}'''
+
+[[entries]]
+key = "lbfgs"
+label = "L-BFGS"
+own = false
+always = false
+trigger = "optimizer = lbfgs"
+doi = "10.1007/BF01589116"
+citation = "Liu and Nocedal, Math. Program. 45, 503 (1989)"
+bibtex = '''@article{liu1989lbfgs,
+  author = {Liu, Dong C. and Nocedal, Jorge},
+  title  = {On the limited memory BFGS method},
+  year   = {1989},
+  doi    = {10.1007/BF01589116}
+}'''
+"""
+
+
+def _load_sample(tmp_path: Path) -> CitationsConfig:
+    p = tmp_path / "citations.toml"
+    p.write_text(SAMPLE_TOML, encoding="utf-8")
+    return load_citations_config(p)
+
+
+def test_check_citations_validates_syntax_and_online_doi(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    assert check_citations(cfg, online=False) == []
+    errs = check_citations(
+        cfg,
+        online=True,
+        fetcher=lambda u, _h, _t: {"message": {}} if "5.0251754" in u else None,
+    )
+    assert len(errs) == 2
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+def test_cpp20_codegen_compiles_and_executes(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    hdr = tmp_path / "citations_registry.hpp"
+    hdr.write_text(generate_cpp_header(cfg), encoding="utf-8")
+
+    driver = tmp_path / "main.cpp"
+    driver.write_text(
+        """
+#include "citations_registry.hpp"
+#include <cassert>
+#include <filesystem>
+#include <sstream>
+
+int main(int /*argc*/, char** argv) {
+    using namespace demosim_cite;
+    // Duplicate calls must deduplicate
+    please_cite(CiteKey::Lbfgs);
+    please_cite(CiteKey::GprDimer);
+    please_cite(CiteKey::Lbfgs);
+
+    auto active = Registry::instance().active_entries();
+    assert(active.size() == 3);
+    // Always-on base entry comes first
+    assert(active[0]->key == "base");
+    assert(active[1]->key == "gpr_dimer");
+    assert(active[2]->key == "lbfgs");
+
+    std::filesystem::path run_dir(argv[1]);
+    std::ostringstream err;
+    emit_citations(err, run_dir, false);
+    const std::string text = err.str();
+    assert(text.find("[DemoSim]") != std::string::npos);
+    assert(text.find("[GPR-Dimer]") != std::string::npos);
+    assert(text.find("[L-BFGS]") != std::string::npos);
+    assert(std::filesystem::exists(run_dir / "demosim_citations.bib"));
+
+    // Suppressed run produces nothing
+    std::ostringstream quiet;
+    emit_citations(quiet, {}, true);
+    assert(quiet.str().empty());
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    binary = tmp_path / "test_cite_cpp"
+    subprocess.run(
+        [
+            "g++",
+            "-std=c++20",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(driver),
+            "-I",
+            str(tmp_path),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    clean_env = {k: v for k, v in os.environ.items() if "NO_CITE" not in k}
+    subprocess.run([str(binary), str(run_dir)], check=True, env=clean_env)
+    bib = (run_dir / "demosim_citations.bib").read_text(encoding="utf-8")
+    assert "@article{demosim2026" in bib
+    assert "@article{goswami2025gpr" in bib
+    assert "@article{liu1989lbfgs" in bib
+
+
+@pytest.mark.skipif(shutil.which("rustc") is None, reason="rustc not installed")
+def test_rust_codegen_compiles_and_passes_unit_tests(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    mod = tmp_path / "citations_registry.rs"
+    mod.write_text(
+        generate_rust_module(cfg)
+        + """
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedup_order_and_bibtex() {
+        reset();
+        cite(CiteKey::Lbfgs);
+        cite(CiteKey::GprDimer);
+        cite(CiteKey::Lbfgs);
+        let active = active_entries();
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[0].key, "base");
+        assert_eq!(active[1].key, "gpr_dimer");
+        assert_eq!(active[2].key, "lbfgs");
+        let banner = format_banner(None);
+        assert!(banner.contains("[DemoSim]"));
+        assert!(banner.contains("[GPR-Dimer]"));
+        assert!(banner.contains("[L-BFGS]"));
+        let bib = format_bibtex();
+        assert!(bib.contains("@article{demosim2026"));
+        assert!(bib.contains("@article{goswami2025gpr"));
+        assert!(is_suppressed(true));
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    test_bin = tmp_path / "test_cite_rs"
+    subprocess.run(
+        ["rustc", "--edition=2021", "--test", str(mod), "-o", str(test_bin)],
+        check=True,
+    )
+    subprocess.run([str(test_bin)], check=True)
+
+
+def test_python_codegen_atexit_and_pytest_suppression(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    py_mod = tmp_path / "_citations_registry.py"
+    py_mod.write_text(generate_python_module(cfg), encoding="utf-8")
+
+    # Subprocess with cite() called -> emits once on atexit
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if "NO_CITE" not in k and k != "PYTEST_CURRENT_TEST"
+    }
+    clean_env["PYTHONPATH"] = str(tmp_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import _citations_registry as c; "
+                "c.enable_atexit_citations(); "
+                "c.cite('gpr_dimer'); c.cite('gpr_dimer'); "
+                f"c.write_bibtex({str(tmp_path / 'out.bib')!r})"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env=clean_env,
+        check=True,
+    )
+    assert "[DemoSim]" in proc.stderr
+    assert "[GPR-Dimer]" in proc.stderr
+    assert "[L-BFGS]" not in proc.stderr
+    assert "@article{goswami2025gpr" in (tmp_path / "out.bib").read_text(encoding="utf-8")
+
+    # Subprocess with NO_CITE=1 -> silent stderr
+    quiet_env = dict(clean_env, DEMOSIM_NO_CITE="1")
+    proc_quiet = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import _citations_registry as c; c.enable_atexit_citations(); c.cite('gpr_dimer')",
+        ],
+        capture_output=True,
+        text=True,
+        env=quiet_env,
+        check=True,
+    )
+    assert proc_quiet.stderr == ""
+
+    # Subprocess with PYTEST_CURRENT_TEST set -> silent stderr
+    pytest_env = dict(clean_env, PYTEST_CURRENT_TEST="tests/test_x.py::test_y")
+    proc_pytest = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import _citations_registry as c; c.enable_atexit_citations(); c.cite('gpr_dimer')",
+        ],
+        capture_output=True,
+        text=True,
+        env=pytest_env,
+        check=True,
+    )
+    assert proc_pytest.stderr == ""

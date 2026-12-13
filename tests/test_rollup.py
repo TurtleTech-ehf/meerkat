@@ -1,0 +1,100 @@
+"""Tests for scoped rollups and unique-DOI citation deduplication."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from adoption_stats.config import load_rollup_config
+from adoption_stats.rollup import run_rollup
+
+
+def test_rollup_deduplicates_shared_own_dois(tmp_path: Path) -> None:
+    manifest = tmp_path / "research-rollup.toml"
+    manifest.write_text(
+        """
+schema_version = 1
+
+[rollup]
+title = "Research Software Adoption"
+scope = "research.rgoswami.me"
+description = "Scientific computing and RSE packages."
+
+[output]
+format = "hugo"
+json = "data/adoption_rollup.json"
+svg = "static/img/adoption_rollup.svg"
+page = "content/software/stats.md"
+
+[[projects]]
+name = "eOn"
+slug = "eon"
+stats_json_url = "https://eondocs.org/_static/stats.json"
+docs_url = "https://eondocs.org"
+
+[[projects]]
+name = "GPRidge"
+slug = "gpridge"
+stats_json_url = "https://gpridge.rgoswami.me/_static/stats.json"
+docs_url = "https://gpridge.rgoswami.me"
+""",
+        encoding="utf-8",
+    )
+
+    shared_doi = "10.1063/5.0251754"
+    payloads: dict[str, Any] = {
+        "https://eondocs.org/_static/stats.json": {
+            "updated_utc": "2026-12-13T06:00:00Z",
+            "totals": {"all_downloads": 1200},
+            "github": {"stars": 50, "url": "https://github.com/TheochemUI/eOn"},
+            "scholarly": {
+                "works": [
+                    {"doi": "10.1088/0965-0393/22/5/055002", "own": True, "citations": 155},
+                    {"doi": shared_doi, "own": True, "citations": 12},
+                ]
+            },
+            "antics": {
+                "visitor_days": 300,
+                "pageviews": 900,
+                "dashboard_url": "https://antics-api.turtletech.us/d/eon",
+            },
+        },
+        "https://gpridge.rgoswami.me/_static/stats.json": {
+            "updated_utc": "2026-12-13T06:00:00Z",
+            "totals": {"all_downloads": 400},
+            "github": {"stars": 25, "url": "https://github.com/TheochemUI/gpr_optim"},
+            "scholarly": {
+                "works": [
+                    {"doi": shared_doi, "own": True, "citations": 14},
+                ]
+            },
+            "antics": {
+                "visitor_days": 80,
+                "pageviews": 210,
+                "dashboard_url": "https://antics-api.turtletech.us/d/gpr",
+            },
+        },
+    }
+
+    cfg = load_rollup_config(manifest)
+    res = run_rollup(
+        cfg,
+        fetcher=lambda u, _h, _t: payloads.get(u),
+        now_utc="2026-12-13T07:00:00Z",
+    )
+
+    assert res["totals"]["all_downloads"] == 1600
+    assert res["totals"]["stars"] == 75
+    # Unique DOIs: 155 + max(12, 14) = 169 (not 181!)
+    assert res["totals"]["unique_doi_count"] == 2
+    assert res["totals"]["citations"] == 169
+    assert res["totals"]["antics_visitor_days"] == 380
+    assert res["totals"]["antics_pageviews"] == 1110
+
+    written_json = json.loads((tmp_path / "data/adoption_rollup.json").read_text(encoding="utf-8"))
+    assert written_json["totals"]["citations"] == 169
+    page = (tmp_path / "content/software/stats.md").read_text(encoding="utf-8")
+    assert 'title: "Research Software Adoption"' in page
+    assert "eOn" in page and "GPRidge" in page
+    assert (tmp_path / "static/img/adoption_rollup.svg").exists()
