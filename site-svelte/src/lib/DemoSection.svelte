@@ -1,58 +1,25 @@
 <script lang="ts">
-  type ProjectPreset = {
-    id: string;
-    name: string;
-    tagline: string;
-    downloads: number;
-    citations: number;
-    stars: number;
-    channels: { label: string; count: number; color: string }[];
-    toml: string;
-  };
+  import portfolio from './portfolio.json';
 
-  const presets: ProjectPreset[] = [
-    {
-      id: 'eon',
-      name: 'eOn',
-      tagline: 'C++20 / Python kinetics engine (conda-forge + PyPI + GitHub + Zenodo)',
-      downloads: 120856,
-      citations: 135,
-      stars: 112,
-      channels: [
-        { label: 'conda-forge', count: 114401, color: '#114232' },
-        { label: 'GitHub Releases', count: 3683, color: '#2b7a5b' },
-        { label: 'PyPI (pyeonclient)', count: 2532, color: '#c7622b' },
-        { label: 'Zenodo', count: 240, color: '#d89b5b' },
-      ],
+  const samples: Record<string, { tagline: string; toml: string }> = {
+    eon: {
+      tagline: 'Rare events and long timescales in atomistic simulations',
       toml: `schema_version = 1\n\n[project]\nname = "eOn"\nslug = "eon"\nrepo = "TheochemUI/eOn"\ncitations_file = "citations.toml"\n\n[registries]\nconda_forge = ["eon"]\npypi = ["pyeonclient"]\n\n[antics]\nmode = "dashboard"\ndomain = "eondocs.org"\nembed = false`,
     },
-    {
-      id: 'rgpot',
-      name: 'rgpot',
-      tagline: 'Rust + C++ + Python RPC potentials (crates.io + PyPI)',
-      downloads: 23992,
-      citations: 0,
-      stars: 19,
-      channels: [
-        { label: 'crates.io (rgpot-core)', count: 14820, color: '#114232' },
-        { label: 'PyPI (rgpot)', count: 9172, color: '#c7622b' },
-      ],
-      toml: `schema_version = 1\n\n[project]\nname = "rgpot"\nslug = "rgpot"\nrepo = "OmniPotentRPC/rgpot"\ncitations_file = "citations.toml"\n\n[registries]\ncrates = ["rgpot-core"]\npypi = ["rgpot"]`,
-    },
-    {
-      id: 'dseams',
-      name: 'd-SEAMS',
-      tagline: 'Ice & water structure engine (PyPI + Zenodo + 3 JCIM/PCCP/JCP DOIs)',
-      downloads: 6875,
-      citations: 21,
-      stars: 118,
-      channels: [
-        { label: 'PyPI (pydseamslib)', count: 6420, color: '#114232' },
-        { label: 'Zenodo Archive', count: 455, color: '#c7622b' },
-      ],
+    'seams-core': {
+      tagline: 'Water and ice structures in molecular simulations',
       toml: `schema_version = 1\n\n[project]\nname = "d-SEAMS"\nslug = "seams-core"\nrepo = "d-SEAMS/seams-core"\ncitations_file = "citations.toml"\n\n[registries]\npypi = ["pydseamslib"]`,
     },
-  ];
+    rsx: {
+      tagline: 'Reaction paths in chemical systems',
+      toml: `schema_version = 1\n\n[project]\nname = "rsx"\nslug = "rsx"\nrepo = "rgbiotools/rsx-rs"\ncitations_file = "citations.toml"\n\n[registries]\ncrates = ["rsxcore", "rsx-cli"]\npypi = ["pyrsx"]`,
+    },
+  };
+  const presets = portfolio.reports.flatMap(report => {
+    const sample = samples[report.id];
+    if (!sample || !report.channels || !report.updated || !report.source) return [];
+    return [{ ...report, ...sample, channels: report.channels, date: report.updated.slice(0, 10) }];
+  });
 
   type MethodSpec = {
     key: string;
@@ -149,45 +116,45 @@
 </script>
 
 <div class="demo-shell">
-  <div class="tab-bar" role="tablist" aria-label="Meerkat interactive demo">
-    <button type="button" role="tab" aria-selected={activeTab === 'stats'} class:active={activeTab === 'stats'} onclick={() => (activeTab = 'stats')}>
-      1. Zero-Telemetry /stats Snapshot
+  <div class="tab-bar" role="group" aria-label="Meerkat interactive demo">
+    <button type="button" aria-pressed={activeTab === 'stats'} class:active={activeTab === 'stats'} onclick={() => (activeTab = 'stats')}>
+      Project reports
     </button>
-    <button type="button" role="tab" aria-selected={activeTab === 'cite'} class:active={activeTab === 'cite'} onclick={() => (activeTab = 'cite')}>
-      2. Method-Aware please_cite Codegen
+    <button type="button" aria-pressed={activeTab === 'cite'} class:active={activeTab === 'cite'} onclick={() => (activeTab = 'cite')}>
+      Citation examples
     </button>
   </div>
 
   {#if activeTab === 'stats'}
     <div class="panel">
-      <div class="pill-row">
+      <div class="pill-row" role="group" aria-label="Project">
         {#each presets as item}
-          <button type="button" class="pill" class:selected={item.id === preset.id} onclick={() => (selectedPresetId = item.id)}>
+          <button type="button" class="pill" aria-pressed={item.id === preset.id} class:selected={item.id === preset.id} onclick={() => (selectedPresetId = item.id)}>
             {item.name}
           </button>
         {/each}
       </div>
 
       <div class="split-grid">
-        <div class="preview-card">
+        <div class="preview-card" aria-live="polite">
           <div class="card-head">
-            <h3>{preset.name} · Adoption Snapshot</h3>
-            <span class="badge-zero">0 bytes telemetry</span>
+            <h3>{preset.name}</h3>
+            <time class="badge-zero" datetime={preset.date}>{preset.date}</time>
           </div>
           <p class="tagline">{preset.tagline}</p>
 
           <div class="kpi-row">
             <div class="kpi">
-              <span class="kpi-val">{preset.downloads.toLocaleString()}</span>
-              <span class="kpi-lbl">Tracked Downloads</span>
+              <span class="kpi-val">{preset.downloads.toLocaleString('en-US')}</span>
+              <span class="kpi-lbl">Downloads</span>
             </div>
             <div class="kpi">
-              <span class="kpi-val">{preset.citations.toLocaleString()}</span>
-              <span class="kpi-lbl">Scholarly Citations</span>
+              <span class="kpi-val">{preset.citations.toLocaleString('en-US')}</span>
+              <span class="kpi-lbl">Citations</span>
             </div>
             <div class="kpi">
-              <span class="kpi-val">{preset.stars.toLocaleString()}</span>
-              <span class="kpi-lbl">GitHub Stars</span>
+              <span class="kpi-val">{preset.stars.toLocaleString('en-US')}</span>
+              <span class="kpi-lbl">GitHub stars</span>
             </div>
           </div>
 
@@ -196,18 +163,19 @@
               <div class="bar-row">
                 <div class="bar-meta">
                   <span>{ch.label}</span>
-                  <strong>{ch.count.toLocaleString()}</strong>
+                  <strong>{ch.count.toLocaleString('en-US')}</strong>
                 </div>
                 <div class="bar-track">
-                  <div class="bar-fill" style="width: {Math.max(6, Math.round((ch.count / maxChannel) * 100))}%; background: {ch.color};"></div>
+                  <div class="bar-fill" style:width={100 * ch.count / maxChannel + '%'}></div>
                 </div>
               </div>
             {/each}
           </div>
+          <a href={preset.source}>Source report (JSON) <span aria-hidden="true">↗</span></a>
         </div>
 
         <div class="code-card">
-          <div class="code-title">meerkat.toml</div>
+          <div class="code-title">Example meerkat.toml</div>
           <pre><code>{preset.toml}</code></pre>
         </div>
       </div>
@@ -220,6 +188,7 @@
             <button
               type="button"
               class="pill"
+              aria-pressed={m.always || enabledKeys.includes(m.key)}
               class:selected={m.always || enabledKeys.includes(m.key)}
               disabled={m.always}
               onclick={() => toggleMethod(m.key)}
@@ -230,7 +199,7 @@
         </div>
         <div class="pill-row" role="group" aria-label="Target language">
           {#each [['cpp', 'C++20'], ['rust', 'Rust'], ['python', 'Python']] as [id, lbl]}
-            <button type="button" class="pill lang" class:selected={selectedLang === id} onclick={() => (selectedLang = id as 'cpp' | 'rust' | 'python')}>
+            <button type="button" class="pill lang" aria-pressed={selectedLang === id} class:selected={selectedLang === id} onclick={() => (selectedLang = id as 'cpp' | 'rust' | 'python')}>
               {lbl}
             </button>
           {/each}
@@ -271,7 +240,7 @@
     border: none;
     background: transparent;
     color: var(--text-muted);
-    font: 600 0.95rem inherit;
+    font: 600 1rem/1.4 var(--sans);
     cursor: pointer;
     border-bottom: 3px solid transparent;
   }
@@ -289,7 +258,8 @@
     border: 1.5px solid color-mix(in srgb, var(--primary) 35%, transparent);
     background: var(--surface-warm-light);
     color: var(--text);
-    font: 600 0.85rem inherit;
+    font: 600 .95rem/1.4 var(--sans);
+    min-height: 44px;
     cursor: pointer;
   }
   .pill.selected {
@@ -300,10 +270,11 @@
   .pill.lang.selected {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--on-primary);
   }
   .pill:disabled { opacity: 0.85; cursor: default; }
-  .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1.25rem; align-items: stretch; }
+  .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr)); gap: 1.25rem; align-items: stretch; }
+  .preview-card a { align-self: flex-start; text-decoration: underline; text-underline-offset: .25em; font-weight: 600; }
   .preview-card {
     padding: 1.25rem;
     border-radius: 10px;
@@ -324,20 +295,18 @@
     color: var(--primary);
   }
   .tagline { margin: 0; font-size: 0.88rem; color: var(--text-muted); }
-  .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; }
+  .kpi-row { display: flex; flex-wrap: wrap; gap: .75rem; }
   .kpi {
-    padding: 0.65rem;
-    border-radius: 8px;
-    background: var(--bg);
-    border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
-    text-align: center;
+    flex: 1 1 4.5rem;
+    border-block-start: 1px solid color-mix(in srgb, var(--text) 25%, transparent);
+    padding-block-start: .4rem;
   }
   .kpi-val { display: block; font-size: 1.15rem; font-weight: 800; color: var(--heading); }
-  .kpi-lbl { display: block; font-size: 0.72rem; color: var(--text-muted); }
+  .kpi-lbl { display: block; font-size: .85rem; color: var(--text-muted); }
   .bars { display: flex; flex-direction: column; gap: 0.55rem; }
   .bar-meta { display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 0.2rem; }
   .bar-track { height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
-  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+  .bar-fill { background: var(--primary); height: 100%; border-radius: 999px; transition: width 0.25s ease; }
   .code-card {
     border-radius: 10px;
     background: var(--code-bg);
@@ -360,4 +329,10 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  @media (max-width: 34rem) {
+    .panel, .preview-card { padding: .8rem; }
+    .pill { padding-inline: .75rem; }
+    .code-card, .split-grid, .preview-card { min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { .bar-fill { transition: none; } }
 </style>
