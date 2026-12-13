@@ -17,6 +17,18 @@ html.dark[data-accent-color="jade"] {
   --accent-9: #7de2ba;
 }
 
+.yue {
+  --yue-c-code-text: var(--sy-c-link);
+}
+
+html:not(.dark) .highlight {
+  --syntax-light-comment: #515f59;
+  --syntax-light-comment-hashbang: #515f59;
+  --syntax-light-comment-single: #515f59;
+  --syntax-light-comment-multiline: #515f59;
+  --syntax-comment: #515f59;
+}
+
 .yue .highlight pre,
 .yue .highlight pre [data-line] {
   white-space: pre-wrap;

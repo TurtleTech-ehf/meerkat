@@ -9,9 +9,11 @@ with **zero runtime telemetry**.
 * Source: `https://github.com/TurtleTech-ehf/meerkat <https://github.com/TurtleTech-ehf/meerkat>`_
 * Built by `TurtleTech ehf. <https://turtletech.us/>`_ (Reykjavik, Iceland)
 
+Guides and reference
+--------------------
+
 .. toctree::
    :maxdepth: 2
-   :caption: Documentation
 
    quickstart
    config
