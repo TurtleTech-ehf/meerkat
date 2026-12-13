@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from adoption_stats.cite_codegen import (
+from meerkat.cite_codegen import (
     check_citations,
     generate_cpp_header,
     generate_python_module,
     generate_rust_module,
 )
-from adoption_stats.config import CitationsConfig, load_citations_config
+from meerkat.config import CitationsConfig, load_citations_config
 
 SAMPLE_TOML = """
 schema_version = 1

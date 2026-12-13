@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adoption_stats.config import load_citations_config, load_project_config
-from adoption_stats.fetch import run_fetch
-from adoption_stats.render import render_citing_page
+from meerkat.config import load_citations_config, load_project_config
+from meerkat.fetch import run_fetch
+from meerkat.render import render_citing_page
 
 
 def test_render_citing_org_and_myst(tmp_path: Path) -> None:
@@ -58,7 +58,7 @@ bibtex = "@article{henkelman2000, title={CI-NEB}, year={2000}}"
 
 
 def test_opt_in_widget_embed_in_org_and_myst(tmp_path: Path) -> None:
-    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(
         """
 schema_version = 1
@@ -92,7 +92,7 @@ format = "org"
 
 
 def test_table_rows_never_contain_unescaped_pipe_in_cells(tmp_path: Path) -> None:
-    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(
         """
 schema_version = 1

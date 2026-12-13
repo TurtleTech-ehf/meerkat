@@ -1,4 +1,4 @@
-"""Command-line interface for adoption-stats."""
+"""Command-line interface for meerkat."""
 
 from __future__ import annotations
 
@@ -6,25 +6,28 @@ import argparse
 import sys
 from pathlib import Path
 
-from adoption_stats.cite_codegen import (
+from meerkat.cite_codegen import (
     check_citations,
     generate_cpp_header,
     generate_python_module,
     generate_rust_module,
 )
-from adoption_stats.config import (
+from meerkat.config import (
     ConfigError,
     load_citations_config,
     load_project_config,
     load_rollup_config,
 )
-from adoption_stats.fetch import run_fetch
-from adoption_stats.render import render_citing_page
-from adoption_stats.rollup import run_rollup
+from meerkat.fetch import run_fetch
+from meerkat.render import render_citing_page
+from meerkat.rollup import run_rollup
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
-    cfg = load_project_config(Path(args.config))
+    cfg_path = Path(args.config)
+    if args.config == "meerkat.toml" and not cfg_path.exists() and Path("adoption-stats.toml").exists():
+        cfg_path = Path("adoption-stats.toml")
+    cfg = load_project_config(cfg_path)
     stats = run_fetch(cfg)
     tot = stats["totals"]
     print(
@@ -35,8 +38,14 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def _cmd_rollup(args: argparse.Namespace) -> int:
+    import json
+
     cfg = load_rollup_config(Path(args.manifest))
-    rollup = run_rollup(cfg)
+    local_map: dict[str, Path] | None = None
+    if getattr(args, "local_map", ""):
+        raw = json.loads(Path(args.local_map).read_text(encoding="utf-8"))
+        local_map = {str(k): Path(str(v)) for k, v in raw.items()}
+    rollup = run_rollup(cfg, local_map=local_map)
     tot = rollup["totals"]
     print(
         f"Updated rollup '{cfg.scope}' ({rollup['updated_utc']}): "
@@ -86,17 +95,22 @@ def _cmd_check_cite(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="adoption-stats",
+        prog="meerkat",
         description="Public adoption statistics, Antics snapshots, scoped rollups, and runtime citation codegen.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_fetch = sub.add_parser("fetch", help="Fetch public adoption metrics and render /stats artifacts.")
-    p_fetch.add_argument("--config", default="adoption-stats.toml", help="Path to adoption-stats.toml")
+    p_fetch.add_argument("--config", default="meerkat.toml", help="Path to meerkat.toml")
     p_fetch.set_defaults(func=_cmd_fetch)
 
     p_rollup = sub.add_parser("rollup", help="Aggregate live per-project stats.json snapshots.")
     p_rollup.add_argument("--manifest", required=True, help="Path to rollup TOML manifest")
+    p_rollup.add_argument(
+        "--local-map",
+        default="",
+        help="Optional JSON file mapping project slug -> local stats.json fallback path",
+    )
     p_rollup.set_defaults(func=_cmd_rollup)
 
     p_gen = sub.add_parser("codegen-cite", help="Generate zero-dep runtime citation registry code.")

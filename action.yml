@@ -1,18 +1,18 @@
-name: "Adoption Stats"
-description: "Fetch public aggregate adoption statistics, Antics public dashboard snapshots, and render native docs pages."
+name: "Meerkat -- Adoption Stats & Citations"
+description: "Zero-telemetry public adoption statistics, Antics public dashboard snapshots, scoped rollups, and method-aware runtime citations."
 branding:
   icon: "bar-chart-2"
-  color: "blue"
+  color: "green"
 
 inputs:
   mode:
-    description: "Subcommand to run: fetch or rollup"
+    description: "Subcommand to run: fetch, rollup, check-cite, or render-citing"
     required: false
     default: "fetch"
   config:
-    description: "Path to adoption-stats.toml (for fetch) or rollup manifest (for rollup)"
+    description: "Path to meerkat.toml (for fetch), rollup manifest (for rollup), or citations.toml"
     required: false
-    default: "adoption-stats.toml"
+    default: "meerkat.toml"
   python-version:
     description: "Python version (>=3.11)"
     required: false
@@ -25,14 +25,16 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Run adoption-stats
+    - name: Run Meerkat
       shell: bash
       env:
         PYTHONPATH: ${{ github.action_path }}/src
       run: |
         set -euo pipefail
         if [[ "${{ inputs.mode }}" == "rollup" ]]; then
-          python3 -m adoption_stats rollup --manifest "${{ inputs.config }}"
+          python3 -m meerkat rollup --manifest "${{ inputs.config }}"
+        elif [[ "${{ inputs.mode }}" == "check-cite" ]]; then
+          python3 -m meerkat check-cite --config "${{ inputs.config }}"
         else
-          python3 -m adoption_stats fetch --config "${{ inputs.config }}"
+          python3 -m meerkat fetch --config "${{ inputs.config }}"
         fi

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from adoption_stats.config import CitationsConfig, ProjectConfig, RollupConfig
+from meerkat.config import CitationsConfig, ProjectConfig, RollupConfig
 
 
 def _channel_rows(stats: dict[str, Any]) -> list[dict[str, str]]:
@@ -380,7 +380,7 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
             "* Updating These Statistics",
             "",
             f"This page and ={out.json_path.as_posix()}= are regenerated automatically",
-            f"each week by ={out.workflow_path}= using =TurtleTech-ehf/adoption-stats=.",
+            f"each week by ={out.workflow_path}= using =TurtleTech-ehf/meerkat=.",
             f"Last updated: *{stats['updated_utc']}*.",
             "",
         ]
@@ -569,7 +569,7 @@ def _render_project_myst(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
             "## Updating These Statistics",
             "",
             f"This page and `{out.json_path.as_posix()}` are regenerated automatically "
-            f"each week by `{out.workflow_path}` using `TurtleTech-ehf/adoption-stats`. "
+            f"each week by `{out.workflow_path}` using `TurtleTech-ehf/meerkat`. "
             f"Last updated: **{stats['updated_utc']}**.",
             "",
         ]

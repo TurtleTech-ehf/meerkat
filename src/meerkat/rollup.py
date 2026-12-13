@@ -6,10 +6,10 @@ import datetime as dt
 import json
 from typing import Any
 
-from adoption_stats.config import RollupConfig
-from adoption_stats.http import JsonFetcher, fetch_json
-from adoption_stats.render import render_rollup_page
-from adoption_stats.svg import render_rollup_svg
+from meerkat.config import RollupConfig
+from meerkat.http import JsonFetcher, fetch_json
+from meerkat.render import render_rollup_page
+from meerkat.svg import render_rollup_svg
 
 
 def _extract_project_summary(
@@ -103,6 +103,7 @@ def run_rollup(
     cfg: RollupConfig,
     fetcher: JsonFetcher = fetch_json,
     now_utc: str | None = None,
+    local_map: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows: list[dict[str, Any]] = []
@@ -110,6 +111,12 @@ def run_rollup(
 
     for pref in cfg.projects:
         payload = fetcher(pref.stats_json_url, None, 20)
+        if not isinstance(payload, dict) and local_map and pref.slug in local_map:
+            from pathlib import Path
+
+            lp = Path(local_map[pref.slug])
+            if lp.is_file():
+                payload = json.loads(lp.read_text(encoding="utf-8"))
         row, own_cites = _extract_project_summary(
             name=pref.name,
             slug=pref.slug,

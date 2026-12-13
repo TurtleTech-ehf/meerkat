@@ -1,4 +1,4 @@
-"""Configuration loaders and validators for adoption-stats, citations, and rollups."""
+"""Configuration loaders and validators for meerkat, citations, and rollups."""
 
 from __future__ import annotations
 
@@ -329,8 +329,8 @@ def load_project_config(path: Path) -> ProjectConfig:
     if not isinstance(out_raw, dict):
         raise ConfigError(f"{path}: [output] must be a table")
     fmt = str(out_raw.get("format", "org")).strip()
-    if fmt not in ("org", "myst", "hugo"):
-        raise ConfigError(f"{path}: [output].format must be 'org', 'myst', or 'hugo'")
+    if fmt not in ("org", "myst", "hugo", "mkdocs"):
+        raise ConfigError(f"{path}: [output].format must be 'org', 'myst', 'hugo', or 'mkdocs'")
 
     default_json_url = f"{docs_url}/_static/stats.json" if docs_url else ""
     output_cfg = OutputConfig(

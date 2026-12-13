@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from adoption_stats.config import load_rollup_config
-from adoption_stats.rollup import run_rollup
+from meerkat.config import load_rollup_config
+from meerkat.rollup import run_rollup
 
 
 def test_rollup_deduplicates_shared_own_dois(tmp_path: Path) -> None:

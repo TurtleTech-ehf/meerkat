@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from adoption_stats.config import AnticsConfig, DoiSpec, ZenodoSpec
-from adoption_stats.http import JsonFetcher, fetch_json
+from meerkat.config import AnticsConfig, DoiSpec, ZenodoSpec
+from meerkat.http import JsonFetcher, fetch_json
 
 
 def _ok(data: dict[str, Any], now: str, ok: bool) -> dict[str, Any]:

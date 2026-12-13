@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any, Callable
 
 DEFAULT_USER_AGENT = (
-    "turtletech-adoption-stats/0.1 (+https://github.com/TurtleTech-ehf/adoption-stats)"
+    "turtletech-meerkat/0.2 (+https://meerkat.turtletech.us) (+https://github.com/TurtleTech-ehf/meerkat)"
 )
 
 JsonFetcher = Callable[[str, dict[str, str] | None, int], Any | None]

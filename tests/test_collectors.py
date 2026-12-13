@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from adoption_stats.config import ConfigError, load_project_config
-from adoption_stats.fetch import run_fetch
+from meerkat.config import ConfigError, load_project_config
+from meerkat.fetch import run_fetch
 
 
 def _make_fixtures() -> dict[str, Any]:
@@ -126,7 +126,7 @@ bibtex = "@article{henkelman2000, title={CI-NEB}}"
         encoding="utf-8",
     )
 
-    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(
         """
 schema_version = 1
@@ -202,7 +202,7 @@ page = "docs/source/stats.md"
 
 def test_partial_failure_retains_cached_values(tmp_path: Path) -> None:
     fixtures = _make_fixtures()
-    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(
         """
 schema_version = 1
@@ -246,7 +246,7 @@ format = "org"
 
 
 def test_rejects_iframe_embed_on_polling_share_route(tmp_path: Path) -> None:
-    cfg_path = tmp_path / ".adoption-stats.toml"
+    cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(
         """
 schema_version = 1

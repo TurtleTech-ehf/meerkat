@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from adoption_stats.collectors import (
+from meerkat.collectors import (
     collect_antics,
     collect_conda_forge,
     collect_cran,
@@ -17,10 +17,10 @@ from adoption_stats.collectors import (
     collect_pypi,
     collect_scholarly,
 )
-from adoption_stats.config import ProjectConfig
-from adoption_stats.http import JsonFetcher, fetch_json
-from adoption_stats.render import render_project_page
-from adoption_stats.svg import render_project_svg
+from meerkat.config import ProjectConfig
+from meerkat.http import JsonFetcher, fetch_json
+from meerkat.render import render_project_page
+from meerkat.svg import render_project_svg
 
 
 def _load_previous(path: Path) -> dict[str, Any]:

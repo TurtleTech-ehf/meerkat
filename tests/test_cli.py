@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adoption_stats.cli import main
+from meerkat.cli import main
 
 
 def test_cli_check_codegen_and_render_citing(tmp_path: Path) -> None:
