@@ -63,6 +63,7 @@ class OutputConfig:
     privacy_note: str = ""
     workflow_path: str = ".github/workflows/update_stats.yml"
     stats_json_url: str = ""
+    sphinx_design: bool = False
 
 
 @dataclass(frozen=True)
@@ -345,6 +346,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         privacy_note=str(out_raw.get("privacy_note", "")),
         workflow_path=str(out_raw.get("workflow_path", ".github/workflows/update_stats.yml")),
         stats_json_url=str(out_raw.get("stats_json_url", default_json_url)),
+        sphinx_design=bool(out_raw.get("sphinx_design", False)),
     )
 
     return ProjectConfig(

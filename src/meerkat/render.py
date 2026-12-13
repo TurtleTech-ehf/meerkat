@@ -249,77 +249,129 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
     )
     lines.extend(
         [
-            f"Public, aggregate adoption and distribution metrics for ~{cfg.name}~ refreshed",
-            f"automatically each week from public registry and scholarly APIs. Machine-readable",
-            f"snapshot (including longitudinal history): {json_link}.",
+            f"Public, aggregate adoption and distribution metrics for ~{cfg.name}~ are refreshed automatically each week from public registry and scholarly APIs.",
+            f"Machine-readable snapshot (including longitudinal history): {json_link}.",
             "",
             "#+begin_export rst",
             ".. note::",
             "",
             f"   **Privacy guarantee**: {privacy}",
             "",
-            ".. grid:: 1 2 4 4",
-            "   :gutter: 2",
-            "",
-            "   .. grid-item-card:: Total Downloads",
-            "      :text-align: center",
-            "",
-            f"      **{int(tot['all_downloads']):,}**",
-            "",
-            f"      {channel_label}",
-            "",
         ]
     )
 
-    if gh:
+    if out.sphinx_design:
         lines.extend(
             [
-                "   .. grid-item-card:: GitHub Community",
+                ".. grid:: 1 2 4 4",
+                "   :gutter: 2",
+                "",
+                "   .. grid-item-card:: Total Downloads",
                 "      :text-align: center",
                 "",
-                f"      **{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
-                "",
-                f"      {int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')})",
-                "",
-            ]
-        )
-
-    lines.extend(
-        [
-            "   .. grid-item-card:: Scholarly Citations",
-            "      :text-align: center",
-            "",
-            f"      **{int(tot.get('citations', 0)):,}**",
-            "",
-            f"      {len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s)",
-            "",
-        ]
-    )
-
-    if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
-        lines.extend(
-            [
-                f"   .. grid-item-card:: Docs Traffic ({antics.get('period', '30d')})",
-                "      :text-align: center",
-                "",
-                f"      **{int(antics.get('pageviews', 0)):,} views**",
-                "",
-                f"      {int(antics.get('visitor_days', 0)):,} visitor-days (Antics)",
-                "",
-            ]
-        )
-    else:
-        lines.extend(
-            [
-                "   .. grid-item-card:: Distribution Channels",
-                "      :text-align: center",
-                "",
-                f"      **{len(channels)} channels**",
+                f"      **{int(tot['all_downloads']):,}**",
                 "",
                 f"      {channel_label}",
                 "",
             ]
         )
+
+        if gh:
+            lines.extend(
+                [
+                    "   .. grid-item-card:: GitHub Community",
+                    "      :text-align: center",
+                    "",
+                    f"      **{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                    "",
+                    f"      {int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')})",
+                    "",
+                ]
+            )
+
+        lines.extend(
+            [
+                "   .. grid-item-card:: Scholarly Citations",
+                "      :text-align: center",
+                "",
+                f"      **{int(tot.get('citations', 0)):,}**",
+                "",
+                f"      {len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s)",
+                "",
+            ]
+        )
+
+        if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
+            lines.extend(
+                [
+                    f"   .. grid-item-card:: Docs Traffic ({antics.get('period', '30d')})",
+                    "      :text-align: center",
+                    "",
+                    f"      **{int(antics.get('pageviews', 0)):,} views**",
+                    "",
+                    f"      {int(antics.get('visitor_days', 0)):,} visitor-days (Antics)",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "   .. grid-item-card:: Distribution Channels",
+                    "      :text-align: center",
+                    "",
+                    f"      **{len(channels)} channels**",
+                    "",
+                    f"      {channel_label}",
+                    "",
+                ]
+            )
+    else:
+        lines.extend(
+            [
+                ".. list-table:: Adoption Summary",
+                "   :header-rows: 1",
+                "   :widths: auto",
+                "",
+                "   * - Metric",
+                "     - Value",
+                "     - Scope",
+                "   * - **Total Downloads**",
+                f"     - **{int(tot['all_downloads']):,}**",
+                f"     - {channel_label}",
+            ]
+        )
+        if gh:
+            lines.extend(
+                [
+                    "   * - **GitHub Community**",
+                    f"     - **{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                    f"     - {int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')})",
+                ]
+            )
+        lines.extend(
+            [
+                "   * - **Scholarly Citations**",
+                f"     - **{int(tot.get('citations', 0)):,}**",
+                f"     - {len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s)",
+            ]
+        )
+        if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
+            lines.extend(
+                [
+                    f"   * - **Docs Traffic ({antics.get('period', '30d')})**",
+                    f"     - **{int(antics.get('pageviews', 0)):,} views**",
+                    f"     - {int(antics.get('visitor_days', 0)):,} visitor-days (Antics)",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "   * - **Distribution Channels**",
+                    f"     - **{len(channels)} channels**",
+                    f"     - {channel_label}",
+                ]
+            )
+        lines.append("")
 
     lines.extend(
         [
@@ -379,8 +431,7 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
             "",
             "* Updating These Statistics",
             "",
-            f"This page and ={out.json_path.as_posix()}= are regenerated automatically",
-            f"each week by ={out.workflow_path}= using =TurtleTech-ehf/meerkat=.",
+            f"This page and ={out.json_path.as_posix()}= are regenerated automatically each week by ={out.workflow_path}= using =TurtleTech-ehf/meerkat=.",
             f"Last updated: *{stats['updated_utc']}*.",
             "",
         ]
@@ -436,69 +487,101 @@ def _render_project_myst(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
                 f"**Privacy guarantee**: {privacy}",
                 ":::",
                 "",
-                "::::{grid} 1 2 4 4",
-                ":gutter: 2",
-                "",
-                ":::{grid-item-card} Total Downloads",
-                ":text-align: center",
-                f"**{int(tot['all_downloads']):,}**",
-                "",
-                channel_label,
-                ":::",
-                "",
             ]
         )
-        if gh:
+        if out.sphinx_design:
             lines.extend(
                 [
-                    ":::{grid-item-card} GitHub Community",
+                    "::::{grid} 1 2 4 4",
+                    ":gutter: 2",
+                    "",
+                    ":::{grid-item-card} Total Downloads",
                     ":text-align: center",
-                    f"**{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
-                    "",
-                    f"{int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')})",
-                    ":::",
-                    "",
-                ]
-            )
-        lines.extend(
-            [
-                ":::{grid-item-card} Scholarly Citations",
-                ":text-align: center",
-                f"**{int(tot.get('citations', 0)):,}**",
-                "",
-                f"{len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s)",
-                ":::",
-                "",
-            ]
-        )
-        if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
-            lines.extend(
-                [
-                    f":::{{grid-item-card}} Docs Traffic ({antics.get('period', '30d')})",
-                    ":text-align: center",
-                    f"**{int(antics.get('pageviews', 0)):,} views**",
-                    "",
-                    f"{int(antics.get('visitor_days', 0)):,} visitor-days (Antics)",
-                    ":::",
-                    "",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    ":::{grid-item-card} Distribution Channels",
-                    ":text-align: center",
-                    f"**{len(channels)} channels**",
+                    f"**{int(tot['all_downloads']):,}**",
                     "",
                     channel_label,
                     ":::",
                     "",
                 ]
             )
+            if gh:
+                lines.extend(
+                    [
+                        ":::{grid-item-card} GitHub Community",
+                        ":text-align: center",
+                        f"**{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                        "",
+                        f"{int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')})",
+                        ":::",
+                        "",
+                    ]
+                )
+            lines.extend(
+                [
+                    ":::{grid-item-card} Scholarly Citations",
+                    ":text-align: center",
+                    f"**{int(tot.get('citations', 0)):,}**",
+                    "",
+                    f"{len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s)",
+                    ":::",
+                    "",
+                ]
+            )
+            if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
+                lines.extend(
+                    [
+                        f":::{{grid-item-card}} Docs Traffic ({antics.get('period', '30d')})",
+                        ":text-align: center",
+                        f"**{int(antics.get('pageviews', 0)):,} views**",
+                        "",
+                        f"{int(antics.get('visitor_days', 0)):,} visitor-days (Antics)",
+                        ":::",
+                        "",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        ":::{grid-item-card} Distribution Channels",
+                        ":text-align: center",
+                        f"**{len(channels)} channels**",
+                        "",
+                        channel_label,
+                        ":::",
+                        "",
+                    ]
+                )
+            lines.extend(["::::", ""])
+        else:
+            lines.extend(
+                [
+                    "| Metric | Value | Scope |",
+                    "| --- | --- | --- |",
+                    f"| **Total Downloads** | **{int(tot['all_downloads']):,}** | {channel_label} |",
+                ]
+            )
+            if gh:
+                lines.append(
+                    f"| **GitHub Community** | **{int(gh.get('stars', 0)):,} stars \\| {int(gh.get('forks', 0)):,} forks** | "
+                    f"{int(gh.get('release_count', 0))} releases ({gh.get('latest_tag', 'n/a')}) |"
+                )
+            lines.append(
+                f"| **Scholarly Citations** | **{int(tot.get('citations', 0)):,}** | "
+                f"{len([w for w in sch.get('works', []) if w.get('own', True)])} tracked DOI(s) |"
+            )
+            if antics and (int(antics.get("pageviews", 0)) > 0 or int(antics.get("visitor_days", 0)) > 0):
+                lines.append(
+                    f"| **Docs Traffic ({antics.get('period', '30d')})** | "
+                    f"**{int(antics.get('pageviews', 0)):,} views** | "
+                    f"{int(antics.get('visitor_days', 0)):,} visitor-days (Antics) |"
+                )
+            else:
+                lines.append(
+                    f"| **Distribution Channels** | **{len(channels)} channels** | {channel_label} |"
+                )
+            lines.append("")
         lines.extend(
             [
-                "::::",
-                "",
                 f"```{{figure}} {out.svg_doc_path}",
                 f":alt: Bar chart of {cfg.name} cumulative downloads by distribution channel",
                 ":align: center",
