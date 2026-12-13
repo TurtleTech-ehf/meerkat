@@ -4,3 +4,12 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+docs/build/
+site-svelte/node_modules
+site-svelte/build/
+site-svelte/.svelte-kit/
+site-svelte/static/meerkat_logo.png
+site-svelte/static/og-card.png
+site-svelte/static/apple-touch-icon.png
+site-svelte/static/favicon.ico
+site-svelte/static/meerkat-badge.svg

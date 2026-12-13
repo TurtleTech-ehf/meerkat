@@ -1,0 +1,16 @@
+# meerkat
+
+Zero-telemetry public adoption statistics, load-safe Antics documentation snapshots, scoped portfolio rollups, and method-aware runtime citation codegen for C++20, Rust, and Python.
+
+- Website: https://meerkat.turtletech.us/
+- Documentation: https://meerkat.turtletech.us/docs/
+- Community showcase: https://meerkat.turtletech.us/community/
+- Source: https://github.com/TurtleTech-ehf/meerkat
+- Built by: TurtleTech ehf. (https://turtletech.us)
+
+## Key Capabilities
+- Public registry & archive collectors: crates.io, PyPI (pypistats), conda-forge, npm, CRAN, GitHub API, Crossref, OpenAlex, Zenodo, and Antics public rollups.
+- Zero runtime telemetry in software binaries or libraries.
+- Load-safe Antics integration: weekly build-time snapshots (1 HTTP GET/project/week); optional embeds restricted strictly to zero-JS `/d/{token}/widget` routes.
+- Single-source `citations.toml` driving compile-time C++20/Rust/Python codegen (`please_cite`), docs "How to Cite" pages, and automatic `own = true` DOI citation tracking.
+- Scoped portfolio rollups with automatic cross-paper DOI deduplication.

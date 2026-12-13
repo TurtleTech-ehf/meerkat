@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "updated_utc": "2026-12-13T15:09:48Z",
+  "project": {
+    "name": "meerkat",
+    "slug": "meerkat",
+    "docs_url": "https://meerkat.turtletech.us/docs",
+    "repo": "TurtleTech-ehf/meerkat"
+  },
+  "crates": {},
+  "pypi": {
+    "meerkat-stats": {
+      "name": "meerkat-stats",
+      "url": "https://pypi.org/project/meerkat-stats/",
+      "latest_version": "n/a",
+      "releases": 0,
+      "downloads": 0,
+      "last_month": 0,
+      "last_week": 0,
+      "last_day": 0,
+      "status": "cached",
+      "fetched_at": "2026-12-13T15:09:48Z"
+    }
+  },
+  "conda_forge": {},
+  "npm": {},
+  "cran": {},
+  "github": {
+    "repo": "TurtleTech-ehf/meerkat",
+    "url": "https://github.com/TurtleTech-ehf/meerkat",
+    "stars": 0,
+    "forks": 0,
+    "watchers": 0,
+    "open_issues": 0,
+    "release_count": 0,
+    "latest_tag": "n/a",
+    "release_downloads": 0,
+    "contributors": 1,
+    "status": "ok",
+    "fetched_at": "2026-12-13T15:09:48Z"
+  },
+  "scholarly": {
+    "works": [],
+    "zenodo": [],
+    "total_citations": 0,
+    "zenodo_downloads": 0,
+    "zenodo_views": 0,
+    "status": "ok",
+    "fetched_at": "2026-12-13T15:09:48Z"
+  },
+  "antics": {
+    "mode": "dashboard",
+    "period": "30d",
+    "embed": false,
+    "domain": "meerkat.turtletech.us",
+    "dashboard_url": "https://antics.turtletech.us",
+    "visitor_days": 0,
+    "pageviews": 0,
+    "top_pages": [],
+    "top_sources": [],
+    "top_countries": [],
+    "status": "ok",
+    "fetched_at": "2026-12-13T15:09:48Z"
+  },
+  "ecosystems": [],
+  "totals": {
+    "all_downloads": 0,
+    "crates_downloads": 0,
+    "pypi_downloads": 0,
+    "conda_forge_downloads": 0,
+    "github_release_downloads": 0,
+    "zenodo_downloads": 0,
+    "citations": 0
+  },
+  "history": [
+    {
+      "date": "2026-12-13",
+      "all_downloads": 0,
+      "crates_downloads": 0,
+      "pypi_downloads": 0,
+      "conda_forge_downloads": 0,
+      "github_releases": 0,
+      "github_stars": 0,
+      "citations": 0,
+      "antics_visitor_days": 0,
+      "antics_pageviews": 0
+    }
+  ]
+}

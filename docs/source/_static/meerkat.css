@@ -1,0 +1,35 @@
+:root {
+  --mk-bg: #fdfbf6;
+  --mk-surface: #f6efe2;
+  --mk-primary: #114232;
+  --mk-accent: #c7622b;
+  --mk-ink: #1d261f;
+}
+body {
+  background: var(--mk-bg);
+  color: var(--mk-ink);
+  font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, sans-serif;
+}
+div.sphinxsidebar {
+  background: var(--mk-surface);
+  border-right: 1px solid rgba(17, 66, 50, 0.14);
+}
+div.sphinxsidebar img.logo {
+  max-width: 148px;
+  border-radius: 50%;
+}
+h1, h2, h3 {
+  color: var(--mk-primary);
+}
+a {
+  color: var(--mk-primary);
+}
+a:hover {
+  color: var(--mk-accent);
+}
+pre {
+  background: #0d1f14;
+  color: #e6efe9;
+  border-radius: 8px;
+  padding: 0.9rem 1.1rem;
+}

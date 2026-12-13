@@ -1,0 +1,44 @@
+[
+  {
+    "name": "eOn",
+    "url": "https://eondocs.org/stats.html",
+    "repo": "https://github.com/TheochemUI/eOn",
+    "description": "Long-timescale atomistic kinetics engine with C++20 method-aware citations (120k+ downloads, 135 scholarly citations)."
+  },
+  {
+    "name": "GPRidge",
+    "url": "https://gpridge.rgoswami.me/stats.html",
+    "repo": "https://github.com/TheochemUI/gpridge",
+    "description": "Gaussian-process accelerated NEB & dimer saddle searches with Zenodo & arXiv/JCTC citation tracking."
+  },
+  {
+    "name": "rgpot",
+    "url": "https://rgpot.rgoswami.me/stats.html",
+    "repo": "https://github.com/OmniPotentRPC/rgpot",
+    "description": "Cap'n Proto RPC potential energy surfaces across crates.io and PyPI (23k+ downloads) with Metatomic hooks."
+  },
+  {
+    "name": "d-SEAMS",
+    "url": "https://docs.dseams.info/stats.html",
+    "repo": "https://github.com/d-SEAMS/seams-core",
+    "description": "Deferred structural elucidation for molecular simulations with C++20 & Python runtime citations (CHILL+, Franzblau rings)."
+  },
+  {
+    "name": "anneal",
+    "url": "https://anneal.rgoswami.me/stats.html",
+    "repo": "https://github.com/HaoZeke/anneal",
+    "description": "Typed simulated-annealing algebra in Rust & Python with crates.io, PyPI, and Zenodo tracking."
+  },
+  {
+    "name": "rsx",
+    "url": "https://rsx.rgoswami.me/stats.html",
+    "repo": "https://github.com/HaoZeke/rsx-rs",
+    "description": "Reaction-space exploration CLI and Rust crate with weekly crates.io, GitHub, and Crossref/OpenAlex snapshots."
+  },
+  {
+    "name": "Snapper",
+    "url": "https://snapper.turtletech.us/docs/stats.html",
+    "repo": "https://github.com/TurtleTech-ehf/snapper",
+    "description": "Format-aware semantic line break formatter for academic writing tracked across crates.io and GitHub Releases."
+  }
+]
