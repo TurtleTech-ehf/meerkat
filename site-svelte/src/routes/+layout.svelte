@@ -18,7 +18,7 @@
     --surface-warm-light: #faf6ea;
     --bg: #fdfbf6;
   }
-  :global([data-theme="dark"]) {
+  :global(html:root[data-theme="dark"]) {
     --primary: #4db698;
     --primary-light: #74cbb2;
     --accent: #f1ae7c;
@@ -29,7 +29,7 @@
     --bg: #0d1611;
   }
   @media (prefers-color-scheme: dark) {
-    :global(:root:not([data-theme])) {
+    :global(html:root:not([data-theme])) {
       --primary: #4db698;
       --primary-light: #74cbb2;
       --accent: #f1ae7c;

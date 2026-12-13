@@ -139,7 +139,7 @@
         <div class="preview-card" aria-live="polite">
           <div class="card-head">
             <h3>{preset.name}</h3>
-            <time class="badge-zero" datetime={preset.date}>{preset.date}</time>
+            <time class="report-date" datetime={preset.date}>{preset.date}</time>
           </div>
           <p class="tagline">{preset.tagline}</p>
 
@@ -286,13 +286,13 @@
   }
   .card-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
   .card-head h3 { margin: 0; font-size: 1.1rem; color: var(--heading); }
-  .badge-zero {
-    font-size: 0.75rem;
+  .report-date {
+    font-size: .85rem;
     font-weight: 700;
     padding: 0.2rem 0.55rem;
     border-radius: 999px;
     background: color-mix(in srgb, var(--primary) 14%, transparent);
-    color: var(--primary);
+    color: var(--heading);
   }
   .tagline { margin: 0; font-size: 0.88rem; color: var(--text-muted); }
   .kpi-row { display: flex; flex-wrap: wrap; gap: .75rem; }

@@ -225,15 +225,15 @@
   }
   .mascot { display: block; object-fit: contain; margin: 0 0 1.2rem; }
   h1 {
-    font-size: clamp(3rem, 5.2vw, 4.65rem);
+    font-size: clamp(2.85rem, 4.5vw, 3.95rem);
     font-weight: 780;
-    line-height: 1;
-    letter-spacing: -.05em;
+    line-height: 1.04;
+    letter-spacing: -.045em;
     text-wrap: balance;
     color: var(--heading);
     margin: 0;
   }
-  h1 span { color: var(--accent); }
+  h1 span { display: block; color: var(--accent); }
   .pitch p {
     margin: 1.35rem 0 1.6rem;
     color: var(--text);
