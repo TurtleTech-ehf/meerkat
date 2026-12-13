@@ -1,5 +1,5 @@
 <script lang="ts">
-  import HeroSection from '@turtletech/ui/src/lib/components/HeroSection/HeroSection.svelte';
+  import Portfolio from '$lib/Portfolio.svelte';
   import SectionHeader from '@turtletech/ui/src/lib/components/SectionHeader/SectionHeader.svelte';
   import FeatureGrid from '@turtletech/ui/src/lib/components/FeatureGrid/FeatureGrid.svelte';
   import InstallCards from '@turtletech/ui/src/lib/components/InstallCards/InstallCards.svelte';
@@ -9,8 +9,6 @@
   import SiteNav from '$lib/SiteNav.svelte';
   import DemoSection from '$lib/DemoSection.svelte';
 
-  const githubIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>`;
-  const docsIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
 
   const iconShield = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
   const iconBars = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
@@ -125,23 +123,27 @@
 <NoiseTexture />
 <SiteNav current="home" />
 
-<HeroSection
-  logoSrc="/meerkat_logo.png"
-  logoAlt="meerkat mascot holding a forest-green tally clipboard"
-  title="Public adoption stats and citations, zero telemetry."
-  accentWord="zero telemetry."
-  tagline="Meerkat watches public package registries, Crossref/OpenAlex citations, Zenodo, and cookieless Antics rollups -- and generates zero-dependency C++20, Rust, and Python runtime citations from one citations.toml."
-  primaryCta={{ text: 'View on GitHub', href: 'https://github.com/TurtleTech-ehf/meerkat', icon: githubIcon }}
-  secondaryCta={{ text: 'Read the Docs', href: '/docs/', icon: docsIcon }}
-/>
+<main>
+<div class="intro">
+  <div class="pitch">
+    <img class="mascot" src="/meerkat_logo.png" alt="" width="118" height="118" fetchpriority="high" />
+    <h1>Measure adoption <span>without tracking users.</span></h1>
+    <p>Meerkat turns public download counts, citations and GitHub stars into a report for your software. Publish it alongside your docs. Your users never need to send you data.</p>
+    <div class="actions">
+      <a class="start" href="/docs/quickstart.html" data-sveltekit-reload>Build a report <span aria-hidden="true">→</span></a>
+      <a href="https://github.com/TurtleTech-ehf/meerkat">View on GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </div>
+  <Portfolio />
+</div>
 
 <section class="demo-section">
   <div class="container">
     <ScrollReveal>
       <SectionHeader
         label="Interactive Preview"
-        title="See what Meerkat builds"
-        subtitle="Switch between live project adoption snapshots and method-aware C++20, Rust, and Python citation codegen."
+        title="From a project to a report"
+        subtitle="Explore a dated project report and its configuration, or choose methods to see the citations a program can print."
       />
     </ScrollReveal>
     <ScrollReveal>
@@ -155,8 +157,8 @@
     <ScrollReveal>
       <SectionHeader
         label="Built for Maintainers"
-        title="Honest metrics without spying on users"
-        subtitle="Everything runs on a weekly GitHub Action using pure Python stdlib. No tracking pixels, no binary phone-home, no live database hits from visitor page loads."
+        title="Where the numbers come from"
+        subtitle="Run Meerkat locally or in a scheduled build. Visitors can read the published snapshot without querying a registry or database."
       />
     </ScrollReveal>
     <ScrollReveal>
@@ -170,8 +172,8 @@
     <ScrollReveal>
       <SectionHeader
         label="TurtleTech Research Stack"
-        title="Pairs naturally with Antics &amp; OokCite"
-        subtitle="Meerkat is free, MIT-licensed open source from TurtleTech ehf. (Reykjavik). Pair it with our privacy-first analytics and citation tools when you want hosted docs metrics or DOI auditing."
+        title="Traffic and citations"
+        subtitle="Include public documentation traffic from Antics, or check a reference with OokCite."
       />
     </ScrollReveal>
     <ScrollReveal>
@@ -192,7 +194,7 @@
 <section class="install-section">
   <div class="container">
     <ScrollReveal>
-      <SectionHeader label="Get Started" title="One config file, weekly refresh" />
+      <SectionHeader label="Get Started" title="Publish your first report" />
     </ScrollReveal>
     <ScrollReveal>
       <InstallCards options={installOptions} />
@@ -203,15 +205,20 @@
 <section class="community-band" aria-labelledby="community-title">
   <div class="container">
     <div>
-      <h2 id="community-title">Give the meerkat a mound</h2>
-      <p>Browse scientific and open-source projects publishing weekly zero-telemetry /stats pages, and grab the optional SVG badge for your README or footer.</p>
-      <a href="/community/">Explore the community showcase →</a>
+      <h2 id="community-title">Projects using Meerkat</h2>
+      <p>Explore project reports and get a badge for your README or site.</p>
+      <a href="/community/">Browse the directory →</a>
     </div>
+    <nav class="badges" aria-label="Project badges">
     <a class="badge" href="/community/#badge" aria-label="Get the Tracked with Meerkat badge">
       <img src="/meerkat-badge.svg" alt="Tracked with Meerkat" width="188" height="36" />
     </a>
+    <a class="badge" href="https://ookcite.turtletech.us/"><img src="https://snapper.turtletech.us/ookcite-badge.svg" alt="Cite with OokCite" width="172" height="36" loading="lazy" referrerpolicy="no-referrer" /></a>
+    <a class="badge" href="https://antics.turtletech.us/"><img src="https://snapper.turtletech.us/antics-badge.svg" alt="Stats by Antics" width="172" height="36" loading="lazy" referrerpolicy="no-referrer" /></a>
+    </nav>
   </div>
 </section>
+</main>
 
 <ProductFooter
   links={[
@@ -225,6 +232,45 @@
 />
 
 <style>
+  .intro {
+    width: min(73rem, 91%);
+    margin: 0 auto;
+    padding: clamp(2.5rem, 6vw, 5.5rem) 0;
+    display: grid;
+    grid-template-columns: minmax(0, .96fr) minmax(0, 1fr);
+    gap: clamp(2rem, 5.5vw, 5rem);
+    align-items: center;
+  }
+  .mascot { display: block; object-fit: contain; margin: 0 0 1.2rem; }
+  h1 {
+    font-size: clamp(3rem, 5.2vw, 4.65rem);
+    font-weight: 780;
+    line-height: 1;
+    letter-spacing: -.05em;
+    text-wrap: balance;
+    color: var(--heading);
+    margin: 0;
+  }
+  h1 span { color: var(--accent); }
+  .pitch p {
+    margin: 1.35rem 0 1.6rem;
+    color: var(--text);
+    font-size: clamp(1.05rem, 1.55vw, 1.22rem);
+    line-height: 1.55;
+    max-width: 46ch;
+  }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.5rem; }
+  .actions a {
+    display: inline-flex; gap: .55rem; min-height: 48px; align-items: center;
+    font-weight: 700; font-size: 1.05rem; text-decoration: underline; text-underline-offset: .25em;
+  }
+  .actions .start {
+    background: var(--primary); padding: .8rem 1.35rem; border-radius: .65rem;
+    color: var(--on-primary); text-decoration: none;
+  }
+  .actions .start:hover { background: var(--primary-light); }
+  .actions span { font-size: 1.3rem; line-height: 1; }
+  .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .65rem; }
   .demo-section {
     background: linear-gradient(180deg, var(--bg) 0%, var(--surface-warm-light) 100%);
   }
@@ -272,4 +318,19 @@
   .community-band p { max-width: 62ch; font-size: 1.08rem; margin: .65rem 0; }
   .community-band a { color: var(--primary); text-decoration: underline; text-underline-offset: .2em; font-weight: 650; }
   .community-band .badge { display: inline-flex; padding: .5rem 0; }
+  @media (max-width: 58rem) {
+    .intro { grid-template-columns: minmax(0, 1fr); max-width: 39rem; }
+    .mascot { width: 82px; height: 82px; }
+    .pitch p { max-width: none; }
+    .container { padding: 0 5%; }
+  }
+  @media (max-width: 28rem) {
+    h1 { font-size: clamp(2.35rem, 10.5vw, 3rem); }
+    .actions { gap: .25rem .95rem; }
+    .actions a { font-size: .96rem; }
+    .actions .start { padding: .65rem .95rem; }
+    .intro { padding: 1.7rem 0; gap: 1.5rem; }
+    .pitch p { margin: 1rem 0; }
+    .stack-grid { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

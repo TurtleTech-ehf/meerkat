@@ -5,6 +5,7 @@ Zero-telemetry public adoption statistics, load-safe Antics documentation snapsh
 - Website: https://meerkat.turtletech.us/
 - Documentation: https://meerkat.turtletech.us/docs/
 - Community showcase: https://meerkat.turtletech.us/community/
+- Research software portfolio: https://research.rgoswami.me/software/stats/
 - Source: https://github.com/TurtleTech-ehf/meerkat
 - Built by: TurtleTech ehf. (https://turtletech.us)
 

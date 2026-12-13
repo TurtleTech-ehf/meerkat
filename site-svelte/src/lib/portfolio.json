@@ -1,0 +1,118 @@
+{
+  "url": "https://research.rgoswami.me/software/stats/",
+  "updated": "2026-12-13T20:09:31Z",
+  "projects": 8,
+  "totals": {
+    "downloads": 156246,
+    "citations": 157,
+    "dois": 17,
+    "stars": 82
+  },
+  "reports": [
+    {
+      "id": "eon",
+      "name": "eOn",
+      "downloads": 121110,
+      "citations": 135,
+      "stars": 19,
+      "channels": [
+        {
+          "label": "conda-forge",
+          "count": 114655
+        },
+        {
+          "label": "GitHub Releases",
+          "count": 3683
+        },
+        {
+          "label": "PyPI",
+          "count": 2532
+        },
+        {
+          "label": "Zenodo",
+          "count": 240
+        }
+      ],
+      "source": "https://raw.githubusercontent.com/TheochemUI/eOn/main/docs/source/_static/stats.json",
+      "updated": "2026-12-13T17:31:37Z"
+    },
+    {
+      "id": "gpridge",
+      "name": "GPRidge",
+      "downloads": 270,
+      "citations": 20,
+      "stars": 2
+    },
+    {
+      "id": "seams-core",
+      "name": "d-SEAMS",
+      "downloads": 6876,
+      "citations": 21,
+      "stars": 44,
+      "channels": [
+        {
+          "label": "PyPI",
+          "count": 6267
+        },
+        {
+          "label": "Zenodo",
+          "count": 463
+        },
+        {
+          "label": "GitHub Releases",
+          "count": 146
+        }
+      ],
+      "source": "https://raw.githubusercontent.com/d-SEAMS/seams-core/main/docs/source/_static/stats.json",
+      "updated": "2026-12-13T17:13:25Z"
+    },
+    {
+      "id": "anneal",
+      "name": "anneal",
+      "downloads": 3833,
+      "citations": 0,
+      "stars": 6
+    },
+    {
+      "id": "rsx",
+      "name": "rsx",
+      "downloads": 2893,
+      "citations": 1,
+      "stars": 4,
+      "channels": [
+        {
+          "label": "PyPI",
+          "count": 1458
+        },
+        {
+          "label": "Zenodo",
+          "count": 1029
+        },
+        {
+          "label": "crates.io",
+          "count": 210
+        },
+        {
+          "label": "GitHub Releases",
+          "count": 196
+        }
+      ],
+      "source": "https://raw.githubusercontent.com/rgbiotools/rsx-rs/main/docs/source/_static/stats.json",
+      "updated": "2026-12-13T17:04:47Z"
+    },
+    {
+      "id": "rgpycrumbs",
+      "name": "rgpycrumbs",
+      "downloads": 11289,
+      "citations": 0,
+      "stars": 4
+    },
+    {
+      "id": "chemparseplot",
+      "name": "chemparseplot",
+      "downloads": 9975,
+      "citations": 0,
+      "stars": 3
+    }
+  ]
+}
