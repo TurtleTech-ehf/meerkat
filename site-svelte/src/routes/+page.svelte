@@ -5,10 +5,8 @@
   import InstallCards from '@turtletech/ui/src/lib/components/InstallCards/InstallCards.svelte';
   import ProductFooter from '@turtletech/ui/src/lib/components/ProductFooter/ProductFooter.svelte';
   import NoiseTexture from '@turtletech/ui/src/lib/components/NoiseTexture/NoiseTexture.svelte';
-  import ScrollReveal from '@turtletech/ui/src/lib/components/ScrollReveal/ScrollReveal.svelte';
   import SiteNav from '$lib/SiteNav.svelte';
   import DemoSection from '$lib/DemoSection.svelte';
-
 
   const iconShield = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
   const iconBars = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
@@ -139,66 +137,50 @@
 
 <section class="demo-section">
   <div class="container">
-    <ScrollReveal>
-      <SectionHeader
-        label="Interactive Preview"
-        title="From a project to a report"
-        subtitle="Explore a dated project report and its configuration, or choose methods to see the citations a program can print."
-      />
-    </ScrollReveal>
-    <ScrollReveal>
-      <DemoSection />
-    </ScrollReveal>
+    <SectionHeader
+      label="Interactive Preview"
+      title="From a project to a report"
+      subtitle="Explore a dated project report and its configuration, or choose methods to see the citations a program can print."
+    />
+    <DemoSection />
   </div>
 </section>
 
 <section class="features-section">
   <div class="container">
-    <ScrollReveal>
-      <SectionHeader
-        label="Built for Maintainers"
-        title="Where the numbers come from"
-        subtitle="Run Meerkat locally or in a scheduled build. Visitors can read the published snapshot without querying a registry or database."
-      />
-    </ScrollReveal>
-    <ScrollReveal>
-      <FeatureGrid {features} />
-    </ScrollReveal>
+    <SectionHeader
+      label="Built for Maintainers"
+      title="Where the numbers come from"
+      subtitle="Run Meerkat locally or in a scheduled build. Visitors can read the published snapshot without querying a registry or database."
+    />
+    <FeatureGrid {features} />
   </div>
 </section>
 
 <section class="stack-section">
   <div class="container">
-    <ScrollReveal>
-      <SectionHeader
-        label="TurtleTech Research Stack"
-        title="Traffic and citations"
-        subtitle="Include public documentation traffic from Antics, or check a reference with OokCite."
-      />
-    </ScrollReveal>
-    <ScrollReveal>
-      <ul class="stack-grid">
-        {#each stackLinks as item}
-          <li>
-            <a href={item.href}>
-              <span class="stack-name">{item.name} →</span>
-              <span class="stack-desc">{item.desc}</span>
-            </a>
-          </li>
-        {/each}
-      </ul>
-    </ScrollReveal>
+    <SectionHeader
+      label="TurtleTech Research Stack"
+      title="Traffic and citations"
+      subtitle="Include public documentation traffic from Antics, or check a reference with OokCite."
+    />
+    <ul class="stack-grid">
+      {#each stackLinks as item}
+        <li>
+          <a href={item.href}>
+            <span class="stack-name">{item.name} →</span>
+            <span class="stack-desc">{item.desc}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
   </div>
 </section>
 
 <section class="install-section">
   <div class="container">
-    <ScrollReveal>
-      <SectionHeader label="Get Started" title="Publish your first report" />
-    </ScrollReveal>
-    <ScrollReveal>
-      <InstallCards options={installOptions} />
-    </ScrollReveal>
+    <SectionHeader label="Get Started" title="Publish your first report" />
+    <InstallCards options={installOptions} />
   </div>
 </section>
 
