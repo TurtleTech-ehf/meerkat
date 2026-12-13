@@ -195,7 +195,7 @@
     <a class="badge" href="/community/#badge" aria-label="Get the Tracked with Meerkat badge">
       <img src="/meerkat-badge.svg" alt="Tracked with Meerkat" width="188" height="36" />
     </a>
-    <a class="badge" href="https://ookcite.turtletech.us/"><img src="https://snapper.turtletech.us/ookcite-badge.svg" alt="Cite with OokCite" width="172" height="36" loading="lazy" referrerpolicy="no-referrer" /></a>
+    <a class="badge" href="https://ookcite.turtletech.us/"><img src="/ookcite-badge.svg" alt="Cite with OokCite" width="172" height="36" decoding="async" referrerpolicy="no-referrer" /></a>
     <a class="badge" href="https://antics.turtletech.us/"><img src="https://snapper.turtletech.us/antics-badge.svg" alt="Stats by Antics" width="172" height="36" loading="lazy" referrerpolicy="no-referrer" /></a>
     </nav>
   </div>
