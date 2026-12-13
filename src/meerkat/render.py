@@ -667,91 +667,82 @@ def render_project_page(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
 
 
 def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
+    """Rank public reports and keep missing feeds outside the comparison."""
+    import json
+
     tot = rollup["totals"]
     updated = rollup["updated_utc"]
     rows = rollup["projects"]
+    reporting = sorted(
+        (row for row in rows if row["status"] == "ok"),
+        key=lambda row: (-row["all_downloads"], row["name"].casefold()),
+    )
+    missing = [row for row in rows if row["status"] != "ok"]
+    org = cfg.format == "org"
+    heading, subheading = ("*", "**") if org else ("##", "###")
+    bold = "*" if org else "**"
 
-    if cfg.format == "org":
+    def link(label: str, url: str) -> str:
+        return f"[[{url}][{label}]]" if org else f"[{label}]({url})"
+
+    def links(row: dict[str, Any]) -> str:
+        targets = [("Documentation", "docs_url"), ("Repository", "repo_url")]
+        if row["status"] == "ok":
+            targets.append(("Report (JSON)", "stats_json_url"))
+            if row["antics_pageviews"] > 0:
+                targets.append(("Antics", "antics_dashboard_url"))
+        return " / ".join(link(label, row[key]) for label, key in targets if row.get(key))
+
+    if org:
+        lines = ["#+OPTIONS: author:nil", f"#+TITLE: {cfg.title}", ""]
+    elif cfg.format == "hugo":
         lines = [
-            "#+OPTIONS: author:nil",
-            f"#+TITLE: {cfg.title}",
+            "---",
+            f"title: {json.dumps(cfg.title, ensure_ascii=False)}",
+            f"date: {json.dumps(updated)}",
+            f"description: {json.dumps(cfg.description or cfg.title, ensure_ascii=False)}",
+            "---",
             "",
-            cfg.description or f"Aggregated adoption statistics for scope ={cfg.scope}=.",
-            "",
-            f"- Combined tracked downloads: *{int(tot['all_downloads']):,}*",
-            f"- Combined GitHub stars: *{int(tot['stars']):,}*",
-            f"- Citations across {int(tot['unique_doi_count'])} unique DOIs: *{int(tot['citations']):,}*",
-            f"- Combined Antics docs pageviews (30d): *{int(tot['antics_pageviews']):,}* "
-            f"({int(tot['antics_visitor_days']):,} visitor-days)",
-            "",
-            "| Project | Downloads | Stars | Citations | Docs Traffic (30d) | Links |",
-            "|---------+-----------+-------+-----------+--------------------+-------|",
         ]
-        for r in rows:
-            links: list[str] = []
-            if r.get("docs_url"):
-                links.append(f"[[{r['docs_url']}][Docs]]")
-            if r.get("repo_url"):
-                links.append(f"[[{r['repo_url']}][Repo]]")
-            if r.get("antics_dashboard_url"):
-                links.append(f"[[{r['antics_dashboard_url']}][Antics]]")
-            traffic = (
-                f"{int(r['antics_pageviews']):,} views" if int(r["antics_pageviews"]) > 0 else "n/a"
-            )
-            lines.append(
-                f"| {r['name']} | {int(r['all_downloads']):,} | {int(r['stars']):,} | "
-                f"{int(r['citations']):,} | {traffic} | {' / '.join(links)} |"
-            )
-        lines.extend(["", f"Last updated: *{updated}*.", ""])
-        return "\n".join(lines)
-
-    lines = []
-    if cfg.format == "hugo":
-        lines.extend(
-            [
-                "---",
-                f'title: "{cfg.title}"',
-                f'date: "{updated}"',
-                f'description: "{cfg.description or cfg.title}"',
-                "---",
-                "",
-            ]
-        )
     else:
-        lines.extend([f"# {cfg.title}", ""])
-
+        lines = [f"# {cfg.title}", ""]
     if cfg.description:
         lines.extend([cfg.description, ""])
-
-    lines.extend(
-        [
-            f"- **Combined tracked downloads**: {int(tot['all_downloads']):,}",
-            f"- **Combined GitHub stars**: {int(tot['stars']):,}",
-            f"- **Unique-DOI scholarly citations** ({int(tot['unique_doi_count'])} DOIs): {int(tot['citations']):,}",
-            f"- **Combined Antics docs traffic (30d)**: {int(tot['antics_pageviews']):,} pageviews "
-            f"({int(tot['antics_visitor_days']):,} visitor-days)",
+    lines.extend([f"{len(reporting)} of {len(rows)} projects reporting on {updated[:10]} UTC.", ""])
+    if reporting:
+        if tot["antics_pageviews"] > 0:
+            lines.extend([
+                f"{tot['antics_pageviews']:,} documentation views and "
+                f"{tot['antics_visitor_days']:,} visitor-days in 30 days across reporting sites.",
+                "",
+            ])
+        lines.extend([
+            f"{bold}{tot['all_downloads']:,} downloads{bold}, {tot['stars']:,} GitHub stars "
+            f"and {tot['citations']:,} citations across {tot['unique_doi_count']:,} distinct DOIs.",
             "",
-            "| Project | Downloads | Stars | Citations | Docs Traffic (30d) | Links |",
-            "|---|---:|---:|---:|---:|---|",
-        ]
-    )
-    for r in rows:
-        links = []
-        if r.get("docs_url"):
-            links.append(f"[Docs]({r['docs_url']})")
-        if r.get("repo_url"):
-            links.append(f"[Repo]({r['repo_url']})")
-        if r.get("antics_dashboard_url"):
-            links.append(f"[Antics]({r['antics_dashboard_url']})")
-        traffic = (
-            f"{int(r['antics_pageviews']):,} views" if int(r["antics_pageviews"]) > 0 else "n/a"
-        )
-        lines.append(
-            f"| {r['name']} | {int(r['all_downloads']):,} | {int(r['stars']):,} | "
-            f"{int(r['citations']):,} | {traffic} | {' / '.join(links)} |"
-        )
-
-    lines.extend(["", f"Last updated: **{updated}**.", ""])
+            "Projects can share a paper. The portfolio counts the highest reported citation "
+            "count for each DOI once. Downloads can include repeat installations.",
+            "",
+            f"{heading} Projects by downloads",
+            "",
+        ])
+        for row in reporting:
+            traffic = row["antics_pageviews"]
+            counts = (
+                f"{row['all_downloads']:,} downloads / {row['citations']:,} citations / "
+                f"{row['stars']:,} GitHub stars"
+            )
+            if traffic > 0:
+                counts += f" / {traffic:,} documentation views in 30 days"
+            lines.extend([f"{subheading} {row['name']}", "", counts, ""])
+            if targets := links(row):
+                lines.extend([targets, ""])
+    if missing:
+        lines.extend([f"{heading} Report unavailable", ""])
+        for row in missing:
+            targets = links(row)
+            lines.append(f"- {row['name']}" + (f" / {targets}" if targets else ""))
+        lines.append("")
     return "\n".join(lines)
 
 

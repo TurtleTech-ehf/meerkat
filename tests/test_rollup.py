@@ -98,3 +98,55 @@ docs_url = "https://gpridge.rgoswami.me"
     assert 'title: "Research Software Adoption"' in page
     assert "eOn" in page and "GPRidge" in page
     assert (tmp_path / "static/img/adoption_rollup.svg").exists()
+
+
+def test_rollup_separates_failed_feeds_from_reported_zeroes(tmp_path: Path) -> None:
+    from xml.etree import ElementTree
+
+    manifest = tmp_path / "sites.toml"
+    for fmt in ("hugo", "org", "myst"):
+        manifest.write_text(
+            f"""
+[rollup]
+title = 'A "small" portfolio'
+[output]
+format = "{fmt}"
+svg = "chart.svg"
+page = "page.txt"
+[[projects]]
+name = "Missing"
+stats_json_url = "missing.json"
+docs_url = "https://example.org/docs/"
+[[projects]]
+name = "Empty"
+stats_json_url = "empty.json"
+[[projects]]
+name = "Zero"
+stats_json_url = "zero.json"
+[[projects]]
+name = "Popular"
+stats_json_url = "popular.json"
+""",
+            encoding="utf-8",
+        )
+        feeds = {
+            "zero.json": {"totals": {"all_downloads": 0}},
+            "empty.json": {},
+            "popular.json": {"totals": {"all_downloads": 300}},
+        }
+        report = run_rollup(load_rollup_config(manifest), lambda u, _h, _t: feeds.get(u))
+        assert report["totals"]["ok_count"] == 2
+        page = (tmp_path / "page.txt").read_text(encoding="utf-8")
+        assert "2 of 4 projects reporting" in page
+        assert page.index("Popular") < page.index("Zero") < page.index("Report unavailable")
+        assert "0 downloads / 0 citations / 0 GitHub stars" in page
+        unavailable = page.split("Report unavailable")[1]
+        assert "Missing" in unavailable and "Empty" in unavailable
+        assert "https://example.org/docs/" in unavailable
+        assert "missing.json" not in page and "empty.json" not in page
+        assert "downloads" not in unavailable
+        chart = ElementTree.parse(tmp_path / "chart.svg").getroot()
+        assert "2 of 4 projects reporting" in chart.attrib["aria-label"]
+        assert "Missing" not in chart.attrib["aria-label"]
+        assert [node.text for node in chart.findall(".//*[@class='lbl']")] == ["Popular", "Zero"]
+        assert [float(node.attrib["width"]) for node in chart.findall(".//*[@fill]")] == [435, 0]

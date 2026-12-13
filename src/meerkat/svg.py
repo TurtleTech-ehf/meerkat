@@ -23,8 +23,6 @@ def _bar_chart_svg(
     aria_label: str,
     rows: list[tuple[str, int, str]],
 ) -> str:
-    if not rows:
-        rows = [("No tracked downloads yet", 0, "#475569")]
     max_val = max((v for _, v, _ in rows), default=1)
     max_val = max(max_val, 1)
 
@@ -53,7 +51,7 @@ def _bar_chart_svg(
 
     for idx, (label, val, color) in enumerate(rows):
         y = top + idx * row_h
-        w = max(4, round((val / max_val) * bar_max_w)) if val > 0 else 4
+        w = round((val / max_val) * bar_max_w, 3) if val > 0 else 0
         lines.append(f'  <text class="lbl" x="24" y="{y + 22}">{escape(label)}</text>')
         lines.append(
             f'  <rect class="track" x="{bar_x}" y="{y + 7}" width="{bar_max_w}" height="20" rx="5" />'
@@ -62,7 +60,7 @@ def _bar_chart_svg(
             f'  <rect x="{bar_x}" y="{y + 7}" width="{w}" height="20" rx="5" fill="{color}" />'
         )
         lines.append(
-            f'  <text class="val" x="{bar_x + bar_max_w + 14}" y="{y + 22}">{val:,}</text>'
+            f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 22}">{val:,}</text>'
         )
 
     lines.append(f'  <text class="sub" x="24" y="{height - 14}">{escape(footer)}</text>')
@@ -130,17 +128,20 @@ def render_project_svg(stats: dict[str, Any]) -> str:
 def render_rollup_svg(rollup: dict[str, Any]) -> str:
     title = rollup["rollup"]["title"]
     rows: list[tuple[str, int, str]] = []
-    for idx, proj in enumerate(rollup.get("projects", [])):
-        dl = int(proj.get("all_downloads", 0))
-        color = CHANNEL_COLORS[idx % len(CHANNEL_COLORS)]
-        rows.append((proj["name"], dl, color))
+    projects = rollup.get("projects", [])
+    for proj in projects:
+        if proj.get("status", "ok") == "ok":
+            rows.append((proj["name"], int(proj.get("all_downloads", 0)), "#5eead4"))
     rows.sort(key=lambda r: r[1], reverse=True)
     updated = rollup.get("updated_utc", "")[:10]
     total_dl = int(rollup.get("totals", {}).get("all_downloads", 0))
+    coverage = f"{len(rows)} of {len(projects)} projects reporting"
+    summary = f"{total_dl:,} downloads" if rows else "No reports available"
+    details = ", ".join(f"{name} {value:,}" for name, value, _ in rows)
     return _bar_chart_svg(
-        title=f"{title} -- Tracked Downloads",
-        subtitle=f"Updated {updated} UTC | {len(rows)} projects | Combined downloads: {total_dl:,}",
-        footer="Aggregated from per-project stats.json snapshots | Zero runtime telemetry.",
-        aria_label=f"{title} combined downloads across projects",
+        title=title,
+        subtitle=f"{summary}   /   {coverage}   /   {updated} UTC",
+        footer="Downloads by project. Each bar is relative to the largest reported count.",
+        aria_label=f"{title}. {summary}. {coverage}. {details}",
         rows=rows,
     )

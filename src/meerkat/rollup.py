@@ -23,7 +23,10 @@ def _extract_project_summary(
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Extract normalized project metrics + unique own-DOI citation map."""
     own_doi_cites: dict[str, int] = {}
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not any(
+        isinstance(payload.get(key), dict) and payload[key]
+        for key in ("totals", "github", "scholarly", "antics")
+    ):
         return (
             {
                 "name": name,
