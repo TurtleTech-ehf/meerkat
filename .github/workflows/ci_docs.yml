@@ -26,7 +26,7 @@ jobs:
       - name: Check ttech-ui access
         id: ui
         env:
-          TTECH_UI_TOKEN: ${{ secrets.TTECH_UI_TOKEN }}
+          TTECH_UI_TOKEN: ${{ secrets.TTECH_UI_TOKEN || secrets.TTECH_PAT }}
         run: |
           if [ -n "$TTECH_UI_TOKEN" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
@@ -39,7 +39,7 @@ jobs:
         if: steps.ui.outputs.available == 'true'
         with:
           repository: TurtleTech-ehf/ttech-ui
-          token: ${{ secrets.TTECH_UI_TOKEN }}
+          token: ${{ secrets.TTECH_UI_TOKEN || secrets.TTECH_PAT }}
           path: ttech-ui
 
       - uses: actions/setup-python@v5
@@ -60,9 +60,13 @@ jobs:
         env:
           TTECH_UI_DIR: ${{ github.workspace }}/ttech-ui
         run: |
+          ln -sfn "$TTECH_UI_DIR" "${{ github.workspace }}/../ttech-ui"
+          cp branding/* site-svelte/static/
           cd site-svelte
           npm install --legacy-peer-deps --no-audit --no-fund
+          npm run build
           cd ..
+          sphinx-build -b html docs/source docs/build
           bash scripts/assemble_site.sh
 
       - name: Build docs only (no ttech-ui secret)
