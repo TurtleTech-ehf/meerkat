@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_fetch = sub.add_parser("fetch", help="Fetch public adoption metrics and render /stats artifacts.")
-    p_fetch.add_argument("--config", default=".adoption-stats.toml", help="Path to .adoption-stats.toml")
+    p_fetch.add_argument("--config", default="adoption-stats.toml", help="Path to adoption-stats.toml")
     p_fetch.set_defaults(func=_cmd_fetch)
 
     p_rollup = sub.add_parser("rollup", help="Aggregate live per-project stats.json snapshots.")

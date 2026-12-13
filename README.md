@@ -16,7 +16,7 @@ Zero-dependency Python 3.11+ CLI and composite GitHub Action for:
 ```yaml
 - uses: TurtleTech-ehf/adoption-stats@v1
   with:
-    config: .adoption-stats.toml
+    config: adoption-stats.toml
   env:
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```

@@ -10,9 +10,9 @@ inputs:
     required: false
     default: "fetch"
   config:
-    description: "Path to .adoption-stats.toml (for fetch) or rollup manifest (for rollup)"
+    description: "Path to adoption-stats.toml (for fetch) or rollup manifest (for rollup)"
     required: false
-    default: ".adoption-stats.toml"
+    default: "adoption-stats.toml"
   python-version:
     description: "Python version (>=3.11)"
     required: false
