@@ -303,14 +303,13 @@ fn render_sustainability_fair_org(
                 s.libyears, s.outdated_deps, s.total_deps
             ));
         }
-        if let Some(g) = gh {
-            if !g.swhid.is_empty() {
+        if let Some(g) = gh
+            && !g.swhid.is_empty() {
                 lines.push(format!(
                     "| Software Heritage Archive | ={}= | archive.softwareheritage.org |",
                     g.swhid
                 ));
             }
-        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {
@@ -369,14 +368,13 @@ fn render_sustainability_fair_md(
                 s.libyears, s.outdated_deps, s.total_deps
             ));
         }
-        if let Some(g) = gh {
-            if !g.swhid.is_empty() {
+        if let Some(g) = gh
+            && !g.swhid.is_empty() {
                 lines.push(format!(
                     "| Software Heritage Archive | `{}` | archive.softwareheritage.org |",
                     g.swhid
                 ));
             }
-        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {

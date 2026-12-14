@@ -165,20 +165,18 @@ fn format_project_clause(c: &UpstreamContribution) -> String {
         };
         details.push(format!("{} {noun}", format_commas(c.reviewed_prs)));
     }
-    if let Some(rank) = c.rank_label() {
-        if c.contributor_rank <= 5 {
+    if let Some(rank) = c.rank_label()
+        && c.contributor_rank <= 5 {
             details.push(rank);
         }
-    }
-    if let Some(top_pkg) = c.packages.iter().max_by_key(|p| p.downloads) {
-        if top_pkg.downloads >= 10_000 {
+    if let Some(top_pkg) = c.packages.iter().max_by_key(|p| p.downloads)
+        && top_pkg.downloads >= 10_000 {
             details.push(format!(
                 "{} {} downloads",
                 format_commas(top_pkg.downloads),
                 top_pkg.registry
             ));
         }
-    }
     if details.is_empty() {
         target
     } else {

@@ -7,9 +7,14 @@ import json
 from typing import Any
 
 from meerkat.config import RollupConfig
+from meerkat.contributions import (
+    collect_upstream_contributions,
+    contributions_from_rollup,
+    write_cv_outputs,
+)
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_rollup_page
-from meerkat.svg import render_rollup_svg
+from meerkat.svg import render_contributions_svg, render_rollup_svg
 
 
 def _extract_project_summary(
@@ -155,6 +160,34 @@ def run_rollup(
     }
 
     json_abs = cfg.root_dir / cfg.json_path
+    prev_contribs: dict[str, dict[str, Any]] = {}
+    if json_abs.is_file():
+        try:
+            old_rollup = json.loads(json_abs.read_text(encoding="utf-8"))
+            for item in old_rollup.get("contributions", []):
+                if isinstance(item, dict) and item.get("repo"):
+                    prev_contribs[str(item["repo"]).lower()] = item
+        except Exception:
+            prev_contribs = {}
+
+    if cfg.contributor is not None and cfg.contributions:
+        c_rows, c_totals = collect_upstream_contributions(
+            contributor=cfg.contributor,
+            specs=cfg.contributions,
+            fetcher=fetcher,
+            previous=prev_contribs,
+            now_utc=now,
+        )
+        rollup["contributor"] = {
+            "handle": cfg.contributor.handle,
+            "name": cfg.contributor.name,
+            "orcid": cfg.contributor.orcid,
+            "url": cfg.contributor.url,
+            "summary": cfg.contributor.summary,
+        }
+        rollup["contributions"] = c_rows
+        rollup["contributions_totals"] = c_totals
+
     json_abs.parent.mkdir(parents=True, exist_ok=True)
     json_abs.write_text(json.dumps(rollup, indent=2) + "\n", encoding="utf-8")
 
@@ -162,6 +195,15 @@ def run_rollup(
         svg_abs = cfg.root_dir / cfg.svg_path
         svg_abs.parent.mkdir(parents=True, exist_ok=True)
         svg_abs.write_text(render_rollup_svg(rollup), encoding="utf-8")
+
+    if rollup.get("contributions"):
+        c_snap = contributions_from_rollup(rollup)
+        if cfg.contributions_svg_path is not None:
+            c_svg_abs = cfg.root_dir / cfg.contributions_svg_path
+            c_svg_abs.parent.mkdir(parents=True, exist_ok=True)
+            c_svg_abs.write_text(render_contributions_svg(c_snap), encoding="utf-8")
+        if cfg.cv is not None:
+            write_cv_outputs(c_snap, cfg.root_dir, cfg.cv)
 
     if cfg.format != "json":
         page_abs = cfg.root_dir / cfg.page_path

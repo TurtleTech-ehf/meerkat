@@ -1,5 +1,6 @@
 //! Public aggregate API collectors (zero runtime telemetry) with cached fallback.
 
+use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::env;
@@ -44,7 +45,19 @@ pub fn enrich_downstream_impact(
     let eco_url = format!(
         "https://packages.ecosyste.ms/api/v1/registries/{ecosystems_reg}/packages/{pkg_name}"
     );
-    if let Some(data) = fetcher.get_json(&eco_url, None) {
+    let dd_url = deps_dev_sys
+        .filter(|_| !out.latest_version.is_empty() && out.latest_version != "n/a")
+        .map(|sys| {
+            format!(
+                "https://api.deps.dev/v3alpha/systems/{sys}/packages/{pkg_name}/versions/{}:dependents",
+                out.latest_version
+            )
+        });
+    let (eco_data, dd_data) = rayon::join(
+        || fetcher.get_json(&eco_url, None),
+        || dd_url.as_deref().and_then(|u| fetcher.get_json(u, None)),
+    );
+    if let Some(data) = eco_data {
         let dp = val_u64(data.get("dependent_packages_count"));
         let dr = val_u64(data.get("dependent_repos_count"));
         if dp > 0 {
@@ -54,22 +67,14 @@ pub fn enrich_downstream_impact(
             out.dependent_repos = dr;
         }
     }
-    if let Some(sys) = deps_dev_sys {
-        if !out.latest_version.is_empty() && out.latest_version != "n/a" {
-            let dd_url = format!(
-                "https://api.deps.dev/v3alpha/systems/{sys}/packages/{pkg_name}/versions/{}:dependents",
-                out.latest_version
-            );
-            if let Some(dd) = fetcher.get_json(&dd_url, None) {
-                let direct = val_u64(dd.get("directDependentCount"));
-                let total = val_u64(dd.get("dependentCount"));
-                if direct > 0 {
-                    out.direct_dependents = direct;
-                }
-                if total > out.dependent_packages {
-                    out.dependent_packages = total;
-                }
-            }
+    if let Some(dd) = dd_data {
+        let direct = val_u64(dd.get("directDependentCount"));
+        let total = val_u64(dd.get("dependentCount"));
+        if direct > 0 {
+            out.direct_dependents = direct;
+        }
+        if total > out.dependent_packages {
+            out.dependent_packages = total;
         }
     }
 }
@@ -82,13 +87,11 @@ pub fn collect_swhid(repo: &str, prev_swhid: &str, fetcher: &dyn HttpFetcher) ->
     let url = format!(
         "https://archive.softwareheritage.org/api/1/origin/https://github.com/{repo}/visit/latest/"
     );
-    if let Some(data) = fetcher.get_json(&url, None) {
-        if let Some(snap_id) = val_str(data.get("snapshot")) {
-            if !snap_id.is_empty() {
+    if let Some(data) = fetcher.get_json(&url, None)
+        && let Some(snap_id) = val_str(data.get("snapshot"))
+            && !snap_id.is_empty() {
                 return format!("swh:1:snp:{snap_id}");
             }
-        }
-    }
     prev_swhid.to_string()
 }
 
@@ -100,8 +103,8 @@ pub fn collect_crate(
 ) -> PackageMetrics {
     let url = format!("https://crates.io/api/v1/crates/{name}");
     let web_url = format!("https://crates.io/crates/{name}");
-    if let Some(data) = fetcher.get_json(&url, None) {
-        if let Some(c) = data.get("crate") {
+    if let Some(data) = fetcher.get_json(&url, None)
+        && let Some(c) = data.get("crate") {
             let latest = val_str(c.get("max_stable_version"))
                 .or_else(|| val_str(c.get("newest_version")))
                 .or_else(|| prev.map(|p| p.latest_version.clone()))
@@ -128,7 +131,6 @@ pub fn collect_crate(
             enrich_downstream_impact("crates.io", Some("CARGO"), name, &mut pm, fetcher);
             return pm;
         }
-    }
     let mut out = prev.cloned().unwrap_or_default();
     out.name = name.into();
     if out.url.is_empty() {
@@ -150,14 +152,24 @@ pub fn collect_pypi(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
-    let meta = fetcher.get_json(&format!("https://pypi.org/pypi/{pkg}/json"), None);
-    let recent = fetcher.get_json(
-        &format!("https://pypistats.org/api/packages/{pkg}/recent"),
-        None,
-    );
-    let overall = fetcher.get_json(
-        &format!("https://pypistats.org/api/packages/{pkg}/overall?mirrors=false"),
-        None,
+    let (meta, (recent, overall)) = rayon::join(
+        || fetcher.get_json(&format!("https://pypi.org/pypi/{pkg}/json"), None),
+        || {
+            rayon::join(
+                || {
+                    fetcher.get_json(
+                        &format!("https://pypistats.org/api/packages/{pkg}/recent"),
+                        None,
+                    )
+                },
+                || {
+                    fetcher.get_json(
+                        &format!("https://pypistats.org/api/packages/{pkg}/overall?mirrors=false"),
+                        None,
+                    )
+                },
+            )
+        },
     );
 
     let mut out = prev.cloned().unwrap_or_default();
@@ -165,8 +177,8 @@ pub fn collect_pypi(
     out.url = format!("https://pypi.org/project/{pkg}/");
     let mut any_ok = false;
 
-    if let Some(m) = meta.as_ref() {
-        if let Some(info) = m.get("info") {
+    if let Some(m) = meta.as_ref()
+        && let Some(info) = m.get("info") {
             any_ok = true;
             if let Some(v) = val_str(info.get("version")) {
                 out.latest_version = v;
@@ -175,7 +187,6 @@ pub fn collect_pypi(
                 out.releases = rels.len() as u32;
             }
         }
-    }
     if let Some(r) = recent.as_ref().and_then(|x| x.get("data")) {
         any_ok = true;
         out.last_day = val_u64(r.get("last_day"));
@@ -216,8 +227,8 @@ pub fn collect_conda_forge(
     out.name = pkg.into();
     out.url = format!("https://anaconda.org/conda-forge/{pkg}");
 
-    if let Some(d) = data.as_ref() {
-        if d.get("files").is_some() || d.get("latest_version").is_some() {
+    if let Some(d) = data.as_ref()
+        && (d.get("files").is_some() || d.get("latest_version").is_some()) {
             let files = d.get("files").and_then(|v| v.as_array());
             let mut ndownloads: u64 = files
                 .map(|arr| arr.iter().map(|f| val_u64(f.get("ndownloads"))).sum())
@@ -239,11 +250,9 @@ pub fn collect_conda_forge(
                         .get("attrs")
                         .and_then(|a| a.get("subdir"))
                         .and_then(|s| s.as_str())
-                    {
-                        if !s.is_empty() {
+                        && !s.is_empty() {
                             plats.insert(s.to_string());
                         }
-                    }
                 }
                 out.platforms = plats.into_iter().collect();
             }
@@ -251,7 +260,6 @@ pub fn collect_conda_forge(
             out.fetched_at = now.into();
             return out;
         }
-    }
 
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
@@ -269,10 +277,14 @@ pub fn collect_npm(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
-    let meta = fetcher.get_json(&format!("https://registry.npmjs.org/{pkg}/latest"), None);
-    let dl = fetcher.get_json(
-        &format!("https://api.npmjs.org/downloads/point/last-month/{pkg}"),
-        None,
+    let (meta, dl) = rayon::join(
+        || fetcher.get_json(&format!("https://registry.npmjs.org/{pkg}/latest"), None),
+        || {
+            fetcher.get_json(
+                &format!("https://api.npmjs.org/downloads/point/last-month/{pkg}"),
+                None,
+            )
+        },
     );
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
@@ -283,14 +295,13 @@ pub fn collect_npm(
         any_ok = true;
         out.latest_version = v;
     }
-    if let Some(d) = dl.as_ref() {
-        if d.get("downloads").is_some() {
+    if let Some(d) = dl.as_ref()
+        && d.get("downloads").is_some() {
             any_ok = true;
             let lm = val_u64(d.get("downloads"));
             out.last_month = lm;
             out.downloads = out.downloads.max(lm);
         }
-    }
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
@@ -345,14 +356,24 @@ pub fn collect_github(
         .filter(|s| !s.is_empty());
     let tok = token.as_deref();
 
-    let meta = fetcher.get_json(&format!("https://api.github.com/repos/{repo}"), tok);
-    let releases = fetcher.get_json(
-        &format!("https://api.github.com/repos/{repo}/releases?per_page=100"),
-        tok,
-    );
-    let contributors = fetcher.get_json(
-        &format!("https://api.github.com/repos/{repo}/contributors?per_page=100"),
-        tok,
+    let (meta, (releases, contributors)) = rayon::join(
+        || fetcher.get_json(&format!("https://api.github.com/repos/{repo}"), tok),
+        || {
+            rayon::join(
+                || {
+                    fetcher.get_json(
+                        &format!("https://api.github.com/repos/{repo}/releases?per_page=100"),
+                        tok,
+                    )
+                },
+                || {
+                    fetcher.get_json(
+                        &format!("https://api.github.com/repos/{repo}/contributors?per_page=100"),
+                        tok,
+                    )
+                },
+            )
+        },
     );
 
     let mut out = prev.cloned().unwrap_or_default();
@@ -360,15 +381,14 @@ pub fn collect_github(
     out.url = format!("https://github.com/{repo}");
     let mut any_ok = false;
 
-    if let Some(m) = meta.as_ref() {
-        if m.get("stargazers_count").is_some() {
+    if let Some(m) = meta.as_ref()
+        && m.get("stargazers_count").is_some() {
             any_ok = true;
             out.stars = val_u64(m.get("stargazers_count"));
             out.forks = val_u64(m.get("forks_count"));
             out.watchers = val_u64(m.get("subscribers_count"));
             out.open_issues = val_u64(m.get("open_issues_count")) as u32;
         }
-    }
     if let Some(rels) = releases.as_ref().and_then(|r| r.as_array()) {
         any_ok = true;
         out.release_count = rels.len() as u32;
@@ -412,82 +432,153 @@ pub fn collect_scholarly(
         .map(|p| p.zenodo.iter().map(|z| (z.record_id.as_str(), z)).collect())
         .unwrap_or_default();
 
-    let mut works = Vec::with_capacity(dois.len());
+    type DoiResult = (ScholarlyWork, bool, Vec<(String, u64)>);
+    let (work_results, zenodo_results): (Vec<DoiResult>, Vec<(ZenodoRecord, bool)>) = rayon::join(
+        || {
+            dois.par_iter()
+                .map(|spec| {
+                    let pw = prev_works.get(spec.doi.as_str()).copied();
+                    let (crossref, (openalex, datacite)) = rayon::join(
+                        || {
+                            fetcher.get_json(
+                                &format!("https://api.crossref.org/works/{}", spec.doi),
+                                None,
+                            )
+                        },
+                        || {
+                            rayon::join(
+                                || {
+                                    fetcher.get_json(
+                                        &format!(
+                                            "https://api.openalex.org/works/https://doi.org/{}",
+                                            spec.doi
+                                        ),
+                                        None,
+                                    )
+                                },
+                                || {
+                                    fetcher.get_json(
+                                        &format!("https://api.datacite.org/dois/{}", spec.doi),
+                                        None,
+                                    )
+                                },
+                            )
+                        },
+                    );
+
+                    let mut cr = pw.map(|p| p.crossref_citations).unwrap_or(0);
+                    let mut oa = pw.map(|p| p.openalex_citations).unwrap_or(0);
+                    let mut dc = pw.map(|p| p.datacite_citations).unwrap_or(0);
+                    let mut w_ok = false;
+                    let mut local_fields: Vec<(String, u64)> = Vec::new();
+
+                    if let Some(msg) = crossref.as_ref().and_then(|c| c.get("message")) {
+                        w_ok = true;
+                        cr = val_u64(msg.get("is-referenced-by-count"));
+                    }
+                    if let Some(o) = openalex.as_ref() {
+                        if o.get("cited_by_count").is_some() {
+                            w_ok = true;
+                            oa = val_u64(o.get("cited_by_count"));
+                        }
+                        if spec.own && oa > 0
+                            && let Some(oa_id) = val_str(o.get("id")) {
+                                let short_id = oa_id.rsplit('/').next().unwrap_or(&oa_id);
+                                let group_url = format!(
+                                    "https://api.openalex.org/works?filter=cites:{short_id}&group_by=primary_topic.field.id&per-page=10"
+                                );
+                                if let Some(grouped) = fetcher.get_json(&group_url, None)
+                                    && let Some(arr) =
+                                        grouped.get("group_by").and_then(|v| v.as_array())
+                                    {
+                                        for item in arr {
+                                            let name = val_str(item.get("key_display_name"))
+                                                .unwrap_or_default();
+                                            let cnt = val_u64(item.get("count"));
+                                            if !name.is_empty() && cnt > 0 {
+                                                local_fields.push((name, cnt));
+                                            }
+                                        }
+                                    }
+                            }
+                    }
+                    if let Some(attrs) = datacite
+                        .as_ref()
+                        .and_then(|d| d.get("data"))
+                        .and_then(|d| d.get("attributes"))
+                        && attrs.get("citationCount").is_some() {
+                            w_ok = true;
+                            dc = val_u64(attrs.get("citationCount"));
+                        }
+                    let work = ScholarlyWork {
+                        doi: spec.doi.clone(),
+                        label: spec.label.clone(),
+                        kind: spec.kind.clone(),
+                        own: spec.own,
+                        crossref_citations: cr,
+                        openalex_citations: oa,
+                        datacite_citations: dc,
+                        citations: cr.max(oa).max(dc),
+                        status: status_for(w_ok, pw.is_some()),
+                        fetched_at: if w_ok {
+                            now.into()
+                        } else {
+                            pw.map(|p| p.fetched_at.clone())
+                                .unwrap_or_else(|| now.into())
+                        },
+                    };
+                    (work, w_ok, local_fields)
+                })
+                .collect()
+        },
+        || {
+            zenodo_specs
+                .par_iter()
+                .map(|zspec| {
+                    let pz = prev_zen.get(zspec.record_id.as_str()).copied();
+                    let zdata = fetcher.get_json(
+                        &format!("https://zenodo.org/api/records/{}", zspec.record_id),
+                        None,
+                    );
+                    let mut dl = pz.map(|p| p.unique_downloads).unwrap_or(0);
+                    let mut views = pz.map(|p| p.unique_views).unwrap_or(0);
+                    let mut z_ok = false;
+
+                    if let Some(s) = zdata.as_ref().and_then(|d| d.get("stats")) {
+                        z_ok = true;
+                        dl = val_u64(s.get("unique_downloads").or_else(|| s.get("downloads")));
+                        views = val_u64(s.get("unique_views").or_else(|| s.get("views")));
+                    }
+                    let rec = ZenodoRecord {
+                        record_id: zspec.record_id.clone(),
+                        doi: format!("10.5281/zenodo.{}", zspec.record_id),
+                        label: zspec.label.clone(),
+                        note: zspec.note.clone(),
+                        unique_downloads: dl,
+                        unique_views: views,
+                        status: status_for(z_ok, pz.is_some()),
+                        fetched_at: if z_ok {
+                            now.into()
+                        } else {
+                            pz.map(|p| p.fetched_at.clone())
+                                .unwrap_or_else(|| now.into())
+                        },
+                    };
+                    (rec, z_ok)
+                })
+                .collect()
+        },
+    );
+
+    let mut works = Vec::with_capacity(work_results.len());
     let mut field_counts: HashMap<String, u64> = HashMap::new();
     let mut any_ok = false;
-
-    for spec in dois {
-        let pw = prev_works.get(spec.doi.as_str()).copied();
-        let crossref = fetcher.get_json(&format!("https://api.crossref.org/works/{}", spec.doi), None);
-        let openalex = fetcher.get_json(
-            &format!("https://api.openalex.org/works/https://doi.org/{}", spec.doi),
-            None,
-        );
-        let datacite = fetcher.get_json(&format!("https://api.datacite.org/dois/{}", spec.doi), None);
-
-        let mut cr = pw.map(|p| p.crossref_citations).unwrap_or(0);
-        let mut oa = pw.map(|p| p.openalex_citations).unwrap_or(0);
-        let mut dc = pw.map(|p| p.datacite_citations).unwrap_or(0);
-        let mut w_ok = false;
-
-        if let Some(msg) = crossref.as_ref().and_then(|c| c.get("message")) {
-            w_ok = true;
-            cr = val_u64(msg.get("is-referenced-by-count"));
-        }
-        if let Some(o) = openalex.as_ref() {
-            if o.get("cited_by_count").is_some() {
-                w_ok = true;
-                oa = val_u64(o.get("cited_by_count"));
-            }
-            // Fetch OpenAlex citing-work research fields for own works (FAIRSECO field radar)
-            if spec.own && oa > 0 {
-                if let Some(oa_id) = val_str(o.get("id")) {
-                    let short_id = oa_id.rsplit('/').next().unwrap_or(&oa_id);
-                    let group_url = format!(
-                        "https://api.openalex.org/works?filter=cites:{short_id}&group_by=primary_topic.field.id&per-page=10"
-                    );
-                    if let Some(grouped) = fetcher.get_json(&group_url, None) {
-                        if let Some(arr) = grouped.get("group_by").and_then(|v| v.as_array()) {
-                            for item in arr {
-                                let name = val_str(item.get("key_display_name"))
-                                    .unwrap_or_default();
-                                let cnt = val_u64(item.get("count"));
-                                if !name.is_empty() && cnt > 0 {
-                                    *field_counts.entry(name).or_insert(0) += cnt;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(attrs) = datacite
-            .as_ref()
-            .and_then(|d| d.get("data"))
-            .and_then(|d| d.get("attributes"))
-        {
-            if attrs.get("citationCount").is_some() {
-                w_ok = true;
-                dc = val_u64(attrs.get("citationCount"));
-            }
-        }
+    for (w, w_ok, fields) in work_results {
         any_ok = any_ok || w_ok;
-        works.push(ScholarlyWork {
-            doi: spec.doi.clone(),
-            label: spec.label.clone(),
-            kind: spec.kind.clone(),
-            own: spec.own,
-            crossref_citations: cr,
-            openalex_citations: oa,
-            datacite_citations: dc,
-            citations: cr.max(oa).max(dc),
-            status: status_for(w_ok, pw.is_some()),
-            fetched_at: if w_ok {
-                now.into()
-            } else {
-                pw.map(|p| p.fetched_at.clone()).unwrap_or_else(|| now.into())
-            },
-        });
+        for (name, cnt) in fields {
+            *field_counts.entry(name).or_insert(0) += cnt;
+        }
+        works.push(w);
     }
 
     let mut citing_fields: Vec<CitationField> = if !field_counts.is_empty() {
@@ -501,37 +592,10 @@ pub fn collect_scholarly(
     citing_fields.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.field.cmp(&b.field)));
     citing_fields.truncate(8);
 
-    let mut zenodo = Vec::with_capacity(zenodo_specs.len());
-    for zspec in zenodo_specs {
-        let pz = prev_zen.get(zspec.record_id.as_str()).copied();
-        let zdata = fetcher.get_json(
-            &format!("https://zenodo.org/api/records/{}", zspec.record_id),
-            None,
-        );
-        let mut dl = pz.map(|p| p.unique_downloads).unwrap_or(0);
-        let mut views = pz.map(|p| p.unique_views).unwrap_or(0);
-        let mut z_ok = false;
-
-        if let Some(s) = zdata.as_ref().and_then(|d| d.get("stats")) {
-            z_ok = true;
-            dl = val_u64(s.get("unique_downloads").or_else(|| s.get("downloads")));
-            views = val_u64(s.get("unique_views").or_else(|| s.get("views")));
-        }
+    let mut zenodo = Vec::with_capacity(zenodo_results.len());
+    for (z, z_ok) in zenodo_results {
         any_ok = any_ok || z_ok;
-        zenodo.push(ZenodoRecord {
-            record_id: zspec.record_id.clone(),
-            doi: format!("10.5281/zenodo.{}", zspec.record_id),
-            label: zspec.label.clone(),
-            note: zspec.note.clone(),
-            unique_downloads: dl,
-            unique_views: views,
-            status: status_for(z_ok, pz.is_some()),
-            fetched_at: if z_ok {
-                now.into()
-            } else {
-                pz.map(|p| p.fetched_at.clone()).unwrap_or_else(|| now.into())
-            },
-        });
+        zenodo.push(z);
     }
 
     let total_citations = works.iter().filter(|w| w.own).map(|w| w.citations).sum();

@@ -1,6 +1,6 @@
 [package]
 name = "meerkat-stats"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Zero-telemetry public adoption statistics, tokei codebase analytics, Cap'n Proto snapshots, scoped portfolio rollups, and multi-language runtime citation codegen"
 license = "MIT"
@@ -40,3 +40,10 @@ capnpc = "0.28"
 
 [dev-dependencies]
 tempfile = "3.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

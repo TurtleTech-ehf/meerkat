@@ -8,7 +8,8 @@
 //! - FAIR-IMPACT Metrics for Automated FAIR Software Assessment (FRSM v1.0)
 //! - OpenSSF Scorecard API (`https://api.securityscorecards.dev/`)
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -54,31 +55,16 @@ pub fn compute_bus_factor_from_counts(counts: &[u64]) -> u32 {
     n
 }
 
-fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
-    // 1. Bus factor over trailing 365 days (fallback to full history if repo has 0 recent commits)
-    let log_365 = git_output(
-        root_dir,
-        &["log", "--since=365 days ago", "--format=%ae"],
-    )
-    .unwrap_or_default();
-    let log_for_bus = if log_365.trim().is_empty() {
-        git_output(root_dir, &["log", "--format=%ae"]).unwrap_or_default()
-    } else {
-        log_365
-    };
-    let mut author_commits: HashMap<String, u64> = HashMap::new();
-    for line in log_for_bus.lines() {
-        let email = line.trim().to_lowercase();
-        if !email.is_empty() {
-            *author_commits.entry(email).or_insert(0) += 1;
-        }
-    }
-    let counts: Vec<u64> = author_commits.values().copied().collect();
-    let bus_factor = compute_bus_factor_from_counts(&counts);
-
-    // 2. New contributors whose FIRST-EVER commit fell within last 90d / 365d
-    let all_log = git_output(root_dir, &["log", "--format=%ct\t%ae"]).unwrap_or_default();
+/// Single-pass parser for `git log --format=%ct\t%ae` computing BOTH trailing
+/// 365-day CHAOSS Bus Factor (with full-history fallback) and first-time
+/// contributor counts over 90d and 365d.
+pub fn parse_git_chaoss_log(all_log: &str, now_ts: i64) -> (u32, u32, u32) {
+    let cut_90 = now_ts - 90 * 86_400;
+    let cut_365 = now_ts - 365 * 86_400;
+    let mut author_365: HashMap<String, u64> = HashMap::new();
+    let mut author_all: HashMap<String, u64> = HashMap::new();
     let mut first_seen: HashMap<String, i64> = HashMap::new();
+
     for line in all_log.lines() {
         let mut parts = line.splitn(2, '\t');
         let Some(ts_str) = parts.next() else { continue };
@@ -87,6 +73,10 @@ fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
         let key = email.trim().to_lowercase();
         if key.is_empty() {
             continue;
+        }
+        *author_all.entry(key.clone()).or_insert(0) += 1;
+        if ts >= cut_365 {
+            *author_365.entry(key.clone()).or_insert(0) += 1;
         }
         first_seen
             .entry(key)
@@ -97,9 +87,13 @@ fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
             })
             .or_insert(ts);
     }
-    let now_ts = Utc::now().timestamp();
-    let cut_90 = (Utc::now() - Duration::days(90)).timestamp();
-    let cut_365 = (Utc::now() - Duration::days(365)).timestamp();
+
+    let counts: Vec<u64> = if !author_365.is_empty() {
+        author_365.values().copied().collect()
+    } else {
+        author_all.values().copied().collect()
+    };
+    let bus_factor = compute_bus_factor_from_counts(&counts);
     let new_90 = first_seen
         .values()
         .filter(|&&ts| ts >= cut_90 && ts <= now_ts + 86_400)
@@ -110,6 +104,11 @@ fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
         .count() as u32;
 
     (bus_factor, new_90, new_365)
+}
+
+fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
+    let all_log = git_output(root_dir, &["log", "--format=%ct\t%ae"]).unwrap_or_default();
+    parse_git_chaoss_log(&all_log, Utc::now().timestamp())
 }
 
 /// Extract direct Cargo dependencies with their locked versions from Cargo.toml + Cargo.lock.
@@ -162,66 +161,73 @@ fn parse_direct_cargo_deps(root_dir: &Path) -> Vec<(String, String)> {
 }
 
 /// Compute Libyears (Cox et al., 2015) for direct Cargo dependencies against
-/// crates.io / ecosyste.ms timestamps. Caps network queries at 16 direct deps
-/// to remain fast and polite.
+/// crates.io / ecosyste.ms timestamps in parallel via rayon. Caps network
+/// queries at 16 direct deps to remain fast and polite.
 fn compute_libyears(root_dir: &Path, fetcher: &dyn HttpFetcher) -> (f64, u32, u32) {
     let direct = parse_direct_cargo_deps(root_dir);
     if direct.is_empty() {
         return (-1.0, 0, 0);
     }
     let total_deps = direct.len() as u32;
+
+    let sample: Vec<&(String, String)> = direct.iter().take(16).collect();
+    let results: Vec<Option<f64>> = sample
+        .par_iter()
+        .map(|(name, locked_ver)| {
+            let url = format!(
+                "https://packages.ecosyste.ms/api/v1/registries/crates.io/packages/{name}/versions"
+            );
+            let val = fetcher.get_json(&url, None)?;
+            let arr = val.as_array()?;
+
+            let mut locked_ts: Option<DateTime<Utc>> = None;
+            let mut latest_ts: Option<DateTime<Utc>> = None;
+            let mut latest_ver = String::new();
+
+            for item in arr {
+                let num = item
+                    .get("number")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if num.contains('-') && num != locked_ver {
+                    continue;
+                }
+                let pub_str = item
+                    .get("published_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let Ok(dt) =
+                    DateTime::parse_from_rfc3339(pub_str).map(|d| d.with_timezone(&Utc))
+                else {
+                    continue;
+                };
+                if num == locked_ver {
+                    locked_ts = Some(dt);
+                }
+                if latest_ts.map(|cur| dt > cur).unwrap_or(true) {
+                    latest_ts = Some(dt);
+                    latest_ver = num.to_string();
+                }
+            }
+
+            let (cur_dt, lat_dt) = (locked_ts?, latest_ts?);
+            if lat_dt > cur_dt && latest_ver != *locked_ver {
+                let secs = (lat_dt - cur_dt).num_seconds().max(0) as f64;
+                Some(secs / (365.25 * 86_400.0))
+            } else {
+                Some(0.0)
+            }
+        })
+        .collect();
+
     let mut sum_years = 0.0f64;
     let mut outdated = 0u32;
     let mut any_resolved = false;
-
-    for (name, locked_ver) in direct.iter().take(16) {
-        let url = format!(
-            "https://packages.ecosyste.ms/api/v1/registries/crates.io/packages/{name}/versions"
-        );
-        let Some(val) = fetcher.get_json(&url, None) else {
-            continue;
-        };
-        let Some(arr) = val.as_array() else {
-            continue;
-        };
-
-        let mut locked_ts: Option<DateTime<Utc>> = None;
-        let mut latest_ts: Option<DateTime<Utc>> = None;
-        let mut latest_ver = String::new();
-
-        for item in arr {
-            let num = item
-                .get("number")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            // Skip pre-releases for stable freshness comparison
-            if num.contains('-') && num != locked_ver {
-                continue;
-            }
-            let pub_str = item
-                .get("published_at")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let Ok(dt) = DateTime::parse_from_rfc3339(pub_str).map(|d| d.with_timezone(&Utc))
-            else {
-                continue;
-            };
-            if num == locked_ver {
-                locked_ts = Some(dt);
-            }
-            if latest_ts.map(|cur| dt > cur).unwrap_or(true) {
-                latest_ts = Some(dt);
-                latest_ver = num.to_string();
-            }
-        }
-
-        if let (Some(cur_dt), Some(lat_dt)) = (locked_ts, latest_ts) {
-            any_resolved = true;
-            if lat_dt > cur_dt && latest_ver != *locked_ver {
-                outdated += 1;
-                let secs = (lat_dt - cur_dt).num_seconds().max(0) as f64;
-                sum_years += secs / (365.25 * 86_400.0);
-            }
+    for res in results.into_iter().flatten() {
+        any_resolved = true;
+        if res > 0.0 {
+            outdated += 1;
+            sum_years += res;
         }
     }
 
@@ -232,7 +238,8 @@ fn compute_libyears(root_dir: &Path, fetcher: &dyn HttpFetcher) -> (f64, u32, u3
     (rounded, outdated, total_deps)
 }
 
-/// Collect CHAOSS sustainability metrics + OpenSSF Scorecard + Libyears.
+/// Collect CHAOSS sustainability metrics + OpenSSF Scorecard + Libyears
+/// concurrently (local git pass overlapped with OpenSSF + Libyears network I/O).
 pub fn collect_sustainability(
     root_dir: &Path,
     repo: &str,
@@ -240,23 +247,35 @@ pub fn collect_sustainability(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> SustainabilityMetrics {
-    let (bus_factor, new_90, new_365) = compute_git_chaoss(root_dir);
+    let ((bus_factor, new_90, new_365), (scorecard, (libyears, outdated_deps, total_deps))) =
+        rayon::join(
+            || compute_git_chaoss(root_dir),
+            || {
+                rayon::join(
+                    || {
+                        if repo.is_empty() {
+                            return None;
+                        }
+                        let url = format!(
+                            "https://api.securityscorecards.dev/projects/github.com/{repo}"
+                        );
+                        fetcher.get_json(&url, None)
+                    },
+                    || compute_libyears(root_dir, fetcher),
+                )
+            },
+        );
 
     let mut openssf_score = prev.map(|p| p.openssf_score).unwrap_or(-1.0);
     let mut openssf_date = prev.map(|p| p.openssf_date.clone()).unwrap_or_default();
-    if !repo.is_empty() {
-        let url = format!("https://api.securityscorecards.dev/projects/github.com/{repo}");
-        if let Some(val) = fetcher.get_json(&url, None) {
-            if let Some(sc) = val.get("score").and_then(|v| v.as_f64()) {
-                openssf_score = (sc * 10.0).round() / 10.0;
-            }
-            if let Some(d) = val.get("date").and_then(|v| v.as_str()) {
-                openssf_date = d.to_string();
-            }
+    if let Some(val) = scorecard {
+        if let Some(sc) = val.get("score").and_then(|v| v.as_f64()) {
+            openssf_score = (sc * 10.0).round() / 10.0;
+        }
+        if let Some(d) = val.get("date").and_then(|v| v.as_str()) {
+            openssf_date = d.to_string();
         }
     }
-
-    let (libyears, outdated_deps, total_deps) = compute_libyears(root_dir, fetcher);
     let final_libyears = if libyears >= 0.0 {
         libyears
     } else {

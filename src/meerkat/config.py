@@ -109,6 +109,61 @@ class CitationsConfig:
 
 
 @dataclass(frozen=True)
+class ContributorProfileSpec:
+    handle: str
+    name: str = ""
+    orcid: str = ""
+    url: str = ""
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class ContributionSpec:
+    name: str
+    slug: str
+    repo: str
+    forge: str = "github"
+    role: str = "contributor"
+    area: str = ""
+    note: str = ""
+    since: str = ""
+    highlights: tuple[str, ...] = ()
+    crates: tuple[str, ...] = ()
+    pypi: tuple[str, ...] = ()
+    conda_forge: tuple[str, ...] = ()
+    npm: tuple[str, ...] = ()
+    cran: tuple[str, ...] = ()
+    track_rank: bool = True
+
+
+@dataclass(frozen=True)
+class CvOutputsConfig:
+    latex: Path | None = None
+    typst: Path | None = None
+    org: Path | None = None
+    markdown: Path | None = None
+    json_resume: Path | None = None
+    html: Path | None = None
+    prose: Path | None = None
+    max_items: int | None = None
+    min_prs: int = 0
+
+
+@dataclass(frozen=True)
+class ContributionsConfig:
+    title: str
+    description: str
+    contributor: ContributorProfileSpec
+    contributions: tuple[ContributionSpec, ...]
+    format: str
+    json_path: Path
+    svg_path: Path | None
+    page_path: Path | None
+    cv: CvOutputsConfig | None = None
+    root_dir: Path = Path(".")
+
+
+@dataclass(frozen=True)
 class RollupProjectRef:
     name: str
     slug: str
@@ -129,6 +184,10 @@ class RollupConfig:
     page_path: Path
     projects: tuple[RollupProjectRef, ...]
     root_dir: Path = Path(".")
+    contributor: ContributorProfileSpec | None = None
+    contributions: tuple[ContributionSpec, ...] = ()
+    contributions_svg_path: Path | None = None
+    cv: CvOutputsConfig | None = None
 
 
 def _require_schema_v1(raw: dict[str, Any], path: Path) -> None:
@@ -369,11 +428,140 @@ def load_project_config(path: Path) -> ProjectConfig:
     )
 
 
+def _parse_contributor(raw: dict[str, Any], path: Path) -> ContributorProfileSpec | None:
+    prof = raw.get("contributor")
+    if prof is None:
+        return None
+    if not isinstance(prof, dict):
+        raise ConfigError(f"{path}: [contributor] must be a table")
+    handle = str(prof.get("handle", "")).strip().lstrip("@")
+    if not handle:
+        raise ConfigError(f"{path}: [contributor].handle is required")
+    return ContributorProfileSpec(
+        handle=handle,
+        name=str(prof.get("name", "")).strip() or handle,
+        orcid=str(prof.get("orcid", "")).strip(),
+        url=str(prof.get("url", "")).strip(),
+        summary=str(prof.get("summary", "")).strip(),
+    )
+
+
+def _parse_contributions(raw: dict[str, Any], path: Path) -> tuple[ContributionSpec, ...]:
+    items = raw.get("contributions", [])
+    if not isinstance(items, list):
+        raise ConfigError(f"{path}: [[contributions]] must be an array of tables")
+    out: list[ContributionSpec] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConfigError(f"{path}: contributions[{idx}] must be a table")
+        repo = str(item.get("repo", "")).strip().strip("/")
+        if not repo or "/" not in repo:
+            raise ConfigError(f"{path}: contributions[{idx}].repo must be 'owner/repo': {repo!r}")
+        name = str(item.get("name", "")).strip() or repo.split("/")[-1]
+        slug = (
+            str(item.get("slug", "")).strip()
+            or repo.split("/")[-1].lower().replace(" ", "-").replace("_", "-")
+        )
+        out.append(
+            ContributionSpec(
+                name=name,
+                slug=slug,
+                repo=repo,
+                forge=str(item.get("forge", "github")).strip().lower() or "github",
+                role=str(item.get("role", "contributor")).strip() or "contributor",
+                area=str(item.get("area", "")).strip(),
+                note=str(item.get("note", "")).strip(),
+                since=str(item.get("since", "")).strip(),
+                highlights=_str_list(item, "highlights"),
+                crates=_str_list(item, "crates"),
+                pypi=_str_list(item, "pypi"),
+                conda_forge=_str_list(item, "conda_forge"),
+                npm=_str_list(item, "npm"),
+                cran=_str_list(item, "cran"),
+                track_rank=bool(item.get("track_rank", True)),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_cv_outputs(raw: dict[str, Any], path: Path) -> CvOutputsConfig | None:
+    cv = raw.get("cv")
+    if cv is None:
+        return None
+    if not isinstance(cv, dict):
+        raise ConfigError(f"{path}: [cv] must be a table")
+
+    def _opt_path(k: str) -> Path | None:
+        v = str(cv.get(k, "")).strip()
+        return Path(v) if v else None
+
+    max_items_raw = cv.get("max_items")
+    max_items = int(max_items_raw) if max_items_raw is not None else None
+    return CvOutputsConfig(
+        latex=_opt_path("latex"),
+        typst=_opt_path("typst"),
+        org=_opt_path("org"),
+        markdown=_opt_path("markdown"),
+        json_resume=_opt_path("json_resume"),
+        html=_opt_path("html"),
+        prose=_opt_path("prose"),
+        max_items=max_items,
+        min_prs=int(cv.get("min_prs", 0)),
+    )
+
+
+def load_contributions_config(path: Path) -> ContributionsConfig:
+    if not path.exists():
+        raise ConfigError(f"contributions manifest not found: {path}")
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    version = raw.get("schema_version", 1)
+    if version not in (1, 2):
+        raise ConfigError(f"{path}: unsupported schema_version={version!r} (expected 1 or 2)")
+    root_dir = path.resolve().parent
+
+    contributor = _parse_contributor(raw, path)
+    if contributor is None:
+        raise ConfigError(f"{path}: missing [contributor] table")
+    contributions = _parse_contributions(raw, path)
+    if not contributions:
+        raise ConfigError(f"{path}: at least one [[contributions]] entry is required")
+
+    meta = raw.get("meta", {})
+    if not isinstance(meta, dict):
+        raise ConfigError(f"{path}: [meta] must be a table")
+    title = str(meta.get("title", "Contributions to Other Projects")).strip()
+    description = str(meta.get("description", "")).strip()
+
+    out = raw.get("output", {})
+    if not isinstance(out, dict):
+        raise ConfigError(f"{path}: [output] must be a table")
+    fmt = str(out.get("format", "myst")).strip()
+    if fmt not in ("hugo", "myst", "org", "json"):
+        raise ConfigError(f"{path}: [output].format must be 'hugo', 'myst', 'org', or 'json'")
+    svg_raw = str(out.get("svg", "")).strip()
+    page_raw = str(out.get("page", "")).strip()
+
+    return ContributionsConfig(
+        title=title,
+        description=description,
+        contributor=contributor,
+        contributions=contributions,
+        format=fmt,
+        json_path=Path(str(out.get("json", "contributions.json"))),
+        svg_path=Path(svg_raw) if svg_raw else None,
+        page_path=Path(page_raw) if page_raw else None,
+        cv=_parse_cv_outputs(raw, path),
+        root_dir=root_dir,
+    )
+
+
 def load_rollup_config(path: Path) -> RollupConfig:
     if not path.exists():
         raise ConfigError(f"rollup manifest not found: {path}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    _require_schema_v1(raw, path)
+    version = raw.get("schema_version", 1)
+    if version not in (1, 2):
+        raise ConfigError(f"{path}: unsupported schema_version={version!r} (expected 1 or 2)")
     root_dir = path.resolve().parent
 
     meta = raw.get("rollup")
@@ -390,6 +578,7 @@ def load_rollup_config(path: Path) -> RollupConfig:
     if fmt not in ("hugo", "myst", "org", "json"):
         raise ConfigError(f"{path}: [output].format must be 'hugo', 'myst', 'org', or 'json'")
     svg_raw = str(out.get("svg", "")).strip()
+    c_svg_raw = str(out.get("contributions_svg", "")).strip()
 
     raw_projects = raw.get("projects", [])
     if not isinstance(raw_projects, list) or not raw_projects:
@@ -414,6 +603,11 @@ def load_rollup_config(path: Path) -> RollupConfig:
             )
         )
 
+    contributor = _parse_contributor(raw, path)
+    contributions = _parse_contributions(raw, path)
+    if contributions and contributor is None:
+        raise ConfigError(f"{path}: [[contributions]] requires a [contributor] table")
+
     return RollupConfig(
         title=title,
         scope=scope,
@@ -424,4 +618,8 @@ def load_rollup_config(path: Path) -> RollupConfig:
         page_path=Path(str(out.get("page", "content/software/stats.md"))),
         projects=tuple(projects),
         root_dir=root_dir,
+        contributor=contributor,
+        contributions=contributions,
+        contributions_svg_path=Path(c_svg_raw) if c_svg_raw else None,
+        cv=_parse_cv_outputs(raw, path),
     )

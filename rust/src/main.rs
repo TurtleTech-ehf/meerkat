@@ -29,8 +29,8 @@ use meerkat::sustainability::evaluate_fair4rs;
 use meerkat::svg::{format_commas, render_codebase_svg};
 use meerkat::wire::{
     decode_contributions_packed, decode_rollup_packed, decode_snapshot_packed,
-    decode_snapshot_unpacked, encode_citations_packed, encode_snapshot_packed,
-    encode_snapshot_unpacked,
+    decode_snapshot_unpacked, encode_citations_packed, encode_contributions_packed,
+    encode_rollup_packed, encode_snapshot_packed, encode_snapshot_unpacked,
 };
 
 #[derive(Parser)]
@@ -112,7 +112,7 @@ enum Commands {
     /// Render drop-in CV / Resume components (LaTeX, Typst, Org, Markdown, JSON Resume, HTML, Prose) from a contributions or rollup snapshot.
     RenderCv {
         /// Path to a contributions.json, contributions.capnp.bin, adoption_rollup.json, or adoption_rollup.capnp.bin snapshot.
-        #[arg(long, name = "in")]
+        #[arg(long = "in", alias = "input")]
         input: PathBuf,
         #[arg(long, value_enum, default_value = "markdown")]
         format: CvOutFmt,
@@ -142,9 +142,9 @@ enum Commands {
         /// Path to a packed `.capnp.bin` file.
         file: PathBuf,
     },
-    /// Convert a StatsSnapshot between JSON, packed Cap'n Proto, and flat stream-framed Cap'n Proto.
+    /// Convert a StatsSnapshot or ContributionsSnapshot between JSON, packed Cap'n Proto, and flat stream-framed Cap'n Proto.
     Convert {
-        #[arg(long, name = "in")]
+        #[arg(long = "in", alias = "input")]
         input: PathBuf,
         #[arg(long)]
         out: PathBuf,
@@ -241,11 +241,10 @@ enum Commands {
 }
 
 fn ensure_parent(path: &Path) -> Result<()> {
-    if let Some(p) = path.parent() {
-        if !p.as_os_str().is_empty() {
+    if let Some(p) = path.parent()
+        && !p.as_os_str().is_empty() {
             fs::create_dir_all(p)?;
         }
-    }
     Ok(())
 }
 
@@ -423,7 +422,10 @@ fn main() -> Result<()> {
         }
         Commands::Inspect { file } => {
             let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            if let Ok(snap) = decode_snapshot_packed(&bytes) {
+            if let Some(snap) = decode_snapshot_packed(&bytes)
+                .ok()
+                .filter(|s| !s.project.name.is_empty() || !s.project.slug.is_empty())
+            {
                 let json_bytes = serde_json::to_vec(&snap)?.len();
                 let ratio = (bytes.len() as f64 / json_bytes.max(1) as f64) * 100.0;
                 println!("Type: StatsSnapshot (schema v{})", snap.schema_version);
@@ -471,27 +473,10 @@ fn main() -> Result<()> {
                     json_bytes,
                     ratio
                 );
-            } else if let Ok(r) = decode_rollup_packed(&bytes) {
-                println!("Type: PortfolioRollup (schema v{})", r.schema_version);
-                println!("Title: {} [scope={}]", r.rollup.title, r.rollup.scope);
-                println!(
-                    "Totals: {}/{} ok, downloads={}, citations={}, unique_dois={}",
-                    r.totals.ok_count,
-                    r.totals.project_count,
-                    format_commas(r.totals.all_downloads),
-                    format_commas(r.totals.citations),
-                    r.totals.unique_doi_count
-                );
-                if let Some(ref ct) = r.contributions_totals {
-                    println!(
-                        "Upstream contributions: {} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
-                        ct.project_count,
-                        format_commas(ct.merged_prs),
-                        format_commas(ct.reviewed_prs),
-                        ct.maintainer_count
-                    );
-                }
-            } else if let Ok(c) = decode_contributions_packed(&bytes) {
+            } else if let Some(c) = decode_contributions_packed(&bytes)
+                .ok()
+                .filter(|c| !c.contributor.handle.is_empty() || !c.contributions.is_empty())
+            {
                 let json_bytes = serde_json::to_vec(&c)?.len();
                 let ratio = (bytes.len() as f64 / json_bytes.max(1) as f64) * 100.0;
                 println!("Type: ContributionsSnapshot (schema v{})", c.schema_version);
@@ -515,6 +500,26 @@ fn main() -> Result<()> {
                     json_bytes,
                     ratio
                 );
+            } else if let Ok(r) = decode_rollup_packed(&bytes) {
+                println!("Type: PortfolioRollup (schema v{})", r.schema_version);
+                println!("Title: {} [scope={}]", r.rollup.title, r.rollup.scope);
+                println!(
+                    "Totals: {}/{} ok, downloads={}, citations={}, unique_dois={}",
+                    r.totals.ok_count,
+                    r.totals.project_count,
+                    format_commas(r.totals.all_downloads),
+                    format_commas(r.totals.citations),
+                    r.totals.unique_doi_count
+                );
+                if let Some(ref ct) = r.contributions_totals {
+                    println!(
+                        "Upstream contributions: {} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
+                        ct.project_count,
+                        format_commas(ct.merged_prs),
+                        format_commas(ct.reviewed_prs),
+                        ct.maintainer_count
+                    );
+                }
             } else {
                 bail!("{} is not a recognized packed Meerkat Cap'n Proto message", file.display());
             }
@@ -526,15 +531,72 @@ fn main() -> Result<()> {
             to,
         } => {
             let bytes = fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
-            let snap: StatsSnapshot = match from {
-                WireFormat::Json => serde_json::from_slice(&bytes)?,
-                WireFormat::CapnpPacked => decode_snapshot_packed(&bytes)?,
-                WireFormat::CapnpFlat => decode_snapshot_unpacked(&bytes)?,
-            };
-            let encoded = match to {
-                WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
-                WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
-                WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
+            let encoded = match from {
+                WireFormat::Json => {
+                    let val: serde_json::Value = serde_json::from_slice(&bytes)
+                        .with_context(|| format!("parsing JSON {}", input.display()))?;
+                    if val.get("contributions").is_some() && val.get("rollup").is_none() {
+                        let csnap: ContributionsSnapshot = serde_json::from_value(val)?;
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_contributions_packed(&csnap)?,
+                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                        }
+                    } else if val.get("rollup").is_some() {
+                        let rollup: PortfolioRollup = serde_json::from_value(val)?;
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_rollup_packed(&rollup)?,
+                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                        }
+                    } else if val.get("project").is_some() {
+                        let snap: StatsSnapshot = serde_json::from_value(val)?;
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
+                            WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
+                        }
+                    } else {
+                        bail!("{} is not a recognized Meerkat JSON snapshot (expected StatsSnapshot, ContributionsSnapshot, or PortfolioRollup)", input.display());
+                    }
+                }
+                WireFormat::CapnpPacked => {
+                    if let Some(snap) = decode_snapshot_packed(&bytes)
+                        .ok()
+                        .filter(|s| !s.project.name.is_empty() || !s.project.slug.is_empty())
+                    {
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
+                            WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
+                        }
+                    } else if let Some(csnap) = decode_contributions_packed(&bytes)
+                        .ok()
+                        .filter(|c| !c.contributor.handle.is_empty() || !c.contributions.is_empty())
+                    {
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_contributions_packed(&csnap)?,
+                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                        }
+                    } else if let Ok(rollup) = decode_rollup_packed(&bytes) {
+                        match to {
+                            WireFormat::Json => (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes(),
+                            WireFormat::CapnpPacked => encode_rollup_packed(&rollup)?,
+                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                        }
+                    } else {
+                        bail!("{} is not a recognized packed Meerkat Cap'n Proto message", input.display());
+                    }
+                }
+                WireFormat::CapnpFlat => {
+                    let snap = decode_snapshot_unpacked(&bytes)?;
+                    match to {
+                        WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                        WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
+                        WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
+                    }
+                }
             };
             ensure_parent(&out)?;
             fs::write(&out, &encoded)?;

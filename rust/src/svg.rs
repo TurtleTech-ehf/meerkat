@@ -20,7 +20,7 @@ pub fn format_commas(n: u64) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(b as char);
@@ -134,18 +134,17 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
             sources.push("cranlogs");
         }
     }
-    if let Some(ref gh) = stats.github {
-        if gh.release_downloads > 0 {
+    if let Some(ref gh) = stats.github
+        && gh.release_downloads > 0 {
             rows.push(("GitHub Releases".into(), gh.release_downloads, "#10b981"));
             sources.push("GitHub Releases API");
         }
-    }
     if stats.scholarly.zenodo_downloads > 0 {
         rows.push(("Zenodo Archive".into(), stats.scholarly.zenodo_downloads, "#f59e0b"));
         sources.push("Zenodo API");
     }
 
-    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.1));
     let updated = stats.updated_utc.get(..10).unwrap_or(&stats.updated_utc);
     let total_dl = stats.totals.all_downloads;
     let footer = if sources.is_empty() {
@@ -171,7 +170,7 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
         .filter(|p| p.status == CollectorStatus::Ok)
         .map(|p| (p.name.clone(), p.all_downloads, "#5eead4"))
         .collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     let updated = rollup.updated_utc.get(..10).unwrap_or(&rollup.updated_utc);
     let total_dl = rollup.totals.all_downloads;

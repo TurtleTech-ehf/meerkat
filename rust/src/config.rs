@@ -410,8 +410,8 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
 
     let mut dois = Vec::new();
     let mut seen_dois = HashSet::new();
-    if let Some(ref cf) = citations_file {
-        if cf.exists() {
+    if let Some(ref cf) = citations_file
+        && cf.exists() {
             let cit_cfg = load_citations_config(cf)?;
             for entry in cit_cfg.entries {
                 if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
@@ -424,7 +424,6 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
                 }
             }
         }
-    }
 
     if let Some(arr) = schol.get("dois").and_then(|v| v.as_array()) {
         for item in arr {

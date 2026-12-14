@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from meerkat.config import CitationsConfig, ProjectConfig, RollupConfig
+from meerkat.config import CitationsConfig, ContributionsConfig, ProjectConfig, RollupConfig
+from meerkat.contributions import display_role
 
 
 def _channel_rows(stats: dict[str, Any]) -> list[dict[str, str]]:
@@ -743,6 +744,120 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
             targets = links(row)
             lines.append(f"- {row['name']}" + (f" / {targets}" if targets else ""))
         lines.append("")
+
+    contribs = rollup.get("contributions") or []
+    if contribs:
+        ctot = rollup.get("contributions_totals", {})
+        cprof = rollup.get("contributor", {})
+        lines.extend(
+            _render_contributions_section(
+                contribs, ctot, cprof, updated=updated, org=org, heading=heading
+            )
+        )
+    return "\n".join(lines)
+
+
+def _render_contributions_section(
+    contribs: list[dict[str, Any]],
+    ctot: dict[str, Any],
+    cprof: dict[str, Any],
+    updated: str,
+    org: bool,
+    heading: str,
+) -> list[str]:
+    bold = "*" if org else "**"
+    handle = str(cprof.get("handle", ""))
+    lines = [
+        f"{heading} Contributions to Other Projects",
+        "",
+        f"Verified public GitHub contributions by {bold}@{handle}{bold} as of {updated[:10]} UTC: "
+        f"{bold}{int(ctot.get('merged_prs', 0)):,} merged PRs{bold} authored and "
+        f"{bold}{int(ctot.get('reviewed_prs', 0)):,} peer reviews{bold} of other contributors' PRs "
+        f"across {len(contribs)} upstream projects. Upstream repository stars and package downloads "
+        "reflect upstream project reach and are kept strictly separate from owned-project totals above.",
+        "",
+    ]
+    if org:
+        lines.extend(
+            [
+                "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
+                "|---------+------+------------+------------------+---------------+---------------|",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
+                "|---|---|---:|---:|---:|---|",
+            ]
+        )
+    for c in contribs:
+        reach_bits: list[str] = []
+        rank = int(c.get("contributor_rank", 0))
+        if rank > 0:
+            reach_bits.append(f"#{rank} committer")
+        for p in c.get("packages", []):
+            if int(p.get("downloads", 0)) > 0:
+                reach_bits.append(f"{int(p['downloads']):,} {p['registry']} dl ({p['name']})")
+        if not reach_bits and c.get("note"):
+            reach_bits.append(str(c["note"]))
+        reach = "; ".join(reach_bits)
+        if org:
+            lines.append(
+                f"| [[{c['repo_url']}][{c['name']}]] | {display_role(c)} | "
+                f"[[{c['merged_prs_url']}][{int(c['merged_prs']):,}]] | "
+                f"[[{c['reviewed_prs_url']}][{int(c['reviewed_prs']):,}]] | "
+                f"{int(c['stars']):,} | {reach} |"
+            )
+        else:
+            lines.append(
+                f"| [{c['name']}]({c['repo_url']}) | {display_role(c)} | "
+                f"[{int(c['merged_prs']):,}]({c['merged_prs_url']}) | "
+                f"[{int(c['reviewed_prs']):,}]({c['reviewed_prs_url']}) | "
+                f"{int(c['stars']):,} | {reach} |"
+            )
+    lines.extend(
+        [
+            "",
+            "Self-reviews are excluded (`reviewed-by: -author:`). Package downloads can include repeat installations and CI.",
+            "",
+        ]
+    )
+    return lines
+
+
+def render_contributions_page(cfg: ContributionsConfig, snapshot: dict[str, Any]) -> str:
+    """Render a standalone Contributions to Other Projects page."""
+    import json
+
+    updated = str(snapshot.get("updated_utc", ""))
+    org = cfg.format == "org"
+    heading = "*" if org else "##"
+    if org:
+        lines = ["#+OPTIONS: author:nil", f"#+TITLE: {cfg.title}", ""]
+    elif cfg.format == "hugo":
+        lines = [
+            "---",
+            f"title: {json.dumps(cfg.title, ensure_ascii=False)}",
+            f"date: {json.dumps(updated)}",
+            f"description: {json.dumps(cfg.description or cfg.title, ensure_ascii=False)}",
+            "---",
+            "",
+        ]
+    else:
+        lines = [f"# {cfg.title}", ""]
+    if cfg.description:
+        lines.extend([cfg.description, ""])
+    lines.extend(
+        _render_contributions_section(
+            snapshot.get("contributions", []),
+            snapshot.get("totals", {}),
+            snapshot.get("contributor", {}),
+            updated=updated,
+            org=org,
+            heading=heading,
+        )
+    )
     return "\n".join(lines)
 
 

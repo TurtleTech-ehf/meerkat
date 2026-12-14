@@ -192,58 +192,50 @@ pub fn collect_upstream_contribution(
 
         // 1. Repository metadata (stars, forks, primary language)
         let repo_url = format!("https://api.github.com/repos/{}", spec.repo);
-        if let Some(meta) = fetcher.get_json(&repo_url, tok) {
-            if meta.get("stargazers_count").is_some() {
+        if let Some(meta) = fetcher.get_json(&repo_url, tok)
+            && meta.get("stargazers_count").is_some() {
                 any_ok = true;
                 out.stars = val_u64(meta.get("stargazers_count"));
                 out.forks = val_u64(meta.get("forks_count"));
-                if let Some(html) = val_str(meta.get("html_url")) {
-                    if spec.url.is_empty() && !html.is_empty() {
+                if let Some(html) = val_str(meta.get("html_url"))
+                    && spec.url.is_empty() && !html.is_empty() {
                         out.repo_url = html;
                     }
-                }
                 if let Some(lang) = val_str(meta.get("language")) {
                     out.primary_language = lang;
                 }
             }
-        }
 
         // 2. Merged pull requests authored by `handle`
         let merged_api = format!(
             "https://api.github.com/search/issues?q=repo:{}+is:pr+is:merged+author:{handle}&sort=updated&order=desc&per_page=1",
             spec.repo
         );
-        if let Some(res) = fetcher.get_json(&merged_api, tok) {
-            if res.get("total_count").is_some() {
+        if let Some(res) = fetcher.get_json(&merged_api, tok)
+            && res.get("total_count").is_some() {
                 any_ok = true;
                 out.merged_prs = val_u64(res.get("total_count"));
                 if let Some(first) = res
                     .get("items")
                     .and_then(|v| v.as_array())
                     .and_then(|a| a.first())
-                {
-                    if let Some(ts) = val_str(first.get("closed_at"))
+                    && let Some(ts) = val_str(first.get("closed_at"))
                         .or_else(|| val_str(first.get("updated_at")))
-                    {
-                        if !ts.is_empty() {
+                        && !ts.is_empty() {
                             out.latest_merged_utc = ts;
                         }
-                    }
-                }
             }
-        }
 
         // 3. Other people's pull requests reviewed by `handle` (-author:{handle} excludes self-reviews)
         let reviewed_api = format!(
             "https://api.github.com/search/issues?q=repo:{}+is:pr+reviewed-by:{handle}+-author:{handle}&per_page=1",
             spec.repo
         );
-        if let Some(res) = fetcher.get_json(&reviewed_api, tok) {
-            if res.get("total_count").is_some() {
+        if let Some(res) = fetcher.get_json(&reviewed_api, tok)
+            && res.get("total_count").is_some() {
                 any_ok = true;
                 out.reviewed_prs = val_u64(res.get("total_count"));
             }
-        }
 
         // 4. Contributor rank & commit count (top 100 contributors endpoint)
         let contribs_api = format!(
@@ -260,13 +252,12 @@ pub fn collect_upstream_contribution(
             let mut found_rank = 0u32;
             let mut found_commits = 0u64;
             for (idx, item) in arr.iter().enumerate() {
-                if let Some(login) = val_str(item.get("login")) {
-                    if login.to_lowercase() == handle_lc {
+                if let Some(login) = val_str(item.get("login"))
+                    && login.to_lowercase() == handle_lc {
                         found_rank = (idx + 1) as u32;
                         found_commits = val_u64(item.get("contributions"));
                         break;
                     }
-                }
             }
             out.contributor_rank = found_rank;
             if found_commits > 0 {
@@ -468,18 +459,15 @@ fn load_previous_contributions(
     json_path: &Path,
     capnp_path: Option<&Path>,
 ) -> Vec<UpstreamContribution> {
-    if let Some(cp) = capnp_path {
-        if let Ok(bytes) = fs::read(cp) {
-            if let Ok(snap) = decode_contributions_packed(&bytes) {
+    if let Some(cp) = capnp_path
+        && let Ok(bytes) = fs::read(cp)
+            && let Ok(snap) = decode_contributions_packed(&bytes) {
                 return snap.contributions;
             }
-        }
-    }
-    if let Ok(text) = fs::read_to_string(json_path) {
-        if let Ok(snap) = serde_json::from_str::<ContributionsSnapshot>(&text) {
+    if let Ok(text) = fs::read_to_string(json_path)
+        && let Ok(snap) = serde_json::from_str::<ContributionsSnapshot>(&text) {
             return snap.contributions;
         }
-    }
     Vec::new()
 }
 

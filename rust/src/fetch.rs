@@ -1,12 +1,15 @@
 //! Orchestrate per-repository adoption fetch, `tokei` codebase scan, Git health,
-//! longitudinal history, and dual Cap'n Proto packed binary + JSON artifact output.
+//! longitudinal history, CHAOSS sustainability, FAIR4RS checks, and atomic dual
+//! Cap'n Proto packed binary + JSON artifact output.
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::codebase::{collect_git_health, scan_codebase};
 use crate::collectors::{
@@ -23,19 +26,61 @@ use crate::sustainability::{collect_sustainability, evaluate_fair4rs};
 use crate::svg::{render_codebase_svg, render_field_radar_svg, render_project_svg};
 use crate::wire::{decode_snapshot_packed, encode_snapshot_packed};
 
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write `bytes` to `path` via a sibling temporary file + `fs::rename`,
+/// preventing partial or torn snapshot artifacts if the process is interrupted.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating directory {}", parent.display()))?;
+        }
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("artifact");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{fname}.meerkat-tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> Result<()> {
+        let mut f = fs::File::create(&tmp_path)
+            .with_context(|| format!("creating temp file {}", tmp_path.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("writing temp file {}", tmp_path.display()))?;
+        f.flush()
+            .with_context(|| format!("flushing temp file {}", tmp_path.display()))?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e).with_context(|| {
+            format!(
+                "atomically renaming {} -> {}",
+                tmp_path.display(),
+                path.display()
+            )
+        });
+    }
+    Ok(())
+}
+
 fn load_previous(json_path: &Path, capnp_path: Option<&Path>) -> StatsSnapshot {
-    if let Some(cp) = capnp_path {
-        if let Ok(bytes) = fs::read(cp) {
-            if let Ok(snap) = decode_snapshot_packed(&bytes) {
+    if let Some(cp) = capnp_path
+        && let Ok(bytes) = fs::read(cp)
+            && let Ok(snap) = decode_snapshot_packed(&bytes) {
                 return snap;
             }
-        }
-    }
-    if let Ok(text) = fs::read_to_string(json_path) {
-        if let Ok(snap) = serde_json::from_str::<StatsSnapshot>(&text) {
+    if let Ok(text) = fs::read_to_string(json_path)
+        && let Ok(snap) = serde_json::from_str::<StatsSnapshot>(&text) {
             return snap;
         }
-    }
     StatsSnapshot::default()
 }
 
@@ -55,55 +100,216 @@ pub fn run_fetch(
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
     let today = now.get(..10).unwrap_or(&now).to_string();
 
-    let crates: BTreeMap<String, PackageMetrics> = cfg
-        .crates
-        .par_iter()
-        .map(|name| (name.clone(), collect_crate(name, prev.crates.get(name), &now, fetcher)))
-        .collect();
-    let pypi: BTreeMap<String, PackageMetrics> = cfg
-        .pypi
-        .par_iter()
-        .map(|pkg| (pkg.clone(), collect_pypi(pkg, prev.pypi.get(pkg), &now, fetcher)))
-        .collect();
-    let conda_forge: BTreeMap<String, PackageMetrics> = cfg
-        .conda_forge
-        .par_iter()
-        .map(|pkg| {
-            (
-                pkg.clone(),
-                collect_conda_forge(pkg, prev.conda_forge.get(pkg), &now, fetcher),
+    // Overlap all network registry/scholarly/sustainability collectors with local
+    // CPU/disk analytics (`tokei` codebase scan + single-pass `git_health`).
+    let (
+        (
+            (crates, pypi, conda_forge, npm, cran),
+            (github, scholarly, antics),
+        ),
+        (
+            (codebase, mut git_health),
+            (swhid, sustainability),
+        ),
+    ) = rayon::join(
+        || {
+            rayon::join(
+                || {
+                    let ((crates, pypi), (conda_forge, (npm, cran))) = rayon::join(
+                        || {
+                            rayon::join(
+                                || -> BTreeMap<String, PackageMetrics> {
+                                    cfg.crates
+                                        .par_iter()
+                                        .map(|name| {
+                                            (
+                                                name.clone(),
+                                                collect_crate(
+                                                    name,
+                                                    prev.crates.get(name),
+                                                    &now,
+                                                    fetcher,
+                                                ),
+                                            )
+                                        })
+                                        .collect()
+                                },
+                                || -> BTreeMap<String, PackageMetrics> {
+                                    cfg.pypi
+                                        .par_iter()
+                                        .map(|pkg| {
+                                            (
+                                                pkg.clone(),
+                                                collect_pypi(
+                                                    pkg,
+                                                    prev.pypi.get(pkg),
+                                                    &now,
+                                                    fetcher,
+                                                ),
+                                            )
+                                        })
+                                        .collect()
+                                },
+                            )
+                        },
+                        || {
+                            rayon::join(
+                                || -> BTreeMap<String, PackageMetrics> {
+                                    cfg.conda_forge
+                                        .par_iter()
+                                        .map(|pkg| {
+                                            (
+                                                pkg.clone(),
+                                                collect_conda_forge(
+                                                    pkg,
+                                                    prev.conda_forge.get(pkg),
+                                                    &now,
+                                                    fetcher,
+                                                ),
+                                            )
+                                        })
+                                        .collect()
+                                },
+                                || {
+                                    rayon::join(
+                                        || -> BTreeMap<String, PackageMetrics> {
+                                            cfg.npm
+                                                .par_iter()
+                                                .map(|pkg| {
+                                                    (
+                                                        pkg.clone(),
+                                                        collect_npm(
+                                                            pkg,
+                                                            prev.npm.get(pkg),
+                                                            &now,
+                                                            fetcher,
+                                                        ),
+                                                    )
+                                                })
+                                                .collect()
+                                        },
+                                        || -> BTreeMap<String, PackageMetrics> {
+                                            cfg.cran
+                                                .par_iter()
+                                                .map(|pkg| {
+                                                    (
+                                                        pkg.clone(),
+                                                        collect_cran(
+                                                            pkg,
+                                                            prev.cran.get(pkg),
+                                                            &now,
+                                                            fetcher,
+                                                        ),
+                                                    )
+                                                })
+                                                .collect()
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    );
+                    (crates, pypi, conda_forge, npm, cran)
+                },
+                || {
+                    let (github, (scholarly, antics)) = rayon::join(
+                        || {
+                            if !cfg.repo.is_empty() {
+                                Some(collect_github(
+                                    &cfg.repo,
+                                    prev.github.as_ref(),
+                                    &now,
+                                    fetcher,
+                                ))
+                            } else {
+                                None
+                            }
+                        },
+                        || {
+                            rayon::join(
+                                || {
+                                    collect_scholarly(
+                                        &cfg.dois,
+                                        &cfg.zenodo,
+                                        Some(&prev.scholarly),
+                                        &now,
+                                        fetcher,
+                                    )
+                                },
+                                || {
+                                    cfg.antics.as_ref().map(|acfg| {
+                                        collect_antics(
+                                            acfg,
+                                            prev.antics.as_ref(),
+                                            &now,
+                                            fetcher,
+                                        )
+                                    })
+                                },
+                            )
+                        },
+                    );
+                    (github, scholarly, antics)
+                },
             )
-        })
-        .collect();
-    let npm: BTreeMap<String, PackageMetrics> = cfg
-        .npm
-        .par_iter()
-        .map(|pkg| (pkg.clone(), collect_npm(pkg, prev.npm.get(pkg), &now, fetcher)))
-        .collect();
-    let cran: BTreeMap<String, PackageMetrics> = cfg
-        .cran
-        .par_iter()
-        .map(|pkg| (pkg.clone(), collect_cran(pkg, prev.cran.get(pkg), &now, fetcher)))
-        .collect();
-
-    let github = if !cfg.repo.is_empty() {
-        Some(collect_github(&cfg.repo, prev.github.as_ref(), &now, fetcher))
-    } else {
-        None
-    };
-
-    let scholarly = collect_scholarly(
-        &cfg.dois,
-        &cfg.zenodo,
-        Some(&prev.scholarly),
-        &now,
-        fetcher,
+        },
+        || {
+            rayon::join(
+                || {
+                    rayon::join(
+                        || {
+                            if cfg.codebase.enabled {
+                                Some(scan_codebase(
+                                    &cfg.root_dir,
+                                    &cfg.codebase.paths,
+                                    &cfg.codebase.exclude,
+                                    &now,
+                                ))
+                            } else {
+                                None
+                            }
+                        },
+                        || {
+                            if cfg.codebase.git_health {
+                                collect_git_health(&cfg.root_dir)
+                            } else {
+                                None
+                            }
+                        },
+                    )
+                },
+                || {
+                    let prev_swhid = prev
+                        .git_health
+                        .as_ref()
+                        .map(|g| g.swhid.as_str())
+                        .unwrap_or("");
+                    rayon::join(
+                        || {
+                            if cfg.codebase.git_health {
+                                collect_swhid(&cfg.repo, prev_swhid, fetcher)
+                            } else {
+                                String::new()
+                            }
+                        },
+                        || {
+                            Some(collect_sustainability(
+                                &cfg.root_dir,
+                                &cfg.repo,
+                                prev.sustainability.as_ref(),
+                                &now,
+                                fetcher,
+                            ))
+                        },
+                    )
+                },
+            )
+        },
     );
 
-    let antics = cfg
-        .antics
-        .as_ref()
-        .map(|acfg| collect_antics(acfg, prev.antics.as_ref(), &now, fetcher));
+    if let Some(ref mut gh) = git_health {
+        gh.swhid = swhid;
+    }
 
     // Check if every configured external collector failed with no cache
     let mut statuses = Vec::new();
@@ -116,11 +322,10 @@ pub fn run_fetch(
     if !cfg.dois.is_empty() || !cfg.zenodo.is_empty() {
         statuses.push(scholarly.status);
     }
-    if let (Some(acfg), Some(ant)) = (cfg.antics.as_ref(), antics.as_ref()) {
-        if !acfg.share_token.is_empty() {
+    if let (Some(acfg), Some(ant)) = (cfg.antics.as_ref(), antics.as_ref())
+        && !acfg.share_token.is_empty() {
             statuses.push(ant.status);
         }
-    }
     if !statuses.is_empty() && statuses.iter().all(|&s| s == CollectorStatus::Error) {
         bail!("all configured collectors failed with no cached snapshot");
     }
@@ -180,38 +385,6 @@ pub fn run_fetch(
         history.drain(0..drop_n);
     }
 
-    let codebase = if cfg.codebase.enabled {
-        Some(scan_codebase(
-            &cfg.root_dir,
-            &cfg.codebase.paths,
-            &cfg.codebase.exclude,
-            &now,
-        ))
-    } else {
-        None
-    };
-
-    let mut git_health = if cfg.codebase.git_health {
-        collect_git_health(&cfg.root_dir)
-    } else {
-        None
-    };
-    if let Some(ref mut gh) = git_health {
-        let prev_swhid = prev
-            .git_health
-            .as_ref()
-            .map(|g| g.swhid.as_str())
-            .unwrap_or("");
-        gh.swhid = collect_swhid(&cfg.repo, prev_swhid, fetcher);
-    }
-
-    let sustainability = Some(collect_sustainability(
-        &cfg.root_dir,
-        &cfg.repo,
-        prev.sustainability.as_ref(),
-        &now,
-        fetcher,
-    ));
     let fairness = Some(evaluate_fair4rs(
         &cfg.root_dir,
         Some(cfg),
@@ -257,34 +430,19 @@ pub fn run_fetch(
         fairness,
     };
 
-    for p in [&json_abs, &svg_abs, &page_abs] {
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
     let json_text = serde_json::to_string_pretty(&stats)? + "\n";
-    fs::write(&json_abs, json_text)
-        .with_context(|| format!("writing {}", json_abs.display()))?;
+    atomic_write(&json_abs, json_text.as_bytes())?;
 
     if let Some(ref cp) = capnp_abs {
-        if let Some(parent) = cp.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let packed = encode_snapshot_packed(&stats)?;
-        fs::write(cp, packed).with_context(|| format!("writing {}", cp.display()))?;
+        atomic_write(cp, &packed)?;
     }
 
-    fs::write(&svg_abs, render_project_svg(&stats))
-        .with_context(|| format!("writing {}", svg_abs.display()))?;
+    atomic_write(&svg_abs, render_project_svg(&stats).as_bytes())?;
 
     if let (Some(cb_svg_rel), Some(cb)) = (&cfg.codebase.svg_path, &stats.codebase) {
         let cb_svg_abs = cfg.root_dir.join(cb_svg_rel);
-        if let Some(parent) = cb_svg_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&cb_svg_abs, render_codebase_svg(&cfg.name, cb))
-            .with_context(|| format!("writing {}", cb_svg_abs.display()))?;
+        atomic_write(&cb_svg_abs, render_codebase_svg(&cfg.name, cb).as_bytes())?;
     }
 
     if stats.scholarly.citing_fields.len() >= 3 {
@@ -293,15 +451,13 @@ pub fn run_fetch(
             .and_then(|s| s.to_str())
             .unwrap_or("adoption_stats");
         let radar_abs = svg_abs.with_file_name(format!("{stem}_fields.svg"));
-        fs::write(
+        atomic_write(
             &radar_abs,
-            render_field_radar_svg(&cfg.name, &stats.scholarly.citing_fields),
-        )
-        .with_context(|| format!("writing {}", radar_abs.display()))?;
+            render_field_radar_svg(&cfg.name, &stats.scholarly.citing_fields).as_bytes(),
+        )?;
     }
 
-    fs::write(&page_abs, render_project_page(cfg, &stats))
-        .with_context(|| format!("writing {}", page_abs.display()))?;
+    atomic_write(&page_abs, render_project_page(cfg, &stats).as_bytes())?;
 
     Ok(stats)
 }

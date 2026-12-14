@@ -1,7 +1,7 @@
 //! Scoped portfolio rollups aggregating live per-project `stats.capnp.bin` or
 //! `stats.json` snapshots with automatic cross-paper DOI deduplication.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::Utc;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use crate::config::{RollupConfig, RollupProjectRef};
 use crate::contributions::collect_contributions_batch;
 use crate::cv::{contributions_from_rollup, write_cv_outputs};
+use crate::fetch::atomic_write;
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, PortfolioRollup, RollupMeta, RollupProject, RollupTotals, StatsSnapshot,
@@ -28,21 +29,18 @@ fn fetch_project_snapshot(
     local_map: Option<&HashMap<String, PathBuf>>,
 ) -> Option<StatsSnapshot> {
     // Prefer Cap'n Proto packed binary when configured, falling back to JSON
-    if !pref.stats_capnp_url.is_empty() {
-        if let Some(bytes) = fetcher.get_bytes(&pref.stats_capnp_url, None) {
-            if let Ok(snap) = decode_snapshot_packed(&bytes) {
+    if !pref.stats_capnp_url.is_empty()
+        && let Some(bytes) = fetcher.get_bytes(&pref.stats_capnp_url, None)
+            && let Ok(snap) = decode_snapshot_packed(&bytes) {
                 return Some(snap);
             }
-        }
-    }
-    if let Some(val) = fetcher.get_json(&pref.stats_json_url, None) {
-        if let Ok(snap) = serde_json::from_value::<StatsSnapshot>(val) {
+    if let Some(val) = fetcher.get_json(&pref.stats_json_url, None)
+        && let Ok(snap) = serde_json::from_value::<StatsSnapshot>(val) {
             return Some(snap);
         }
-    }
-    if let Some(lm) = local_map {
-        if let Some(lp) = lm.get(&pref.slug) {
-            if let Ok(bytes) = fs::read(lp) {
+    if let Some(lm) = local_map
+        && let Some(lp) = lm.get(&pref.slug)
+            && let Ok(bytes) = fs::read(lp) {
                 if let Ok(snap) = decode_snapshot_packed(&bytes) {
                     return Some(snap);
                 }
@@ -50,8 +48,6 @@ fn fetch_project_snapshot(
                     return Some(snap);
                 }
             }
-        }
-    }
     None
 }
 
@@ -250,49 +246,29 @@ pub fn run_rollup(
         contributions_totals,
     };
 
-    if let Some(parent) = json_abs.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&json_abs, serde_json::to_string_pretty(&rollup)? + "\n")
-        .with_context(|| format!("writing {}", json_abs.display()))?;
+    atomic_write(&json_abs, (serde_json::to_string_pretty(&rollup)? + "\n").as_bytes())?;
 
     if let Some(ref cp_abs) = capnp_abs {
-        if let Some(parent) = cp_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(cp_abs, encode_rollup_packed(&rollup)?)
-            .with_context(|| format!("writing {}", cp_abs.display()))?;
+        atomic_write(cp_abs, &encode_rollup_packed(&rollup)?)?;
     }
 
     if let Some(ref svg_rel) = cfg.svg_path {
         let svg_abs = cfg.root_dir.join(svg_rel);
-        if let Some(parent) = svg_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&svg_abs, render_rollup_svg(&rollup))
-            .with_context(|| format!("writing {}", svg_abs.display()))?;
+        atomic_write(&svg_abs, render_rollup_svg(&rollup).as_bytes())?;
     }
 
     if !rollup.contributions.is_empty() {
         let csnap = contributions_from_rollup(&rollup);
         if let Some(ref csvg_rel) = cfg.contributions_svg_path {
             let csvg_abs = cfg.root_dir.join(csvg_rel);
-            if let Some(parent) = csvg_abs.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&csvg_abs, render_contributions_svg(&csnap))
-                .with_context(|| format!("writing {}", csvg_abs.display()))?;
+            atomic_write(&csvg_abs, render_contributions_svg(&csnap).as_bytes())?;
         }
         write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
     }
 
     if cfg.format != "json" {
         let page_abs = cfg.root_dir.join(&cfg.page_path);
-        if let Some(parent) = page_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&page_abs, render_rollup_page(cfg, &rollup))
-            .with_context(|| format!("writing {}", page_abs.display()))?;
+        atomic_write(&page_abs, render_rollup_page(cfg, &rollup).as_bytes())?;
     }
 
     Ok(rollup)

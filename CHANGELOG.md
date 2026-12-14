@@ -2,6 +2,21 @@
 
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
+## 0.4.1 - 2026-12-14
+
+### Added
+
+- **Upstream open-source contributions & CV components (full cross-stack parity)**:
+  - Rust & Python parity for `meerkat contributions --manifest <path>` and `meerkat render-cv --in <json|capnp.bin> --format <latex|typst|org|markdown|json-resume|html|prose>`, plus embedded `"Contributions to Other Projects"` sections inside `meerkat rollup` that keep upstream project stars and package downloads strictly separate from owned-project totals.
+  - Self-reviews explicitly excluded (`reviewed-by:{handle} -author:{handle}`), clickable GitHub provenance links, committer rank (`#N committer`), attached upstream package reach (`crates`, `pypi`, `conda_forge`, `npm`, `cran`), grouped dual-bar SVG chart, and resilient cached fallback.
+  - Interactive Svelte 5 `<ContributionsCard />` component and `"Upstream & CV"` demo tab in `site-svelte`, plus `decodeContributionsSnapshotPacked()` in `@haozeke/capnp` with 3-way Rust / C++ `capnp` / TypeScript wire parity (`site-svelte/static/contributions.capnp.bin`).
+  - `meerkat convert` and `meerkat inspect` auto-discrimination for `StatsSnapshot`, `ContributionsSnapshot`, and `PortfolioRollup`, plus `mode: contributions` in `action.yml`, `examples/contributions.toml`, and `docs/source/contributions.rst`.
+
+### Changed & Hardened
+
+- **Hardened pooled HTTP client & parallel collection**: single persistent `ureq::Agent` with connection pooling and TLS reuse, `rayon` parallel fetching, and size-optimized release profile (`lto = "thin"`, `strip = "symbols"`, `panic = "abort"`).
+- **CI & linting**: SHA-pinned GitHub Actions across `ci.yml`, `ci_docs.yml`, and `update_stats.yml`, and zero-warning `cargo clippy --locked --all-targets -- -D warnings`.
+
 ## 0.4.0 - 2026-12-14
 
 ### Added

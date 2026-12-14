@@ -1,0 +1,95 @@
+# Ready-to-run manifest for tracking upstream/external open-source contributions
+# and generating verifiable CV / resume components.
+#
+# Run:
+#   GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
+#
+# Or render any CV format later from the generated snapshot (JSON or Cap'n Proto):
+#   meerkat render-cv --in dist/contributions.capnp.bin --format latex
+#   meerkat render-cv --in dist/contributions.json --format typst --out cv_oss.typ
+#   meerkat render-cv --in dist/contributions.json --format prose
+
+schema_version = 2
+
+[meta]
+title = "Contributions to Other Projects"
+description = "Verified merged pull requests, peer reviews of other contributors' pull requests, and upstream package reach."
+
+[contributor]
+handle = "HaoZeke"
+name = "Rohit Goswami"
+orcid = "0000-0002-2393-8056"
+url = "https://rgoswami.me"
+summary = "Research software engineer & maintainer working across scientific Python, Rust, C++, and Fortran."
+
+# Optional: set auto_discover = true to also pull top external repositories
+# where the contributor has merged PRs outside the curated list below.
+[discovery]
+auto_discover = false
+exclude_owners = ["HaoZeke", "TurtleTech-ehf"]
+max_repos = 10
+min_prs = 2
+
+[[contributions]]
+name = "NumPy"
+repo = "numpy/numpy"
+role = "maintainer"
+area = "f2py"
+since = "2021"
+note = "Fortran-to-Python interface generator & Meson build integration"
+highlights = [
+  "Maintainer of NumPy's f2py subsystem and Fortran compiler integration",
+]
+
+[[contributions]]
+name = "Airspeed Velocity"
+repo = "airspeed-velocity/asv"
+role = "co-maintainer"
+since = "2022"
+note = "Python benchmarking suite for tracking performance over Git history"
+
+[[contributions]]
+name = "metatensor"
+repo = "metatensor/metatensor"
+role = "contributor"
+since = "2023"
+note = "Self-describing sparse tensor format for atomistic machine learning"
+
+[[contributions]]
+name = "metatomic"
+repo = "metatensor/metatomic"
+role = "contributor"
+since = "2024"
+note = "TorchScript/C++ atomistic model interoperability layer"
+
+[[contributions]]
+name = "dlpk"
+repo = "metatensor/dlpk"
+role = "contributor"
+area = "Rust crate"
+since = "2024"
+note = "Zero-copy DLPack tensor exchange for Rust"
+crates = ["dlpk"]
+
+[[contributions]]
+name = "QMCPACK"
+repo = "QMCPACK/qmcpack"
+role = "contributor"
+since = "2023"
+note = "Many-body ab initio Quantum Monte Carlo electronic structure code"
+
+[output]
+format = "myst"
+json = "dist/contributions.json"
+capnp = "dist/contributions.capnp.bin"
+svg = "dist/contributions.svg"
+page = "dist/contributions.md"
+
+[cv]
+latex = "dist/cv_contributions.tex"
+typst = "dist/cv_contributions.typ"
+org = "dist/cv_contributions.org"
+markdown = "dist/cv_contributions.md"
+json_resume = "dist/cv_contributions.resume.json"
+html = "dist/cv_contributions.html"
+prose = "dist/cv_contributions.txt"

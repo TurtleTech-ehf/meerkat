@@ -64,15 +64,14 @@ pub fn export_citation_cff(
     }
 
     let mut identifiers: Vec<(String, String, String)> = Vec::new();
-    if let Some(gh) = git_health {
-        if !gh.swhid.is_empty() {
+    if let Some(gh) = git_health
+        && !gh.swhid.is_empty() {
             identifiers.push((
                 "swh".into(),
                 gh.swhid.clone(),
                 "Software Heritage archival snapshot".into(),
             ));
         }
-    }
     for d in &cfg.dois {
         if d.own && !d.doi.is_empty() {
             identifiers.push(("doi".into(), d.doi.clone(), d.label.clone()));
@@ -89,8 +88,8 @@ pub fn export_citation_cff(
         }
     }
 
-    if let Some(man) = citations {
-        if let Some(base) = man
+    if let Some(man) = citations
+        && let Some(base) = man
             .entries
             .iter()
             .find(|e| e.always)
@@ -106,7 +105,6 @@ pub fn export_citation_cff(
             }
             lines.push(format!("  notes: {}", yaml_quote(&base.citation)));
         }
-    }
 
     lines.join("\n") + "\n"
 }
@@ -146,11 +144,10 @@ pub fn export_codemeta_json(
             identifiers.push(format!("https://doi.org/{}", d.doi));
         }
     }
-    if let Some(gh) = git_health {
-        if !gh.swhid.is_empty() {
+    if let Some(gh) = git_health
+        && !gh.swhid.is_empty() {
             identifiers.push(gh.swhid.clone());
         }
-    }
 
     let ref_pub: Vec<Value> = citations
         .map(|m| {
@@ -339,14 +336,13 @@ pub fn export_rocrate_jsonld(
             .unwrap()
             .insert("codeRepository".into(), json!(repo_url));
     }
-    if let Some(ref gh) = snap.git_health {
-        if !gh.swhid.is_empty() {
+    if let Some(ref gh) = snap.git_health
+        && !gh.swhid.is_empty() {
             root_dataset
                 .as_object_mut()
                 .unwrap()
                 .insert("identifier".into(), json!(gh.swhid));
         }
-    }
 
     // Insert root dataset at index 1 (conventional RO-Crate order)
     graph.insert(1, root_dataset);
@@ -383,7 +379,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -477,9 +473,9 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
     let mut direct_refs: Vec<String> = Vec::new();
     let mut seen_refs = std::collections::BTreeSet::new();
 
-    if let Some(lock_text) = input.cargo_lock_text {
-        if let Ok(doc) = toml::from_str::<toml::Value>(lock_text) {
-            if let Some(pkgs) = doc.get("package").and_then(|v| v.as_array()) {
+    if let Some(lock_text) = input.cargo_lock_text
+        && let Ok(doc) = toml::from_str::<toml::Value>(lock_text)
+            && let Some(pkgs) = doc.get("package").and_then(|v| v.as_array()) {
                 let mut rows: Vec<(String, String, Option<String>, Option<String>)> = pkgs
                     .iter()
                     .filter_map(|p| {
@@ -523,8 +519,6 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
                     components.push(comp);
                 }
             }
-        }
-    }
 
     let mut props: Vec<Value> = Vec::new();
     if let Some(bn) = input.binary_name {

@@ -15,9 +15,11 @@ from meerkat.cite_codegen import (
 from meerkat.config import (
     ConfigError,
     load_citations_config,
+    load_contributions_config,
     load_project_config,
     load_rollup_config,
 )
+from meerkat.contributions import contributions_from_rollup, render_cv, run_contributions
 from meerkat.fetch import run_fetch
 from meerkat.render import render_citing_page
 from meerkat.rollup import run_rollup
@@ -82,6 +84,39 @@ def _cmd_render_citing(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_contributions(args: argparse.Namespace) -> int:
+    cfg = load_contributions_config(Path(args.manifest))
+    snap = run_contributions(cfg)
+    tot = snap["totals"]
+    print(
+        f"Updated contributions for @{cfg.contributor.handle} ({snap['updated_utc']}): "
+        f"{tot['ok_count']}/{tot['project_count']} projects, "
+        f"merged_prs={tot['merged_prs']:,}, reviewed_prs={tot['reviewed_prs']:,}"
+    )
+    return 0
+
+
+def _cmd_render_cv(args: argparse.Namespace) -> int:
+    import json
+
+    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    snap = raw if "contributions" in raw and "totals" in raw and "rollup" not in raw else contributions_from_rollup(raw)
+    rendered = render_cv(
+        snap,
+        fmt=args.format,
+        max_items=args.max_items,
+        min_prs=args.min_prs,
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        print(f"Rendered CV ({args.format}) -> {out_path}")
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
 def _cmd_check_cite(args: argparse.Namespace) -> int:
     cfg = load_citations_config(Path(args.config))
     errors = check_citations(cfg, online=bool(args.online))
@@ -130,6 +165,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--config", default="citations.toml", help="Path to citations.toml")
     p_chk.add_argument("--online", action="store_true", help="Verify DOIs against Crossref API")
     p_chk.set_defaults(func=_cmd_check_cite)
+
+    p_contrib = sub.add_parser(
+        "contributions",
+        help="Collect upstream open-source contributions (merged PRs, peer reviews, rank, reach) and CV outputs.",
+    )
+    p_contrib.add_argument("--manifest", required=True, help="Path to contributions TOML manifest")
+    p_contrib.set_defaults(func=_cmd_contributions)
+
+    p_cv = sub.add_parser(
+        "render-cv",
+        help="Render a contributions.json or rollup.json snapshot into a CV/resume artifact.",
+    )
+    p_cv.add_argument("--in", dest="input", required=True, help="Input JSON snapshot path")
+    p_cv.add_argument(
+        "--format",
+        required=True,
+        choices=("latex", "typst", "org", "markdown", "json-resume", "html", "prose"),
+    )
+    p_cv.add_argument("--out", default="", help="Optional output path (defaults to stdout)")
+    p_cv.add_argument("--max-items", type=int, default=None, help="Limit number of projects")
+    p_cv.add_argument("--min-prs", type=int, default=0, help="Filter projects with at least N merged PRs")
+    p_cv.set_defaults(func=_cmd_render_cv)
 
     return parser
 

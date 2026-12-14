@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { decodeStatsSnapshotPacked } from "./capnpDecoder";
+import {
+  decodeContributionsSnapshotPacked,
+  decodeStatsSnapshotPacked,
+} from "./capnpDecoder";
 
 describe("Rust <-> @haozeke/capnp (capnp-ts) wire parity", () => {
   const staticDir = resolve(import.meta.dir, "../../../docs/source/_static");
@@ -49,6 +52,31 @@ describe("Rust <-> @haozeke/capnp (capnp-ts) wire parity", () => {
     }
 
     const compactJsonBytes = new TextEncoder().encode(JSON.stringify(jsonSnap)).byteLength;
+    expect(decoded.wire.packed_bytes).toBeLessThan(compactJsonBytes);
+  });
+
+  test("decodes Rust-encoded packed contributions.capnp.bin identically to contributions.sample.json", () => {
+    const contribBinPath = resolve(import.meta.dir, "../../static/contributions.capnp.bin");
+    const contribJsonPath = resolve(import.meta.dir, "contributions.sample.json");
+    const contribPacked = new Uint8Array(readFileSync(contribBinPath));
+    const contribJson = JSON.parse(readFileSync(contribJsonPath, "utf-8"));
+
+    const decoded = decodeContributionsSnapshotPacked(contribPacked);
+
+    expect(decoded.schema_version).toBe(contribJson.schema_version);
+    expect(decoded.updated_utc).toBe(contribJson.updated_utc);
+    expect(decoded.title).toBe(contribJson.title);
+    expect(decoded.contributor.handle).toBe(contribJson.contributor.handle);
+    expect(decoded.contributor.name).toBe(contribJson.contributor.name);
+    expect(decoded.contributor.orcid).toBe(contribJson.contributor.orcid);
+    expect(decoded.totals).toEqual(contribJson.totals);
+    expect(decoded.contributions.length).toBe(contribJson.contributions.length);
+
+    for (let i = 0; i < contribJson.contributions.length; i++) {
+      expect(decoded.contributions[i]).toEqual(contribJson.contributions[i]);
+    }
+
+    const compactJsonBytes = new TextEncoder().encode(JSON.stringify(contribJson)).byteLength;
     expect(decoded.wire.packed_bytes).toBeLessThan(compactJsonBytes);
   });
 });

@@ -6,10 +6,35 @@
 //! - `@haozeke/capnp` / `@haozeke/capnp/packed` (TypeScript / browser)
 //! - `capnp decode --packed schemas/meerkat.capnp StatsSnapshot` (Cap'n Proto C++ CLI)
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use capnp::message::{Builder, ReaderOptions};
 use std::collections::BTreeMap;
 use std::io::Cursor;
+
+/// Hard upper bound (32 MiB) on untrusted Cap'n Proto payloads decoded by Meerkat.
+pub const MAX_WIRE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Hardened Cap'n Proto reader limits against pointer-amplification ("billion
+/// laughs") and deeply nested pointer chain DoS on untrusted remote feeds.
+pub fn hardened_reader_options() -> ReaderOptions {
+    let mut opts = ReaderOptions::new();
+    opts.traversal_limit_in_words(Some(8 * 1024 * 1024));
+    opts.nesting_limit(64);
+    opts
+}
+
+fn check_wire_bounds(bytes: &[u8], kind: &str) -> Result<()> {
+    if bytes.is_empty() {
+        bail!("{kind} payload is empty");
+    }
+    if bytes.len() > MAX_WIRE_BYTES {
+        bail!(
+            "{kind} payload ({} bytes) exceeds MAX_WIRE_BYTES ({MAX_WIRE_BYTES})",
+            bytes.len()
+        );
+    }
+    Ok(())
+}
 
 use crate::meerkat_capnp;
 use crate::model::{
@@ -678,8 +703,9 @@ pub fn encode_snapshot_unpacked(snap: &StatsSnapshot) -> Result<Vec<u8>> {
 }
 
 pub fn decode_snapshot_packed(bytes: &[u8]) -> Result<StatsSnapshot> {
+    check_wire_bounds(bytes, "packed StatsSnapshot")?;
     let mut cursor = Cursor::new(bytes);
-    let reader = capnp::serialize_packed::read_message(&mut cursor, ReaderOptions::new())
+    let reader = capnp::serialize_packed::read_message(&mut cursor, hardened_reader_options())
         .context("reading packed StatsSnapshot")?;
     let root = reader
         .get_root::<meerkat_capnp::stats_snapshot::Reader>()
@@ -688,8 +714,9 @@ pub fn decode_snapshot_packed(bytes: &[u8]) -> Result<StatsSnapshot> {
 }
 
 pub fn decode_snapshot_unpacked(bytes: &[u8]) -> Result<StatsSnapshot> {
+    check_wire_bounds(bytes, "unpacked StatsSnapshot")?;
     let mut cursor = Cursor::new(bytes);
-    let reader = capnp::serialize::read_message(&mut cursor, ReaderOptions::new())
+    let reader = capnp::serialize::read_message(&mut cursor, hardened_reader_options())
         .context("reading unpacked StatsSnapshot")?;
     let root = reader
         .get_root::<meerkat_capnp::stats_snapshot::Reader>()
@@ -883,8 +910,9 @@ pub fn encode_contributions_packed(snap: &ContributionsSnapshot) -> Result<Vec<u
 }
 
 pub fn decode_contributions_packed(bytes: &[u8]) -> Result<ContributionsSnapshot> {
+    check_wire_bounds(bytes, "packed ContributionsSnapshot")?;
     let mut cursor = Cursor::new(bytes);
-    let reader = capnp::serialize_packed::read_message(&mut cursor, ReaderOptions::new())
+    let reader = capnp::serialize_packed::read_message(&mut cursor, hardened_reader_options())
         .context("reading packed ContributionsSnapshot")?;
     let root = reader.get_root::<meerkat_capnp::contributions_snapshot::Reader>()?;
     let contributor = read_contributor_profile(root.get_contributor()?)?.unwrap_or_default();
@@ -976,8 +1004,9 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
 }
 
 pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
+    check_wire_bounds(bytes, "packed PortfolioRollup")?;
     let mut cursor = Cursor::new(bytes);
-    let reader = capnp::serialize_packed::read_message(&mut cursor, ReaderOptions::new())
+    let reader = capnp::serialize_packed::read_message(&mut cursor, hardened_reader_options())
         .context("reading packed PortfolioRollup")?;
     let root = reader.get_root::<meerkat_capnp::portfolio_rollup::Reader>()?;
 
@@ -1078,8 +1107,9 @@ pub fn encode_citations_packed(manifest: &CitationManifest) -> Result<Vec<u8>> {
 }
 
 pub fn decode_citations_packed(bytes: &[u8]) -> Result<CitationManifest> {
+    check_wire_bounds(bytes, "packed CitationManifest")?;
     let mut cursor = Cursor::new(bytes);
-    let reader = capnp::serialize_packed::read_message(&mut cursor, ReaderOptions::new())
+    let reader = capnp::serialize_packed::read_message(&mut cursor, hardened_reader_options())
         .context("reading packed CitationManifest")?;
     let root = reader.get_root::<meerkat_capnp::citation_manifest::Reader>()?;
     let mut entries = Vec::new();

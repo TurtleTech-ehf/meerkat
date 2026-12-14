@@ -73,7 +73,7 @@
 
   const langPalette = ['#114232', '#c87f28', '#2a6f56', '#4a7c59', '#7a6c5d', '#3d5a80', '#8c5e58', '#6b7280'];
 
-  let activeTab = $state<'stats' | 'capnp' | 'cite'>('stats');
+  let activeTab = $state<'stats' | 'upstream' | 'capnp' | 'cite'>('stats');
   let selectedPresetId = $state('eon');
   let selectedLang = $state<'cpp' | 'rust' | 'python'>('cpp');
   let enabledKeys = $state<string[]>(['eon_base', 'gpr_dimer', 'metatomic']);
@@ -165,6 +165,9 @@ console.log(M.CodebaseMetrics_getTotalCode(cb), "SLOC via tokei");`;
     <button type="button" aria-pressed={activeTab === 'stats'} class:active={activeTab === 'stats'} onclick={() => (activeTab = 'stats')}>
       Project reports
     </button>
+    <button type="button" aria-pressed={activeTab === 'upstream'} class:active={activeTab === 'upstream'} onclick={() => (activeTab = 'upstream')}>
+      Upstream &amp; CV
+    </button>
     <button type="button" aria-pressed={activeTab === 'capnp'} class:active={activeTab === 'capnp'} onclick={() => (activeTab = 'capnp')}>
       Cap'n Proto + tokei (live)
     </button>
@@ -227,6 +230,10 @@ console.log(M.CodebaseMetrics_getTotalCode(cb), "SLOC via tokei");`;
           <pre><code>{preset.toml}</code></pre>
         </div>
       </div>
+    </div>
+  {:else if activeTab === 'upstream'}
+    <div class="panel">
+      <ContributionsCard data={contributionsSample} />
     </div>
   {:else if activeTab === 'capnp'}
     <div class="panel">

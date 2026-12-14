@@ -18,10 +18,13 @@ permissions:
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       DEPLOY: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check ttech-ui access
         id: ui
@@ -35,24 +38,26 @@ jobs:
             echo "::notice::TTECH_UI_TOKEN is not available; building Sphinx docs only"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.ui.outputs.available == 'true'
         with:
           repository: TurtleTech-ehf/ttech-ui
           token: ${{ secrets.TTECH_UI_TOKEN || secrets.TTECH_PAT }}
           path: ttech-ui
+          persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.ui.outputs.available == 'true'
         with:
           repository: HaoZeke/capnp-ts
           path: capnp-ts
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.ui.outputs.available == 'true'
         with:
           node-version: 22

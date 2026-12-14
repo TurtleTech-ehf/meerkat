@@ -142,39 +142,77 @@ fn count_workflows(root_dir: &Path) -> u32 {
         .count() as u32
 }
 
+/// Pure single-pass parser for `git log --format=%ct\t%cI\t%ae` output.
+/// Returns `(total_commits, commits_90d, commits_365d, author_count, first_commit_utc, last_commit_utc)`.
+pub fn parse_git_log_stats(
+    log_output: &str,
+    now_ts: i64,
+) -> (u64, u32, u32, u32, String, String) {
+    let cut_90 = now_ts - 90 * 86_400;
+    let cut_365 = now_ts - 365 * 86_400;
+    let mut total_commits = 0u64;
+    let mut commits_90d = 0u32;
+    let mut commits_365d = 0u32;
+    let mut authors: HashSet<String> = HashSet::new();
+    let mut last_commit_utc = String::new();
+    let mut first_commit_utc = String::new();
+
+    for line in log_output.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let Some(ts_str) = parts.next() else { continue };
+        let Some(iso_str) = parts.next() else { continue };
+        let email = parts.next().unwrap_or("");
+        let Ok(ts) = ts_str.trim().parse::<i64>() else { continue };
+
+        total_commits = total_commits.saturating_add(1);
+        if ts >= cut_90 {
+            commits_90d = commits_90d.saturating_add(1);
+        }
+        if ts >= cut_365 {
+            commits_365d = commits_365d.saturating_add(1);
+        }
+        let norm_email = email.trim().to_lowercase();
+        if !norm_email.is_empty() {
+            authors.insert(norm_email);
+        }
+        let iso = iso_str.trim();
+        if last_commit_utc.is_empty() && !iso.is_empty() {
+            last_commit_utc = iso.to_string();
+        }
+        if !iso.is_empty() {
+            first_commit_utc = iso.to_string();
+        }
+    }
+
+    (
+        total_commits,
+        commits_90d,
+        commits_365d,
+        authors.len() as u32,
+        first_commit_utc,
+        last_commit_utc,
+    )
+}
+
 /// Inspect local git repository health signals (commits, velocity, tags, CI, license).
+/// Uses a single `git log` pass instead of 6 separate rev-walks.
 pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
     let inside = git_output(root_dir, &["rev-parse", "--is-inside-work-tree"])?;
     if inside != "true" {
         return None;
     }
 
-    let total_commits = git_output(root_dir, &["rev-list", "--count", "HEAD"])
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let commits_90d = git_output(root_dir, &["rev-list", "--count", "--since=90 days ago", "HEAD"])
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    let commits_365d = git_output(root_dir, &["rev-list", "--count", "--since=365 days ago", "HEAD"])
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
+    let now_ts = Utc::now().timestamp();
+    let (log_raw, tags_raw) = rayon::join(
+        || git_output(root_dir, &["log", "--format=%ct\t%cI\t%ae"]).unwrap_or_default(),
+        || git_output(root_dir, &["tag", "--sort=-creatordate"]).unwrap_or_default(),
+    );
+    let (total_commits, commits_90d, commits_365d, author_count, first_commit_utc, last_commit_utc) =
+        parse_git_log_stats(&log_raw, now_ts);
 
-    let author_count = git_output(root_dir, &["log", "--format=%ae"])
-        .map(|s| {
-            s.lines()
-                .map(|l| l.trim().to_lowercase())
-                .filter(|l| !l.is_empty())
-                .collect::<HashSet<_>>()
-                .len() as u32
-        })
-        .unwrap_or(0);
-
-    let last_commit_utc = git_output(root_dir, &["log", "-1", "--format=%cI"]).unwrap_or_default();
-    let first_commit_utc = git_output(root_dir, &["log", "--reverse", "--format=%cI"])
-        .and_then(|s| s.lines().next().map(str::to_string))
-        .unwrap_or_default();
-
-    let tags_raw = git_output(root_dir, &["tag", "--sort=-creatordate"]).unwrap_or_default();
     let tags: Vec<&str> = tags_raw.lines().filter(|l| !l.trim().is_empty()).collect();
     let tag_count = tags.len() as u32;
     let latest_tag = tags.first().map(|s| (*s).to_string()).unwrap_or_else(|| "n/a".into());

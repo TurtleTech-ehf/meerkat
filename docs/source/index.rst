@@ -20,4 +20,5 @@ Guides and reference
    citations
    antics
    rollups
+   contributions
    stats

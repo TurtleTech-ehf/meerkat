@@ -26,3 +26,13 @@ For a custom site layout, set ``format = "json"`` in ``[output]`` and keep
 the ``json`` and ``svg`` paths. This leaves page authorship with the site.
 See the `research software portfolio <https://research.rgoswami.me/software/stats/>`_
 for an interactive example.
+
+Embedding upstream contributions
+--------------------------------
+
+A rollup manifest can also include a ``[contributor]`` table, one or more
+``[[contributions]]`` entries, an optional ``output.contributions_svg`` chart,
+and ``[cv]`` export targets. Meerkat appends a **"Contributions to Other
+Projects"** section to the rendered rollup page while keeping upstream stars and
+package reach strictly separate from your owned-project totals. See
+:doc:`contributions` for the full schema and CV renderer options.

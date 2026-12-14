@@ -6,11 +6,11 @@ branding:
 
 inputs:
   mode:
-    description: "Subcommand to run: fetch, rollup, check-cite, or render-citing"
+    description: "Subcommand to run: fetch, rollup, contributions, check-cite, or render-citing"
     required: false
     default: "fetch"
   config:
-    description: "Path to meerkat.toml (for fetch), rollup manifest (for rollup), or citations.toml"
+    description: "Path to meerkat.toml (for fetch), rollup manifest (for rollup), contributions manifest (for contributions), or citations.toml"
     required: false
     default: "meerkat.toml"
   python-version:
@@ -33,6 +33,8 @@ runs:
         set -euo pipefail
         if [[ "${{ inputs.mode }}" == "rollup" ]]; then
           python3 -m meerkat rollup --manifest "${{ inputs.config }}"
+        elif [[ "${{ inputs.mode }}" == "contributions" ]]; then
+          python3 -m meerkat contributions --manifest "${{ inputs.config }}"
         elif [[ "${{ inputs.mode }}" == "check-cite" ]]; then
           python3 -m meerkat check-cite --config "${{ inputs.config }}"
         else

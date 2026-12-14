@@ -145,3 +145,88 @@ def render_rollup_svg(rollup: dict[str, Any]) -> str:
         aria_label=f"{title}. {summary}. {coverage}. {details}",
         rows=rows,
     )
+
+
+def render_contributions_svg(snapshot: dict[str, Any]) -> str:
+    """Render grouped horizontal dual-bar chart for upstream merged PRs & peer reviews."""
+    rows = [c for c in snapshot.get("contributions", []) if c.get("status") != "error"]
+    tot = snapshot.get("totals", {})
+    prof = snapshot.get("contributor", {})
+    title = snapshot.get("title") or "Contributions to Other Projects"
+    updated = str(snapshot.get("updated_utc", ""))[:10]
+
+    max_val = max(
+        (max(int(c.get("merged_prs", 0)), int(c.get("reviewed_prs", 0))) for c in rows),
+        default=1,
+    )
+    max_val = max(max_val, 1)
+
+    width = 820
+    bar_x = 240
+    bar_max_w = 430
+    row_h = 56
+    top = 86
+    height = top + max(len(rows), 1) * row_h + 44
+
+    subtitle = (
+        f"@{prof.get('handle', '')} | {int(tot.get('merged_prs', 0)):,} merged PRs authored | "
+        f"{int(tot.get('reviewed_prs', 0)):,} peer reviews (others' PRs) | {updated} UTC"
+    )
+    aria = f"{title} for {prof.get('name', prof.get('handle', ''))}: {subtitle}"
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" aria-label="{escape(aria)}">',
+        "  <style>",
+        "    .bg { fill: #0f172a; rx: 12px; }",
+        "    .title { font: 600 16px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #f8fafc; }",
+        "    .sub { font: 400 12px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #94a3b8; }",
+        "    .lbl { font: 600 13px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #e2e8f0; }",
+        "    .meta { font: 400 11px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #94a3b8; }",
+        "    .val { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }",
+        "    .track { fill: #1e293b; }",
+        "  </style>",
+        f'  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />',
+        f'  <text class="title" x="24" y="30">{escape(title)}</text>',
+        f'  <text class="sub" x="24" y="48">{escape(subtitle)}</text>',
+        '  <rect x="24" y="59" width="12" height="10" rx="2" fill="#0ea5e9" />',
+        '  <text class="sub" x="42" y="68">Merged PRs authored</text>',
+        '  <rect x="195" y="59" width="12" height="10" rx="2" fill="#f59e0b" />',
+        '  <text class="sub" x="213" y="68">Others\' PRs reviewed</text>',
+    ]
+
+    for idx, c in enumerate(rows):
+        y = top + idx * row_h
+        merged = int(c.get("merged_prs", 0))
+        reviewed = int(c.get("reviewed_prs", 0))
+        w_pr = round((merged / max_val) * bar_max_w, 2) if merged > 0 else 0
+        w_rev = round((reviewed / max_val) * bar_max_w, 2) if reviewed > 0 else 0
+        role = str(c.get("role", "contributor"))
+        area = str(c.get("area", ""))
+        meta_bits = [f"{role} ({area})" if area else role]
+        stars = int(c.get("stars", 0))
+        if stars > 0:
+            meta_bits.append(f"{stars:,} stars")
+        rank = int(c.get("contributor_rank", 0))
+        if rank > 0:
+            meta_bits.append(f"#{rank} committer")
+        eco = int(c.get("ecosystem_downloads", 0))
+        if eco > 0:
+            meta_bits.append(f"{eco:,} pkg dl")
+
+        lines.append(f'  <text class="lbl" x="24" y="{y + 18}">{escape(str(c["name"]))}</text>')
+        lines.append(f'  <text class="meta" x="24" y="{y + 34}">{escape(" · ".join(meta_bits))}</text>')
+        lines.append(f'  <rect class="track" x="{bar_x}" y="{y + 6}" width="{bar_max_w}" height="14" rx="4" />')
+        lines.append(f'  <rect x="{bar_x}" y="{y + 6}" width="{w_pr}" height="14" rx="4" fill="#0ea5e9" />')
+        lines.append(f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 17}">{merged:,} PRs</text>')
+        lines.append(f'  <rect class="track" x="{bar_x}" y="{y + 24}" width="{bar_max_w}" height="14" rx="4" />')
+        lines.append(f'  <rect x="{bar_x}" y="{y + 24}" width="{w_rev}" height="14" rx="4" fill="#f59e0b" />')
+        lines.append(f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 35}">{reviewed:,} rev</text>')
+
+    lines.append(
+        f'  <text class="sub" x="24" y="{height - 14}">'
+        "Verified via GitHub Search API (self-reviews excluded). Project stars &amp; package downloads reflect upstream reach."
+        "</text>"
+    )
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
