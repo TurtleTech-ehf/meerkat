@@ -70,7 +70,7 @@ jobs:
             os: ubuntu-24.04-arm
             capnp_install: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             capnp_install: brew install capnp
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
