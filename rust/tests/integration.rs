@@ -1392,3 +1392,234 @@ fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
     assert!(fetcher.get_bytes("http://example.org/blocked", None).is_none());
 }
 
+#[test]
+fn graphql_multi_year_discovery_and_batched_verification_in_rollup() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    let manifest = root.join("rollup.toml");
+    fs::write(
+        &manifest,
+        r#"schema_version = 2
+
+[rollup]
+title = "Research Portfolio"
+scope = "personal"
+
+[contributor]
+handle = "@HaoZeke"
+name = "Rohit Goswami"
+
+[discovery]
+auto_discover = true
+since_year = 2024
+min_prs = 1
+min_reviews = 1
+max_repos = 50
+track_rank_limit = 5
+exclude_owners = ["OwnOrg"]
+exclude_repos = ["ignored/repo"]
+
+[[projects]]
+name = "OwnProj"
+slug = "ownproj"
+stats_json_url = "https://example.org/ownproj/stats.json"
+
+[[contributions]]
+name = "NumPy"
+repo = "numpy/numpy"
+role = "maintainer"
+area = "f2py"
+
+[output]
+format = "hugo"
+json = "out/rollup.json"
+capnp = "out/rollup.capnp.bin"
+contributions_svg = "out/upstream.svg"
+page = "out/stats.md"
+
+[cv]
+latex = "out/cv.tex"
+prose = "out/cv.txt"
+max_items = 2
+"#,
+    )
+    .unwrap();
+
+    let own_snap = sample_snapshot();
+    let fetcher = MockFetcher::new()
+        .with_json(
+            "example.org/ownproj/stats.json",
+            serde_json::to_value(&own_snap).unwrap(),
+        )
+        .with_json(
+            "/repos/numpy/numpy/contributors",
+            json!([
+                { "login": "core", "contributions": 500 },
+                { "login": "HaoZeke", "contributions": 140 }
+            ]),
+        )
+        .with_graphql(|body| {
+            let q = body["query"].as_str().unwrap_or("");
+            if q.contains("contributionsCollection") {
+                let year = body["variables"]["from"]
+                    .as_str()
+                    .and_then(|s| s.get(..4))
+                    .unwrap_or("");
+                return match year {
+                    "2024" => Some(json!({
+                        "data": {
+                            "user": {
+                                "contributionsCollection": {
+                                    "pullRequestContributionsByRepository": [
+                                        { "repository": { "nameWithOwner": "scipy/scipy", "isPrivate": false, "owner": { "login": "scipy" } } },
+                                        { "repository": { "nameWithOwner": "OwnOrg/internal", "isPrivate": false, "owner": { "login": "OwnOrg" } } },
+                                        { "repository": { "nameWithOwner": "ext/secret", "isPrivate": true, "owner": { "login": "ext" } } },
+                                        { "repository": { "nameWithOwner": "pytorch/pytorch", "isPrivate": false, "owner": { "login": "pytorch" } } }
+                                    ],
+                                    "pullRequestReviewContributionsByRepository": [
+                                        { "repository": { "nameWithOwner": "swcarpentry/r-novice-inflammation", "isPrivate": false, "owner": { "login": "swcarpentry" } } }
+                                    ]
+                                }
+                            }
+                        }
+                    })),
+                    "2025" => Some(json!({
+                        "data": {
+                            "user": {
+                                "contributionsCollection": {
+                                    "pullRequestContributionsByRepository": [
+                                        { "repository": { "nameWithOwner": "ERGO-Code/HiGHS", "isPrivate": false, "owner": { "login": "ERGO-Code" } } },
+                                        { "repository": { "nameWithOwner": "scipy/HiGHS", "isPrivate": false, "owner": { "login": "scipy" } } },
+                                        { "repository": { "nameWithOwner": "ignored/repo", "isPrivate": false, "owner": { "login": "ignored" } } }
+                                    ],
+                                    "pullRequestReviewContributionsByRepository": []
+                                }
+                            }
+                        }
+                    })),
+                    _ => Some(json!({
+                        "data": {
+                            "user": {
+                                "contributionsCollection": {
+                                    "pullRequestContributionsByRepository": [],
+                                    "pullRequestReviewContributionsByRepository": []
+                                }
+                            }
+                        }
+                    })),
+                };
+            }
+
+            let stats: [(&str, u64, u64, &str, u64, u64, &str); 6] = [
+                ("numpy/numpy", 33649, 11200, "Python", 88, 86, "2026-12-01T00:00:00Z"),
+                ("scipy/scipy", 15303, 5000, "Python", 7, 1, "2025-05-01T00:00:00Z"),
+                ("ERGO-Code/HiGHS", 1993, 220, "C++", 16, 2, "2025-08-01T00:00:00Z"),
+                ("scipy/HiGHS", 1, 0, "C++", 5, 0, "2025-07-01T00:00:00Z"),
+                ("swcarpentry/r-novice-inflammation", 175, 400, "R", 0, 26, ""),
+                ("pytorch/pytorch", 90000, 24000, "Python", 0, 0, ""),
+            ];
+
+            let mut data = serde_json::Map::new();
+            for line in q.lines() {
+                let s = line.trim();
+                if let Some(rest) = s.strip_prefix('m')
+                    && let Some((idx, tail)) = rest.split_once(": search(query:")
+                {
+                    for &(slug, stars, forks, lang, m, v, latest) in &stats {
+                        if tail.contains(&format!("repo:{slug} ")) {
+                            data.insert(
+                                format!("r{idx}"),
+                                json!({
+                                    "url": format!("https://github.com/{slug}"),
+                                    "stargazerCount": stars,
+                                    "forkCount": forks,
+                                    "primaryLanguage": { "name": lang }
+                                }),
+                            );
+                            let nodes = if latest.is_empty() {
+                                json!([])
+                            } else {
+                                json!([{ "mergedAt": latest }])
+                            };
+                            data.insert(
+                                format!("m{idx}"),
+                                json!({ "issueCount": m, "nodes": nodes }),
+                            );
+                            data.insert(format!("v{idx}"), json!({ "issueCount": v }));
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(json!({ "data": Value::Object(data) }))
+        });
+
+    let cfg = load_rollup_config(&manifest).unwrap();
+    assert_eq!(cfg.contributor.as_ref().unwrap().handle, "HaoZeke");
+    assert!(cfg.discovery.enabled);
+    assert_eq!(cfg.cv.max_items, Some(2));
+
+    let rollup = run_rollup(&cfg, &fetcher, Some("2026-12-14T03:00:00Z"), None).unwrap();
+    let repos: Vec<&str> = rollup
+        .contributions
+        .iter()
+        .map(|c| c.repo.as_str())
+        .collect();
+    assert!(repos.contains(&"numpy/numpy"));
+    assert!(repos.contains(&"ERGO-Code/HiGHS"));
+    assert!(repos.contains(&"scipy/HiGHS"));
+    assert!(repos.contains(&"scipy/scipy"));
+    assert!(repos.contains(&"swcarpentry/r-novice-inflammation"));
+    // Unmerged 0/0 repo, owned org, private repo, excluded repo dropped!
+    assert!(!repos.contains(&"pytorch/pytorch"));
+    assert!(!repos.contains(&"OwnOrg/internal"));
+    assert!(!repos.contains(&"ext/secret"));
+    assert!(!repos.contains(&"ignored/repo"));
+
+    // Unique slugs & disambiguated names for HiGHS collision
+    let mut slugs: Vec<&str> = rollup
+        .contributions
+        .iter()
+        .map(|c| c.slug.as_str())
+        .collect();
+    slugs.sort_unstable();
+    slugs.dedup();
+    assert_eq!(slugs.len(), 5);
+    let highs_names: Vec<&str> = rollup
+        .contributions
+        .iter()
+        .filter(|c| c.repo.ends_with("/HiGHS"))
+        .map(|c| c.name.as_str())
+        .collect();
+    assert!(highs_names.contains(&"ERGO-Code/HiGHS"));
+    assert!(highs_names.contains(&"scipy/HiGHS"));
+
+    let ctot = rollup.contributions_totals.as_ref().unwrap();
+    assert_eq!(ctot.project_count, 5);
+    assert_eq!(ctot.merged_prs, 88 + 16 + 7 + 5);
+    assert_eq!(ctot.reviewed_prs, 86 + 2 + 1 + 26);
+
+    // Committer rank collected for NumPy
+    let numpy = rollup
+        .contributions
+        .iter()
+        .find(|c| c.repo == "numpy/numpy")
+        .unwrap();
+    assert_eq!(numpy.contributor_rank, 2);
+    assert_eq!(numpy.commits, 140);
+
+    // Cap'n Proto roundtrip preserves all 5 discovered + curated contributions
+    let packed = fs::read(root.join("out/rollup.capnp.bin")).unwrap();
+    let decoded = decode_rollup_packed(&packed).unwrap();
+    assert_eq!(decoded.contributions.len(), 5);
+
+    // CV max_items=2 keeps table compact while citing full 5-project totals
+    let tex = fs::read_to_string(root.join("out/cv.tex")).unwrap();
+    assert!(tex.contains("5 projects; top 2 shown"));
+    assert!(tex.contains("116"));
+    let prose = fs::read_to_string(root.join("out/cv.txt")).unwrap();
+    assert!(prose.contains("Across 5 tracked upstream open-source projects"));
+}
+
+
