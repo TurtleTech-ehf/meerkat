@@ -33,9 +33,12 @@ use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+type GraphqlHandler = Box<dyn Fn(&Value) -> Option<Value> + Sync>;
+
 struct MockFetcher {
     json_routes: HashMap<String, Value>,
     byte_routes: HashMap<String, Vec<u8>>,
+    graphql_handler: Option<GraphqlHandler>,
 }
 
 impl MockFetcher {
@@ -43,6 +46,7 @@ impl MockFetcher {
         Self {
             json_routes: HashMap::new(),
             byte_routes: HashMap::new(),
+            graphql_handler: None,
         }
     }
     fn with_json(mut self, substr: &str, val: Value) -> Self {
@@ -51,6 +55,14 @@ impl MockFetcher {
     }
     fn with_bytes(mut self, substr: &str, bytes: Vec<u8>) -> Self {
         self.byte_routes.insert(substr.to_string(), bytes);
+        self
+    }
+    #[allow(dead_code)]
+    fn with_graphql<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Value) -> Option<Value> + Sync + 'static,
+    {
+        self.graphql_handler = Some(Box::new(f));
         self
     }
 }
@@ -69,6 +81,9 @@ impl HttpFetcher for MockFetcher {
             .filter(|(k, _)| url.contains(k.as_str()))
             .max_by_key(|(k, _)| k.len())
             .map(|(_, v)| v.clone())
+    }
+    fn post_json(&self, _url: &str, body: &Value, _auth_bearer: Option<&str>) -> Option<Value> {
+        self.graphql_handler.as_ref().and_then(|f| f(body))
     }
 }
 
@@ -1233,5 +1248,147 @@ checksum = "cafebabe"
     assert_eq!(sbom1["bomFormat"], "CycloneDX");
     assert_eq!(sbom1["specVersion"], "1.6");
     assert_eq!(sbom1["components"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
+    use meerkat::codebase::parse_git_log_stats;
+    use meerkat::fetch::atomic_write;
+    use meerkat::http::{UreqFetcher, validate_remote_url};
+    use meerkat::sustainability::parse_git_chaoss_log;
+    use meerkat::wire::MAX_WIRE_BYTES;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. URL scheme / SSRF / header-injection hardening
+    assert!(validate_remote_url("https://crates.io/api/v1/crates/meerkat-stats").is_ok());
+    assert!(validate_remote_url("http://127.0.0.1:8080/stats.json").is_ok());
+    assert!(validate_remote_url("http://localhost:3000/test").is_ok());
+    assert!(validate_remote_url("http://[::1]:9000/test").is_ok());
+
+    for bad in [
+        "",
+        "file:///etc/passwd",
+        "ftp://example.org/data",
+        "http://example.org/insecure",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://example.org/a\r\nX-Injected: 1",
+        "https://example.org/has space",
+        "javascript:alert(1)",
+    ] {
+        assert!(
+            validate_remote_url(bad).is_err(),
+            "expected validate_remote_url to reject {bad:?}"
+        );
+    }
+    let giant_url = format!("https://example.org/{}", "a".repeat(9000));
+    assert!(validate_remote_url(&giant_url).is_err());
+
+    // 2. Cap'n Proto wire DoS & corruption guards (empty, truncated, corrupt, oversized)
+    assert!(decode_snapshot_packed(&[]).is_err());
+    assert!(decode_snapshot_unpacked(&[]).is_err());
+    assert!(decode_rollup_packed(&[]).is_err());
+    assert!(decode_contributions_packed(&[]).is_err());
+    assert!(decode_citations_packed(&[]).is_err());
+
+    let corrupt = [0xffu8, 0x01, 0x02, 0xfe, 0x00, 0x99, 0x42];
+    assert!(decode_snapshot_packed(&corrupt).is_err());
+    assert!(decode_rollup_packed(&corrupt).is_err());
+    assert!(decode_contributions_packed(&corrupt).is_err());
+    assert!(decode_citations_packed(&corrupt).is_err());
+
+    // Truncated valid packed snapshot must fail cleanly without panicking
+    let valid_packed = encode_snapshot_packed(&sample_snapshot()).unwrap();
+    for cut in [1usize, 4, valid_packed.len() / 2] {
+        assert!(decode_snapshot_packed(&valid_packed[..cut]).is_err());
+    }
+
+    // Oversized wire buffer must fail fast before Cap'n Proto allocates
+    let oversized = vec![0u8; MAX_WIRE_BYTES + 1];
+    assert!(decode_snapshot_packed(&oversized).is_err());
+    assert!(decode_rollup_packed(&oversized).is_err());
+
+    // 3. Atomic write-then-rename leaves no temp siblings and overwrites cleanly
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("nested/dir/stats.json");
+    atomic_write(&target, b"{\"v\":1}\n").unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"v\":1}\n");
+    atomic_write(&target, b"{\"v\":2}\n").unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"v\":2}\n");
+    let entries: Vec<String> = fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["stats.json".to_string()]);
+
+    // 4. Single-pass git log parsers (codebase.rs + sustainability.rs)
+    let now_ts: i64 = 1_765_000_000;
+    let d10 = now_ts - 10 * 86_400;
+    let d120 = now_ts - 120 * 86_400;
+    let d500 = now_ts - 500 * 86_400;
+    let sample_log = format!(
+        "{d10}\t2026-12-01T10:00:00Z\tAlice@Example.org\n\
+         {d10}\t2026-11-30T10:00:00Z\talice@example.org\n\
+         {d120}\t2026-08-01T10:00:00Z\tbob@example.org\n\
+         {d500}\t2025-07-01T10:00:00Z\tcarol@example.org\n"
+    );
+    let (total, c90, c365, authors, first, last) = parse_git_log_stats(&sample_log, now_ts);
+    assert_eq!(total, 4);
+    assert_eq!(c90, 2);
+    assert_eq!(c365, 3);
+    assert_eq!(authors, 3, "Alice/alice emails should deduplicate case-insensitively");
+    assert_eq!(last, "2026-12-01T10:00:00Z");
+    assert_eq!(first, "2025-07-01T10:00:00Z");
+
+    let (t0, _, _, a0, f0, l0) = parse_git_log_stats("", now_ts);
+    assert_eq!((t0, a0, f0.as_str(), l0.as_str()), (0, 0, "", ""));
+
+    let chaoss_log = format!(
+        "{d10}\tAlice@Example.org\n\
+         {d10}\talice@example.org\n\
+         {d120}\tbob@example.org\n\
+         {d500}\tcarol@example.org\n"
+    );
+    let (bus, new90, new365) = parse_git_chaoss_log(&chaoss_log, now_ts);
+    assert_eq!(bus, 1, "alice has 2/3 commits in trailing 365d");
+    assert_eq!(new90, 1, "alice first appeared within 90d");
+    assert_eq!(new365, 2, "alice + bob first appeared within 365d");
+
+    // 5. Loopback HTTP test: persistent agent retry on 503 + in-memory URL dedup cache
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = if n == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"ok\":123}"
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let fetcher = UreqFetcher::with_timeout(5);
+    let url = format!("http://{addr}/probe.json");
+    let first = fetcher.get_json(&url, None).expect("503 should retry and succeed");
+    assert_eq!(first["ok"], 123);
+    // Second call must hit the in-memory URL dedup cache (no 3rd TCP request)
+    let second = fetcher.get_json(&url, None).expect("cached response");
+    assert_eq!(second["ok"], 123);
+    srv.join().unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "expected 1 retry + 0 cache-miss requests");
+
+    // Non-HTTPS remote URL must be blocked locally before hitting network
+    assert!(fetcher.get_bytes("http://example.org/blocked", None).is_none());
 }
 

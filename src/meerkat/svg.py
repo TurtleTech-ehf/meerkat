@@ -149,7 +149,9 @@ def render_rollup_svg(rollup: dict[str, Any]) -> str:
 
 def render_contributions_svg(snapshot: dict[str, Any]) -> str:
     """Render grouped horizontal dual-bar chart for upstream merged PRs & peer reviews."""
-    rows = [c for c in snapshot.get("contributions", []) if c.get("status") != "error"]
+    all_rows = [c for c in snapshot.get("contributions", []) if c.get("status") != "error"]
+    max_svg_rows = 15
+    rows = all_rows[:max_svg_rows]
     tot = snapshot.get("totals", {})
     prof = snapshot.get("contributor", {})
     title = snapshot.get("title") or "Contributions to Other Projects"
@@ -168,9 +170,10 @@ def render_contributions_svg(snapshot: dict[str, Any]) -> str:
     top = 86
     height = top + max(len(rows), 1) * row_h + 44
 
+    shown_note = f" (top {len(rows)} of {len(all_rows)} shown)" if len(all_rows) > len(rows) else ""
     subtitle = (
         f"@{prof.get('handle', '')} | {int(tot.get('merged_prs', 0)):,} merged PRs authored | "
-        f"{int(tot.get('reviewed_prs', 0)):,} peer reviews (others' PRs) | {updated} UTC"
+        f"{int(tot.get('reviewed_prs', 0)):,} peer reviews (others' PRs){shown_note} | {updated} UTC"
     )
     aria = f"{title} for {prof.get('name', prof.get('handle', ''))}: {subtitle}"
 

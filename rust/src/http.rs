@@ -61,6 +61,9 @@ pub fn validate_remote_url(url: &str) -> Result<(), &'static str> {
 pub trait HttpFetcher: Sync {
     fn get_json(&self, url: &str, auth_bearer: Option<&str>) -> Option<Value>;
     fn get_bytes(&self, url: &str, auth_bearer: Option<&str>) -> Option<Vec<u8>>;
+    fn post_json(&self, _url: &str, _body: &Value, _auth_bearer: Option<&str>) -> Option<Value> {
+        None
+    }
 }
 
 type ResponseCache = Arc<RwLock<HashMap<(String, bool), Option<Vec<u8>>>>>;
@@ -138,6 +141,42 @@ impl UreqFetcher {
             FetchOutcome::PermanentMiss
         }
     }
+    fn post_once(&self, url: &str, payload: &[u8], auth_bearer: Option<&str>) -> FetchOutcome {
+        let mut req = self
+            .agent
+            .post(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json");
+        if let Some(tok) = auth_bearer {
+            req = req.header("Authorization", &format!("Bearer {tok}"));
+        }
+        let Ok(mut resp) = req.send(payload) else {
+            return FetchOutcome::Transient;
+        };
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) {
+            match resp
+                .body_mut()
+                .with_config()
+                .limit(MAX_RESPONSE_BYTES)
+                .read_to_vec()
+            {
+                Ok(bytes) => FetchOutcome::Ok(bytes),
+                Err(_) => FetchOutcome::PermanentMiss,
+            }
+        } else if matches!(status, 429 | 502 | 503 | 504) {
+            let retry_after_secs = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|s| s.min(10));
+            FetchOutcome::RateLimited(retry_after_secs)
+        } else {
+            FetchOutcome::PermanentMiss
+        }
+    }
 }
 
 enum FetchOutcome {
@@ -151,6 +190,33 @@ impl HttpFetcher for UreqFetcher {
     fn get_json(&self, url: &str, auth_bearer: Option<&str>) -> Option<Value> {
         let bytes = self.get_bytes(url, auth_bearer)?;
         serde_json::from_slice(&bytes).ok()
+    }
+
+    fn post_json(&self, url: &str, body: &Value, auth_bearer: Option<&str>) -> Option<Value> {
+        if validate_remote_url(url).is_err() {
+            return None;
+        }
+        let payload = serde_json::to_vec(body).ok()?;
+        for attempt in 0..=MAX_RETRIES {
+            match self.post_once(url, &payload, auth_bearer) {
+                FetchOutcome::Ok(bytes) => return serde_json::from_slice(&bytes).ok(),
+                FetchOutcome::PermanentMiss => return None,
+                FetchOutcome::RateLimited(retry_after) => {
+                    if attempt < MAX_RETRIES {
+                        let wait = retry_after
+                            .map(Duration::from_secs)
+                            .unwrap_or_else(|| Duration::from_millis(400 * (1u64 << attempt)));
+                        thread::sleep(wait);
+                    }
+                }
+                FetchOutcome::Transient => {
+                    if attempt < MAX_RETRIES {
+                        thread::sleep(Duration::from_millis(250 * (1u64 << attempt)));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn get_bytes(&self, url: &str, auth_bearer: Option<&str>) -> Option<Vec<u8>> {

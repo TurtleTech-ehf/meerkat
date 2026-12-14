@@ -422,8 +422,11 @@ pub fn render_field_radar_svg(
 /// Render a grouped dual-bar SVG chart of upstream open-source contributions
 /// showing Merged PRs (cyan) and Peer Reviews of others' PRs (amber), along
 /// with project star / committer-rank / ecosystem-download reach tags.
+/// Caps visual rows to the top 15 projects while reporting full verified totals.
 pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
-    let rows = &snap.contributions;
+    const MAX_SVG_ROWS: usize = 15;
+    let total_projects = snap.contributions.len();
+    let rows = &snap.contributions[..total_projects.min(MAX_SVG_ROWS)];
     let max_val = rows
         .iter()
         .map(|c| c.merged_prs.max(c.reviewed_prs))
@@ -443,6 +446,11 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
     } else {
         snap.title.clone()
     };
+    let shown_note = if total_projects > rows.len() {
+        format!(" (top {} shown)", rows.len())
+    } else {
+        String::new()
+    };
 
     let mut lines = vec![
         format!(
@@ -451,7 +459,7 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
                 "{title}: {} merged PRs, {} peer reviews across {} projects",
                 format_commas(snap.totals.merged_prs),
                 format_commas(snap.totals.reviewed_prs),
-                rows.len()
+                total_projects
             ))
         ),
         "  <style>".into(),
@@ -467,10 +475,10 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
         format!(r#"  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />"#),
         format!(r#"  <text class="title" x="24" y="32">{}</text>"#, xml_escape(&title)),
         format!(
-            r#"  <text class="sub" x="24" y="50">{} merged PRs · {} others' PRs reviewed · {} upstream projects · @{} · {updated} UTC</text>"#,
+            r#"  <text class="sub" x="24" y="50">{} merged PRs · {} others' PRs reviewed · {} upstream projects{shown_note} · @{} · {updated} UTC</text>"#,
             format_commas(snap.totals.merged_prs),
             format_commas(snap.totals.reviewed_prs),
-            rows.len(),
+            total_projects,
             xml_escape(&snap.contributor.handle),
         ),
         // Legend

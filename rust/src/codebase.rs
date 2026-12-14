@@ -198,18 +198,24 @@ pub fn parse_git_log_stats(
 }
 
 /// Inspect local git repository health signals (commits, velocity, tags, CI, license).
-/// Uses a single `git log` pass instead of 6 separate rev-walks.
+/// Uses a single `git log` pass in parallel with `git tag` (no redundant upfront rev-parse).
 pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
-    let inside = git_output(root_dir, &["rev-parse", "--is-inside-work-tree"])?;
-    if inside != "true" {
-        return None;
-    }
-
     let now_ts = Utc::now().timestamp();
-    let (log_raw, tags_raw) = rayon::join(
-        || git_output(root_dir, &["log", "--format=%ct\t%cI\t%ae"]).unwrap_or_default(),
+    let (log_opt, tags_raw) = rayon::join(
+        || git_output(root_dir, &["log", "--format=%ct\t%cI\t%ae"]),
         || git_output(root_dir, &["tag", "--sort=-creatordate"]).unwrap_or_default(),
     );
+    let log_raw = match log_opt {
+        Some(s) => s,
+        None => {
+            // Only fall back to rev-parse when `git log` fails (non-repo vs. empty unborn repo).
+            let inside = git_output(root_dir, &["rev-parse", "--is-inside-work-tree"])?;
+            if inside != "true" {
+                return None;
+            }
+            String::new()
+        }
+    };
     let (total_commits, commits_90d, commits_365d, author_count, first_commit_utc, last_commit_utc) =
         parse_git_log_stats(&log_raw, now_ts);
 

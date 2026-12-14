@@ -137,6 +137,18 @@ class ContributionSpec:
 
 
 @dataclass(frozen=True)
+class DiscoveryConfig:
+    enabled: bool = False
+    min_merged_prs: int = 1
+    min_reviewed_prs: int = 1
+    since_year: int | None = None
+    max_discovered: int = 250
+    track_rank_limit: int = 25
+    exclude_owners: tuple[str, ...] = ()
+    exclude_repos: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class CvOutputsConfig:
     latex: Path | None = None
     typst: Path | None = None
@@ -159,6 +171,7 @@ class ContributionsConfig:
     json_path: Path
     svg_path: Path | None
     page_path: Path | None
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     cv: CvOutputsConfig | None = None
     root_dir: Path = Path(".")
 
@@ -185,6 +198,7 @@ class RollupConfig:
     projects: tuple[RollupProjectRef, ...]
     root_dir: Path = Path(".")
     contributor: ContributorProfileSpec | None = None
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     contributions: tuple[ContributionSpec, ...] = ()
     contributions_svg_path: Path | None = None
     cv: CvOutputsConfig | None = None
@@ -510,6 +524,50 @@ def _parse_cv_outputs(raw: dict[str, Any], path: Path) -> CvOutputsConfig | None
     )
 
 
+def _parse_discovery(raw: dict[str, Any], path: Path) -> DiscoveryConfig:
+    disc = raw.get("discovery")
+    prof = raw.get("contributor")
+    if disc is not None and not isinstance(disc, dict):
+        raise ConfigError(f"{path}: [discovery] must be a table")
+    primary: dict[str, Any] = disc if isinstance(disc, dict) else (prof if isinstance(prof, dict) else {})
+    fallback: dict[str, Any] = prof if isinstance(disc, dict) and isinstance(prof, dict) else {}
+
+    def _get(*keys: str) -> Any:
+        for k in keys:
+            if k in primary:
+                return primary[k]
+        for k in keys:
+            if k in fallback:
+                return fallback[k]
+        return None
+
+    enabled = bool(_get("auto_discover", "enabled") or False)
+    min_merged_raw = _get("min_merged_prs", "min_prs")
+    min_merged_prs = max(0, int(min_merged_raw)) if min_merged_raw is not None else 1
+    min_rev_raw = _get("min_reviewed_prs", "min_reviews")
+    min_reviewed_prs = max(0, int(min_rev_raw)) if min_rev_raw is not None else 1
+    since_raw = _get("since_year")
+    since_year = int(since_raw) if since_raw is not None and 2008 <= int(since_raw) <= 2100 else None
+    max_raw = _get("max_discovered", "max_repos")
+    max_discovered = max(0, int(max_raw)) if max_raw is not None else 250
+    rank_raw = _get("track_rank_limit")
+    track_rank_limit = max(0, int(rank_raw)) if rank_raw is not None else 25
+
+    excl_owners = _str_list(primary, "exclude_owners") or _str_list(fallback, "exclude_owners")
+    excl_repos = _str_list(primary, "exclude_repos") or _str_list(fallback, "exclude_repos")
+
+    return DiscoveryConfig(
+        enabled=enabled,
+        min_merged_prs=min_merged_prs,
+        min_reviewed_prs=min_reviewed_prs,
+        since_year=since_year,
+        max_discovered=max_discovered,
+        track_rank_limit=track_rank_limit,
+        exclude_owners=excl_owners,
+        exclude_repos=excl_repos,
+    )
+
+
 def load_contributions_config(path: Path) -> ContributionsConfig:
     if not path.exists():
         raise ConfigError(f"contributions manifest not found: {path}")
@@ -522,9 +580,12 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
     contributor = _parse_contributor(raw, path)
     if contributor is None:
         raise ConfigError(f"{path}: missing [contributor] table")
+    discovery = _parse_discovery(raw, path)
     contributions = _parse_contributions(raw, path)
-    if not contributions:
-        raise ConfigError(f"{path}: at least one [[contributions]] entry is required")
+    if not contributions and not discovery.enabled:
+        raise ConfigError(
+            f"{path}: at least one [[contributions]] entry is required (or set [discovery].auto_discover = true)"
+        )
 
     meta = raw.get("meta", {})
     if not isinstance(meta, dict):
@@ -550,6 +611,7 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
         json_path=Path(str(out.get("json", "contributions.json"))),
         svg_path=Path(svg_raw) if svg_raw else None,
         page_path=Path(page_raw) if page_raw else None,
+        discovery=discovery,
         cv=_parse_cv_outputs(raw, path),
         root_dir=root_dir,
     )
@@ -604,9 +666,10 @@ def load_rollup_config(path: Path) -> RollupConfig:
         )
 
     contributor = _parse_contributor(raw, path)
+    discovery = _parse_discovery(raw, path)
     contributions = _parse_contributions(raw, path)
-    if contributions and contributor is None:
-        raise ConfigError(f"{path}: [[contributions]] requires a [contributor] table")
+    if (contributions or discovery.enabled) and contributor is None:
+        raise ConfigError(f"{path}: [[contributions]] / [discovery] requires a [contributor] table")
 
     return RollupConfig(
         title=title,
@@ -619,6 +682,7 @@ def load_rollup_config(path: Path) -> RollupConfig:
         projects=tuple(projects),
         root_dir=root_dir,
         contributor=contributor,
+        discovery=discovery,
         contributions=contributions,
         contributions_svg_path=Path(c_svg_raw) if c_svg_raw else None,
         cv=_parse_cv_outputs(raw, path),

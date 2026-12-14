@@ -264,3 +264,26 @@ embed = true
     )
     with pytest.raises(ConfigError, match="never iframe /share/"):
         load_project_config(cfg_path)
+
+
+def test_http_url_validation_and_rejection() -> None:
+    from meerkat.http import fetch_json, post_json, validate_remote_url
+
+    assert validate_remote_url("https://crates.io/api/v1/crates/meerkat-stats").startswith("https://")
+    assert validate_remote_url("http://127.0.0.1:8080/stats.json").startswith("http://127.0.0.1")
+    assert validate_remote_url("http://localhost:3000/test").startswith("http://localhost")
+
+    for bad in [
+        "",
+        "file:///etc/passwd",
+        "ftp://example.org/file",
+        "http://example.org/insecure",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://example.org/a\r\nX-Injected: 1",
+        "https://example.org/has space",
+        "https://example.org/" + "a" * 9000,
+    ]:
+        with pytest.raises(ValueError):
+            validate_remote_url(bad)
+        assert fetch_json(bad) is None
+        assert post_json(bad, {"q": 1}) is None

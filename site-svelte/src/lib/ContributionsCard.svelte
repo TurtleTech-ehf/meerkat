@@ -30,9 +30,12 @@
 
   let sortBy = $state<SortKey>('merged_prs');
   let roleFilter = $state<'all' | 'maintainer'>('all');
+  let searchQuery = $state('');
+  let showAll = $state(false);
   let cvTab = $state<CvTab>('prose');
   let copied = $state(false);
 
+  const PAGE_LIMIT = 15;
   const fmt = new Intl.NumberFormat('en-US');
 
   function isMaintainer(role: string): boolean {
@@ -46,18 +49,27 @@
   }
 
   const visible = $derived.by(() => {
-    const list =
-      roleFilter === 'maintainer'
-        ? data.contributions.filter((c) => isMaintainer(c.role))
-        : [...data.contributions];
+    const q = searchQuery.trim().toLowerCase();
+    const list = data.contributions.filter((c) => {
+      if (roleFilter === 'maintainer' && !isMaintainer(c.role)) return false;
+      if (q) {
+        const hay = `${c.name} ${c.repo} ${c.role} ${c.area} ${c.note} ${c.primary_language}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
     return list.sort((a, b) => b[sortBy] - a[sortBy] || b.merged_prs - a.merged_prs);
   });
+
+  const displayed = $derived(
+    showAll || searchQuery.trim().length > 0 ? visible : visible.slice(0, PAGE_LIMIT),
+  );
 
   const maxMetric = $derived(Math.max(1, ...visible.map((c) => c[sortBy])));
   const updatedDate = $derived(data.updated_utc.slice(0, 10));
 
   const cvSnippet = $derived.by(() => {
-    const rows = data.contributions;
+    const rows = data.contributions.slice(0, PAGE_LIMIT);
     if (cvTab === 'prose') {
       const maint = rows
         .filter((c) => isMaintainer(c.role) && !c.role.toLowerCase().includes('co-'))
@@ -78,7 +90,7 @@
       if (maint.length) parts.push(`Maintain ${maint.join(', ')}`);
       if (comaint.length) parts.push(`co-maintain ${comaint.join(', ')}`);
       if (contrib.length) parts.push(`contribute to ${contrib.join(', ')}`);
-      return `${parts.join('; ')}. Across ${rows.length} upstream projects (verified ${updatedDate} UTC): ${fmt.format(data.totals.merged_prs)} merged PRs authored and ${fmt.format(data.totals.reviewed_prs)} peer reviews of others' PRs.`;
+      return `${parts.join('; ')}. Across ${data.totals.project_count} upstream projects (verified ${updatedDate} UTC): ${fmt.format(data.totals.merged_prs)} merged PRs authored and ${fmt.format(data.totals.reviewed_prs)} peer reviews of others' PRs.`;
     }
     if (cvTab === 'latex') {
       const body = rows
@@ -172,6 +184,15 @@
       <button type="button" class:active={roleFilter === 'maintainer'} aria-pressed={roleFilter === 'maintainer'} onclick={() => (roleFilter = 'maintainer')}>
         Maintainer ({data.totals.maintainer_count})
       </button>
+      {#if data.contributions.length > PAGE_LIMIT}
+        <input
+          type="search"
+          class="search-input"
+          placeholder="Filter projects..."
+          aria-label="Filter upstream projects"
+          bind:value={searchQuery}
+        />
+      {/if}
     </div>
   </div>
 
@@ -188,7 +209,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each visible as row (row.slug)}
+        {#each displayed as row (row.slug)}
           <tr>
             <td>
               <a class="proj-link" href={row.repo_url} rel="noopener">{row.name}</a>
@@ -229,6 +250,22 @@
       </tbody>
     </table>
   </div>
+
+  {#if visible.length > PAGE_LIMIT && searchQuery.trim().length === 0}
+    <div class="expand-row">
+      <button type="button" class="copy-btn" onclick={() => (showAll = !showAll)}>
+        {showAll ? `Show top ${PAGE_LIMIT} projects` : `Show all ${visible.length} upstream projects`}
+      </button>
+    </div>
+  {/if}
+
+  {#if visible.length > PAGE_LIMIT && searchQuery.trim().length === 0}
+    <div class="expand-row">
+      <button type="button" class="copy-btn" onclick={() => (showAll = !showAll)}>
+        {showAll ? `Show top ${PAGE_LIMIT} projects` : `Show all ${visible.length} upstream projects`}
+      </button>
+    </div>
+  {/if}
 
   <div class="cv-box">
     <div class="cv-head">
@@ -315,6 +352,20 @@
   .copy-btn {
     border-color: var(--accent);
     color: var(--heading);
+  }
+  .search-input {
+    border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 0.32rem 0.78rem;
+    font: 500 0.82rem/1.3 var(--sans);
+    min-height: 36px;
+    min-width: 11rem;
+  }
+  .expand-row {
+    display: flex;
+    justify-content: center;
   }
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }

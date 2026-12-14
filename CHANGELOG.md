@@ -2,6 +2,19 @@
 
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
+## 0.4.2 - 2026-12-14
+
+### Performance & Hardening
+
+- **Single-pass Git & parallel codebase analytics**: collapsed `collect_git_health` into a single `git log` pass overlapped via `rayon::join` with `git tag` and `tokei::Languages::get_statistics` (eliminating upfront `git rev-parse` overhead on normal repos). Local `meerkat code-stats --path .` median latency dropped from **2,655.0 ms → 465.3 ms** (**5.71x faster**).
+- **Release binary optimization**: thin-LTO, single codegen unit, symbol stripping, and `panic = "abort"` reduced the `x86_64-unknown-linux-gnu` release binary from **14.21 MB (13.55 MiB) → 9.90 MB (9.44 MiB)** (**30.3% smaller**).
+- **Cross-stack HTTP & wire security hardening**:
+  - Rust (`rust/src/http.rs`) & Python (`src/meerkat/http.py`) parity for `validate_remote_url` (HTTPS-only remote guard with loopback exception for tests; blocks `file://`, `ftp://`, plaintext remote HTTP, control/CRLF injection, and oversized URLs), 16 MiB response body cap, bounded `429`/`5xx` retries respecting `Retry-After`, and in-memory URL dedup cache in Rust.
+  - Explicit Cap'n Proto `ReaderOptions` DoS limits (`traversal_limit_in_words`, `nesting_limit`) + 32 MiB `MAX_WIRE_BYTES` guard before buffer allocation across all 5 decoders (`rust/src/wire.rs`).
+  - Atomic sibling-temp write-then-rename (`atomic_write`) across CLI/fetch/rollup artifact writers.
+- **Multi-year GraphQL contribution discovery & batched verification**: Rust + Python parity for multi-year GitHub GraphQL auto-discovery, batched repository PR/review verification, selective committer-rank fetching, and rich CV / Svelte `<ContributionsCard />` updates.
+- **Adversarial verification**: added Rust integration test (`hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers`) and Python test (`test_http_url_validation_and_rejection`); zero warnings under `cargo clippy --locked --all-targets -- -D warnings`.
+
 ## 0.4.1 - 2026-12-14
 
 ### Added

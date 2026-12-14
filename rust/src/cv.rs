@@ -241,13 +241,22 @@ pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
     }
 
     let first_sentence = format!("{}.", join_english(&clauses));
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let total_merged: u64 = if rows.len() < full_count && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if rows.len() < full_count && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
 
     let second_sentence = format!(
         "Across {} tracked upstream open-source projects (verified {} UTC): {} merged pull requests authored and {} pull requests by other contributors reviewed.",
-        rows.len(),
+        full_count,
         date_only,
         format_commas(total_merged),
         format_commas(total_reviewed),
@@ -263,8 +272,18 @@ pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
     let rows = filtered_items(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let truncated = rows.len() < full_count;
+    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
     let handle = &snap.contributor.handle;
 
     let mut lines = vec![
@@ -280,7 +299,7 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
             r"\newcommand{{\meerkatContribSummary}}{{{} merged pull requests authored and {} peer reviews of others' pull requests across {} upstream open-source projects (as of {} UTC).}}",
             format_commas(total_merged),
             format_commas(total_reviewed),
-            rows.len(),
+            full_count,
             escape_latex(date_only)
         ),
         String::new(),
@@ -323,11 +342,15 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         ));
     }
 
+    let total_label = if truncated {
+        format!("Total ({full_count} projects; top {} shown)", rows.len())
+    } else {
+        format!("Total ({} projects)", rows.len())
+    };
     lines.extend([
         r"\hline".into(),
         format!(
-            r"\textbf{{Total ({} projects)}} & --- & \textbf{{{}}} & \textbf{{{}}} & --- & \emph{{Public GitHub (@{})}} \\",
-            rows.len(),
+            r"\textbf{{{total_label}}} & --- & \textbf{{{}}} & \textbf{{{}}} & --- & \emph{{Public GitHub (@{})}} \\",
             format_commas(total_merged),
             format_commas(total_reviewed),
             escape_latex(handle)
@@ -382,8 +405,18 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
     let rows = filtered_items(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let truncated = rows.len() < full_count;
+    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
 
     let mut lines = vec![
         format!(
@@ -397,7 +430,8 @@ pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         format!("  handle: \"{}\",", escape_typst(&snap.contributor.handle)),
         format!("  name: \"{}\",", escape_typst(&snap.contributor.name)),
         format!("  orcid: \"{}\",", escape_typst(&snap.contributor.orcid)),
-        format!("  project_count: {},", rows.len()),
+        format!("  project_count: {},", full_count),
+        format!("  shown_count: {},", rows.len()),
         format!("  merged_prs: {},", total_merged),
         format!("  reviewed_prs: {},", total_reviewed),
         ")".into(),
@@ -460,8 +494,18 @@ pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
     let rows = filtered_items(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let truncated = rows.len() < full_count;
+    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
 
     let mut lines = Vec::new();
     if opts.include_header {
@@ -470,10 +514,14 @@ pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> St
             String::new(),
         ]);
     }
+    let scope_note = if truncated {
+        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
+    } else {
+        format!("{} upstream open-source projects", rows.len())
+    };
     lines.extend([
         format!(
-            "*{total_m} merged pull requests* authored and *{total_r} peer reviews* of other contributors' pull requests across *{} upstream open-source projects* (verified {date_only} UTC via GitHub =@{}=).",
-            rows.len(),
+            "*{total_m} merged pull requests* authored and *{total_r} peer reviews* of other contributors' pull requests across *{scope_note}* (verified {date_only} UTC via GitHub =@{}=).",
             snap.contributor.handle,
             total_m = format_commas(total_merged),
             total_r = format_commas(total_reviewed),
@@ -527,8 +575,18 @@ pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> St
 pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
     let rows = filtered_items(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let truncated = rows.len() < full_count;
+    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
 
     let mut lines = Vec::new();
     if opts.include_header {
@@ -537,12 +595,16 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
             String::new(),
         ]);
     }
+    let scope_note = if truncated {
+        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
+    } else {
+        format!("{} upstream open-source projects", rows.len())
+    };
     lines.extend([
         format!(
-            "**{} merged pull requests** authored and **{} peer reviews** of other contributors' pull requests across **{} upstream open-source projects** (verified {date_only} UTC via GitHub `@{}`).",
+            "**{} merged pull requests** authored and **{} peer reviews** of other contributors' pull requests across **{scope_note}** (verified {date_only} UTC via GitHub `@{}`).",
             format_commas(total_merged),
             format_commas(total_reviewed),
-            rows.len(),
             snap.contributor.handle,
         ),
         String::new(),
@@ -684,9 +746,23 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
 pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
     let rows = filtered_items(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let total_merged: u64 = rows.iter().map(|c| c.merged_prs).sum();
-    let total_reviewed: u64 = rows.iter().map(|c| c.reviewed_prs).sum();
-    let maintainer_count = rows.iter().filter(|c| c.is_maintainer_role()).count();
+    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
+    let truncated = rows.len() < full_count;
+    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
+        snap.totals.merged_prs
+    } else {
+        rows.iter().map(|c| c.merged_prs).sum()
+    };
+    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
+        snap.totals.reviewed_prs
+    } else {
+        rows.iter().map(|c| c.reviewed_prs).sum()
+    };
+    let maintainer_count = if truncated && snap.totals.maintainer_count > 0 {
+        snap.totals.maintainer_count as usize
+    } else {
+        rows.iter().filter(|c| c.is_maintainer_role()).count()
+    };
 
     let mut out = String::new();
     out.push_str(
@@ -764,7 +840,7 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
         escape_html(&snap.contributor.handle),
         format_commas(total_merged),
         format_commas(total_reviewed),
-        rows.len(),
+        full_count,
         maintainer_count,
     ));
 
@@ -843,7 +919,11 @@ pub fn write_cv_outputs(
     cv: &CvOutputsConfig,
     root_dir: &Path,
 ) -> Result<()> {
-    let opts = CvRenderOptions::default();
+    let opts = CvRenderOptions {
+        max_items: cv.max_items,
+        min_merged_prs: cv.min_prs,
+        include_header: true,
+    };
     let targets: [(&Option<std::path::PathBuf>, CvFormat); 7] = [
         (&cv.latex, CvFormat::Latex),
         (&cv.typst, CvFormat::Typst),

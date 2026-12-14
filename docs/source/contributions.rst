@@ -113,6 +113,34 @@ download and star totals completely separate from upstream reach.
 Auto-discovery (opt-in)
 -----------------------
 
-Set ``[discovery] auto_discover = true`` in ``contributions.toml`` to discover
-additional external repositories where ``contributor.handle`` has merged PRs,
-filtered by ``exclude_owners``, ``min_prs``, and ``max_repos``.
+Add a ``[discovery]`` table in either ``contributions.toml`` or ``rollup.toml``
+to automatically discover your full multi-year public upstream contribution
+history (both merged pull requests and peer reviews of others' pull requests):
+
+.. code-block:: toml
+
+   [discovery]
+   auto_discover = true
+   since_year = 2016           # omit to auto-detect from GitHub user.createdAt
+   min_prs = 1                 # keep repos with >= 1 merged PR ...
+   min_reviews = 1             # ... OR >= 1 peer review of others' PRs
+   max_repos = 250             # cap discovered repos (0 = unlimited)
+   track_rank_limit = 25       # fetch /contributors rank for curated + top N discovered
+   exclude_owners = ["MyOrg"]  # exclude your own orgs / forks
+   exclude_repos = ["org/noise"]
+
+When ``GITHUB_TOKEN`` (or ``GH_TOKEN``) is set, Meerkat uses a 2-stage GitHub
+GraphQL pipeline:
+
+1. **Multi-year discovery** via ``contributionsCollection`` (one query per year)
+   so contributions from earlier years and review-only maintainer roles are never
+   clipped by REST Search's 100-result / 1,000-result caps.
+2. **Batched verification** (10 repositories per GraphQL request) to compute
+   exact merged PR counts (``is:pr is:merged``) and peer review counts excluding
+   self-reviews (``reviewed-by:{handle} -author:{handle}``) without hitting the
+   30 req/min REST Search rate limit. Repositories with zero merged PRs and zero
+   peer reviews (for example, closed unmerged PRs) are automatically filtered out.
+
+Use ``[cv] max_items = 15`` to keep generated LaTeX/Typst/Markdown CV snippets
+crisp while retaining the full verified project, PR, and review totals in the
+summary line and JSON/Cap'n Proto snapshot.

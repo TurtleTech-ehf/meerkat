@@ -170,10 +170,11 @@ def run_rollup(
         except Exception:
             prev_contribs = {}
 
-    if cfg.contributor is not None and cfg.contributions:
+    if cfg.contributor is not None and (cfg.contributions or cfg.discovery.enabled):
         c_rows, c_totals = collect_upstream_contributions(
             contributor=cfg.contributor,
             specs=cfg.contributions,
+            discovery=cfg.discovery,
             fetcher=fetcher,
             previous=prev_contribs,
             now_utc=now,

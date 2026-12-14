@@ -216,3 +216,171 @@ page = "out/stats.md"
 def test_render_cv_invalid_format_raises() -> None:
     with pytest.raises(ValueError, match="unsupported CV format"):
         render_cv({"contributions": [], "totals": {}, "contributor": {}}, "docx")
+
+
+def test_graphql_multi_year_discovery_and_batched_verification(tmp_path: Path) -> None:
+    manifest = tmp_path / "contributions.toml"
+    manifest.write_text(
+        """schema_version = 2
+
+[meta]
+title = "Upstream Contributions"
+
+[contributor]
+handle = "HaoZeke"
+name = "Rohit Goswami"
+
+[discovery]
+auto_discover = true
+since_year = 2024
+min_prs = 1
+min_reviews = 1
+max_repos = 50
+track_rank_limit = 5
+exclude_owners = ["OwnOrg"]
+exclude_repos = ["ignored/repo"]
+
+[[contributions]]
+name = "NumPy"
+repo = "numpy/numpy"
+role = "maintainer"
+area = "f2py"
+
+[output]
+format = "json"
+json = "out/contributions.json"
+svg = "out/contributions.svg"
+
+[cv]
+latex = "out/cv.tex"
+prose = "out/cv.txt"
+max_items = 2
+""",
+        encoding="utf-8",
+    )
+
+    def mock_poster(
+        url: str,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        timeout: int = 30,
+    ) -> Any:
+        assert url == "https://api.github.com/graphql"
+        q = body["query"]
+        if "contributionsCollection" in q:
+            year = body["variables"]["from"][:4]
+            if year == "2024":
+                return {
+                    "data": {
+                        "user": {
+                            "contributionsCollection": {
+                                "pullRequestContributionsByRepository": [
+                                    {"repository": {"nameWithOwner": "scipy/scipy", "isPrivate": False, "owner": {"login": "scipy"}}},
+                                    {"repository": {"nameWithOwner": "OwnOrg/secret", "isPrivate": False, "owner": {"login": "OwnOrg"}}},
+                                    {"repository": {"nameWithOwner": "ext/private-repo", "isPrivate": True, "owner": {"login": "ext"}}},
+                                    {"repository": {"nameWithOwner": "pytorch/pytorch", "isPrivate": False, "owner": {"login": "pytorch"}}},
+                                ],
+                                "pullRequestReviewContributionsByRepository": [
+                                    {"repository": {"nameWithOwner": "swcarpentry/r-novice-inflammation", "isPrivate": False, "owner": {"login": "swcarpentry"}}},
+                                ],
+                            }
+                        }
+                    }
+                }
+            if year == "2025":
+                return {
+                    "data": {
+                        "user": {
+                            "contributionsCollection": {
+                                "pullRequestContributionsByRepository": [
+                                    {"repository": {"nameWithOwner": "ERGO-Code/HiGHS", "isPrivate": False, "owner": {"login": "ERGO-Code"}}},
+                                    {"repository": {"nameWithOwner": "scipy/HiGHS", "isPrivate": False, "owner": {"login": "scipy"}}},
+                                    {"repository": {"nameWithOwner": "ignored/repo", "isPrivate": False, "owner": {"login": "ignored"}}},
+                                ],
+                                "pullRequestReviewContributionsByRepository": [],
+                            }
+                        }
+                    }
+                }
+            return {
+                "data": {
+                    "user": {
+                        "contributionsCollection": {
+                            "pullRequestContributionsByRepository": [],
+                            "pullRequestReviewContributionsByRepository": [],
+                        }
+                    }
+                }
+            }
+
+        # Batched GraphQL search response
+        stats = {
+            "numpy/numpy": (33649, 11200, "Python", 88, 86, "2026-12-01T00:00:00Z"),
+            "scipy/scipy": (15303, 5000, "Python", 7, 1, "2025-05-01T00:00:00Z"),
+            "ERGO-Code/HiGHS": (1993, 220, "C++", 16, 2, "2025-08-01T00:00:00Z"),
+            "scipy/HiGHS": (1, 0, "C++", 5, 0, "2025-07-01T00:00:00Z"),
+            "swcarpentry/r-novice-inflammation": (175, 400, "R", 0, 26, ""),
+            # Unmerged PRs only -> must be filtered out!
+            "pytorch/pytorch": (90000, 24000, "Python", 0, 0, ""),
+        }
+        data: dict[str, Any] = {}
+        for line in q.splitlines():
+            s = line.strip()
+            if s.startswith("m") and ": search(query:" in s:
+                alias = s.split(":", 1)[0]
+                idx = alias[1:]
+                for slug, (stars, forks, lang, m, v, latest) in stats.items():
+                    if f"repo:{slug} " in s:
+                        data[f"r{idx}"] = {
+                            "url": f"https://github.com/{slug}",
+                            "stargazerCount": stars,
+                            "forkCount": forks,
+                            "primaryLanguage": {"name": lang},
+                        }
+                        data[f"m{idx}"] = {
+                            "issueCount": m,
+                            "nodes": [{"mergedAt": latest}] if latest else [],
+                        }
+                        data[f"v{idx}"] = {"issueCount": v}
+                        break
+        return {"data": data}
+
+    cfg = load_contributions_config(manifest)
+    snap = run_contributions(
+        cfg,
+        fetcher=_mock_fetcher_factory(fail=False),
+        poster=mock_poster,
+        now_utc="2026-12-14T03:00:00Z",
+    )
+
+    repos = [c["repo"] for c in snap["contributions"]]
+    assert "numpy/numpy" in repos
+    assert "ERGO-Code/HiGHS" in repos
+    assert "scipy/HiGHS" in repos
+    assert "scipy/scipy" in repos
+    # Review-only repo kept!
+    assert "swcarpentry/r-novice-inflammation" in repos
+    # 0-merged / 0-reviewed repo, owned org, private repo, excluded repo dropped!
+    assert "pytorch/pytorch" not in repos
+    assert "OwnOrg/secret" not in repos
+    assert "ext/private-repo" not in repos
+    assert "ignored/repo" not in repos
+
+    # Duplicate short names (HiGHS) get unique slugs & disambiguated names
+    slugs = [c["slug"] for c in snap["contributions"]]
+    assert len(slugs) == len(set(slugs))
+    highs_names = {c["name"] for c in snap["contributions"] if c["repo"].endswith("/HiGHS")}
+    assert highs_names == {"ERGO-Code/HiGHS", "scipy/HiGHS"}
+
+    # Verified totals across all 5 kept repos
+    assert snap["totals"]["project_count"] == 5
+    assert snap["totals"]["merged_prs"] == 88 + 16 + 7 + 5 + 0
+    assert snap["totals"]["reviewed_prs"] == 86 + 2 + 1 + 0 + 26
+
+    # CV max_items=2 caps table rows while preserving full 5-project totals in summary
+    tex = (tmp_path / "out/cv.tex").read_text(encoding="utf-8")
+    assert "5 projects; top 2 shown" in tex
+    assert "116" in tex
+    prose = (tmp_path / "out/cv.txt").read_text(encoding="utf-8")
+    assert "Across 5 upstream projects" in prose
+

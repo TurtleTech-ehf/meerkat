@@ -380,8 +380,10 @@ fn main() -> Result<()> {
         } => {
             let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
             let exclude = meerkat::config::CodebaseConfig::default().exclude;
-            let cb = scan_codebase(&path, &[PathBuf::from(".")], &exclude, &now);
-            let gh = collect_git_health(&path);
+            let (cb, gh) = rayon::join(
+                || scan_codebase(&path, &[PathBuf::from(".")], &exclude, &now),
+                || collect_git_health(&path),
+            );
             println!(
                 "{name} codebase (tokei): {} SLOC across {} files ({} languages)",
                 format_commas(cb.total_code),
@@ -411,13 +413,14 @@ fn main() -> Result<()> {
                 );
             }
             if let Some(jp) = json {
-                ensure_parent(&jp)?;
                 let payload = serde_json::json!({ "codebase": cb, "git_health": gh });
-                fs::write(&jp, serde_json::to_string_pretty(&payload)? + "\n")?;
+                meerkat::fetch::atomic_write(
+                    &jp,
+                    (serde_json::to_string_pretty(&payload)? + "\n").as_bytes(),
+                )?;
             }
             if let Some(sp) = svg {
-                ensure_parent(&sp)?;
-                fs::write(&sp, render_codebase_svg(&name, &cb))?;
+                meerkat::fetch::atomic_write(&sp, render_codebase_svg(&name, &cb).as_bytes())?;
             }
         }
         Commands::Inspect { file } => {

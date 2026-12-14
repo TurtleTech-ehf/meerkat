@@ -140,7 +140,10 @@ pub struct ContributionSpec {
 pub struct DiscoveryConfig {
     pub enabled: bool,
     pub min_merged_prs: u64,
+    pub min_reviewed_prs: u64,
+    pub since_year: Option<u32>,
     pub max_discovered: usize,
+    pub track_rank_limit: usize,
     pub exclude_owners: Vec<String>,
     pub exclude_repos: Vec<String>,
 }
@@ -150,7 +153,10 @@ impl Default for DiscoveryConfig {
         Self {
             enabled: false,
             min_merged_prs: 1,
-            max_discovered: 20,
+            min_reviewed_prs: 1,
+            since_year: None,
+            max_discovered: 250,
+            track_rank_limit: 25,
             exclude_owners: Vec::new(),
             exclude_repos: Vec::new(),
         }
@@ -166,6 +172,8 @@ pub struct CvOutputsConfig {
     pub json_resume: Option<PathBuf>,
     pub html: Option<PathBuf>,
     pub prose: Option<PathBuf>,
+    pub max_items: Option<usize>,
+    pub min_prs: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -748,6 +756,16 @@ fn parse_cv_outputs(raw: &toml::Table) -> CvOutputsConfig {
     let Some(tbl) = raw.get("cv").and_then(|v| v.as_table()) else {
         return CvOutputsConfig::default();
     };
+    let max_items = tbl
+        .get("max_items")
+        .and_then(|v| v.as_integer())
+        .and_then(|n| if n > 0 { Some(n as usize) } else { None });
+    let min_prs = tbl
+        .get("min_prs")
+        .or_else(|| tbl.get("min_merged_prs"))
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(0) as u64)
+        .unwrap_or(0);
     CvOutputsConfig {
         latex: opt_path_field(tbl, "latex"),
         typst: opt_path_field(tbl, "typst"),
@@ -756,7 +774,72 @@ fn parse_cv_outputs(raw: &toml::Table) -> CvOutputsConfig {
         json_resume: opt_path_field(tbl, "json_resume"),
         html: opt_path_field(tbl, "html"),
         prose: opt_path_field(tbl, "prose"),
+        max_items,
+        min_prs,
     }
+}
+
+fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> Result<DiscoveryConfig> {
+    let get_val = |keys: &[&str]| -> Option<&toml::Value> {
+        for k in keys {
+            if let Some(v) = tbl.get(*k) {
+                return Some(v);
+            }
+        }
+        if let Some(fb) = fallback {
+            for k in keys {
+                if let Some(v) = fb.get(*k) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    };
+
+    let enabled = get_val(&["auto_discover", "enabled"])
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let min_merged_prs = get_val(&["min_merged_prs", "min_prs"])
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(0) as u64)
+        .unwrap_or(1);
+    let min_reviewed_prs = get_val(&["min_reviewed_prs", "min_reviews"])
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(0) as u64)
+        .unwrap_or(1);
+    let since_year = get_val(&["since_year"])
+        .and_then(|v| v.as_integer())
+        .and_then(|n| if (2008..=2100).contains(&n) { Some(n as u32) } else { None });
+    let max_discovered = get_val(&["max_discovered", "max_repos"])
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(0) as usize)
+        .unwrap_or(250);
+    let track_rank_limit = get_val(&["track_rank_limit"])
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(0) as usize)
+        .unwrap_or(25);
+
+    let mut exclude_owners = str_list(tbl, "exclude_owners")?;
+    if exclude_owners.is_empty()
+        && let Some(fb) = fallback {
+            exclude_owners = str_list(fb, "exclude_owners")?;
+        }
+    let mut exclude_repos = str_list(tbl, "exclude_repos")?;
+    if exclude_repos.is_empty()
+        && let Some(fb) = fallback {
+            exclude_repos = str_list(fb, "exclude_repos")?;
+        }
+
+    Ok(DiscoveryConfig {
+        enabled,
+        min_merged_prs,
+        min_reviewed_prs,
+        since_year,
+        max_discovered,
+        track_rank_limit,
+        exclude_owners,
+        exclude_repos,
+    })
 }
 
 fn parse_contributor_and_discovery(
@@ -766,7 +849,7 @@ fn parse_contributor_and_discovery(
     let Some(tbl) = raw.get("contributor").and_then(|v| v.as_table()) else {
         return Ok((None, DiscoveryConfig::default()));
     };
-    let handle = str_field(tbl, "handle");
+    let handle = str_field(tbl, "handle").trim_start_matches('@').to_string();
     if handle.is_empty() {
         bail!("{}: [contributor].handle is required", path.display());
     }
@@ -777,20 +860,10 @@ fn parse_contributor_and_discovery(
         url: str_field(tbl, "url"),
         summary: str_field(tbl, "summary"),
     };
-    let discovery = DiscoveryConfig {
-        enabled: bool_field(tbl, "auto_discover", false),
-        min_merged_prs: tbl
-            .get("min_merged_prs")
-            .and_then(|v| v.as_integer())
-            .map(|n| n.max(1) as u64)
-            .unwrap_or(1),
-        max_discovered: tbl
-            .get("max_discovered")
-            .and_then(|v| v.as_integer())
-            .map(|n| n.max(1) as usize)
-            .unwrap_or(20),
-        exclude_owners: str_list(tbl, "exclude_owners")?,
-        exclude_repos: str_list(tbl, "exclude_repos")?,
+    let discovery = if let Some(disc_tbl) = raw.get("discovery").and_then(|v| v.as_table()) {
+        parse_discovery_table(disc_tbl, Some(tbl))?
+    } else {
+        parse_discovery_table(tbl, None)?
     };
     Ok((Some(profile), discovery))
 }
