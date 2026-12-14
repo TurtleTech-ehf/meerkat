@@ -14,17 +14,24 @@
   const iconCode = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
   const iconLayers = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
   const iconClock = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`;
+  const iconGitPr = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>`;
+  const iconCheck = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`;
 
   const features = [
     {
       icon: iconShield,
       title: 'Zero Runtime Telemetry',
-      description: 'Binaries and libraries never phone home. Meerkat reads only public package registries, GitHub API, Crossref, OpenAlex, Zenodo, and cookieless Antics rollups.',
+      description: 'Binaries and libraries never phone home. Meerkat reads only public package registries, GitHub API, Crossref, OpenAlex, DataCite, Zenodo, and cookieless Antics rollups.',
+    },
+    {
+      icon: iconGitPr,
+      title: 'Upstream Contributions & CV Exports',
+      description: 'Track merged PRs, peer reviews of others\' PRs (self-reviews excluded), committer rank, and upstream package reach — kept strictly separate from owned totals — and export LaTeX, Typst, Org, Markdown, JSON Resume, HTML, and prose.',
     },
     {
       icon: iconBars,
       title: '8 Public Collectors Built In',
-      description: 'crates.io, PyPI (pypistats), conda-forge, npm, CRAN, GitHub Releases, Crossref + OpenAlex citations, and Zenodo archive downloads in one JSON snapshot.',
+      description: 'crates.io, PyPI (pypistats), conda-forge, npm, CRAN, GitHub Releases, Crossref + OpenAlex + DataCite citations, and Zenodo archive downloads in one snapshot.',
     },
     {
       icon: iconCode,
@@ -32,19 +39,24 @@
       description: 'Generate self-contained C++20 headers, Rust AtomicU64 modules, and Python atexit hooks from one citations.toml so users cite the exact methods they ran.',
     },
     {
-      icon: iconClock,
-      title: 'Load-Safe Antics Snapshots',
-      description: 'One HTTP GET per project per week into static stats.json + SVG by default. Never iframes polling /share routes; opt-in embeds require zero-JS /d/{token}/widget.',
-    },
-    {
       icon: iconLayers,
       title: 'Scoped Portfolio Rollups',
-      description: 'Aggregate live stats.json feeds across lab, personal, or company sites with automatic cross-paper DOI deduplication so citations are never double-counted.',
+      description: 'Aggregate live stats.json feeds across lab, personal, or company sites with automatic cross-paper DOI deduplication and optional embedded "Contributions to Other Projects" sections.',
     },
     {
       icon: iconBook,
       title: 'Rust + Cap\'n Proto + tokei',
-      description: 'Native Rust engine with packed Cap\'n Proto snapshots (~69% smaller than JSON), zero-copy @haozeke/capnp browser decoding, and embedded tokei language + Git analytics.',
+      description: 'Native Rust engine with packed Cap\'n Proto snapshots (~30–69% smaller than JSON), zero-copy @haozeke/capnp browser decoding, and embedded tokei language + Git analytics.',
+    },
+    {
+      icon: iconCheck,
+      title: 'FAIR4RS, CHAOSS & SBOMs',
+      description: 'Export CITATION.cff, CodeMeta JSON-LD, RO-Crate 1.1, CycloneDX 1.6 SBOMs, Software Heritage SWHIDs, CHAOSS bus factor, OpenSSF Scorecard, and FAIR4RS readiness checks.',
+    },
+    {
+      icon: iconClock,
+      title: 'Load-Safe Antics Snapshots',
+      description: 'One HTTP GET per project per week into static stats.json + SVG by default. Never iframes polling /share routes; opt-in embeds require zero-JS /d/{token}/widget.',
     },
   ];
 
@@ -101,22 +113,30 @@
     {
       title: 'Portfolio Rollup',
       lines: [
-        { text: '# count each shared paper once', type: 'comment' as const },
+        { text: '# count each shared paper once + optional upstream section', type: 'comment' as const },
         { text: 'meerkat rollup --manifest rollup.toml', type: 'cmd' as const },
+      ],
+    },
+    {
+      title: 'Upstream Contributions & CV',
+      lines: [
+        { text: '# merged PRs, peer reviews, committer rank & CV exports', type: 'comment' as const },
+        { text: 'GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest contributions.toml', type: 'cmd' as const },
+        { text: 'meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex', type: 'cmd' as const },
       ],
     },
   ];
 </script>
 
 <svelte:head>
-  <title>meerkat -- Zero-Telemetry Adoption Stats &amp; Runtime Citations</title>
-  <meta name="description" content="Public adoption statistics, load-safe Antics snapshots, scoped portfolio rollups, and method-aware C++20, Rust, and Python runtime citations for open-source and scientific software.">
+  <title>meerkat -- Zero-Telemetry Adoption Stats, Upstream Contributions &amp; Citations</title>
+  <meta name="description" content="Public adoption statistics, verifiable upstream open-source contribution & CV exports, Cap'n Proto snapshots, scoped portfolio rollups, and method-aware C++20, Rust, and Python runtime citations.">
   <link rel="canonical" href="https://meerkat.turtletech.us/">
   <meta property="og:url" content="https://meerkat.turtletech.us/">
-  <meta property="og:title" content="meerkat -- Zero-Telemetry Adoption Stats &amp; Runtime Citations">
-  <meta property="og:description" content="Track public downloads, scholarly citations, and cookieless docs traffic without runtime telemetry. Generate C++20, Rust, and Python citation hooks from one citations.toml.">
-  <meta name="twitter:title" content="meerkat -- Adoption Stats &amp; Runtime Citations">
-  <meta name="twitter:description" content="Zero-telemetry public adoption stats and method-aware runtime citations for FOSS and research software.">
+  <meta property="og:title" content="meerkat -- Zero-Telemetry Adoption Stats, Upstream Contributions &amp; Citations">
+  <meta property="og:description" content="Track public downloads, scholarly citations, and upstream open-source PRs/reviews for stats pages and CVs without runtime telemetry.">
+  <meta name="twitter:title" content="meerkat -- Adoption Stats, Upstream Contributions &amp; Citations">
+  <meta name="twitter:description" content="Zero-telemetry public adoption stats, verifiable upstream OSS CV components, and method-aware runtime citations for FOSS and research software.">
 </svelte:head>
 
 <NoiseTexture />
@@ -127,9 +147,10 @@
   <div class="pitch">
     <img class="mascot" src="/meerkat_logo.png" alt="" width="118" height="118" fetchpriority="high" />
     <h1>Measure adoption <span>without tracking users.</span></h1>
-    <p>Meerkat turns public download counts, citations and GitHub stars into a report for your software. Publish it alongside your docs. Your users never need to send you data.</p>
+    <p>Meerkat turns public downloads, scholarly citations, and upstream open-source contributions into verifiable stats pages and drop-in CV components. Publish alongside your docs — your users never need to send you data.</p>
     <div class="actions">
       <a class="start" href="/docs/quickstart.html" data-sveltekit-reload>Build a report <span aria-hidden="true">→</span></a>
+      <a href="/docs/contributions.html" data-sveltekit-reload>Upstream &amp; CV guide <span aria-hidden="true">→</span></a>
       <a href="https://github.com/TurtleTech-ehf/meerkat">View on GitHub <span aria-hidden="true">↗</span></a>
     </div>
   </div>
@@ -140,8 +161,8 @@
   <div class="container">
     <SectionHeader
       label="Interactive Preview"
-      title="From a project to a report"
-      subtitle="Explore a dated project report and its configuration, or choose methods to see the citations a program can print."
+      title="From a project or contributor to a report"
+      subtitle="Explore owned project reports, verifiable upstream contributions &amp; CV exports, live zero-copy Cap'n Proto decoding, or runtime citation banners."
     />
     <DemoSection />
   </div>
@@ -155,6 +176,31 @@
       subtitle="Run Meerkat locally or in a scheduled build. Visitors can read the published snapshot without querying a registry or database."
     />
     <FeatureGrid {features} />
+  </div>
+</section>
+
+<section class="upstream-band" aria-labelledby="upstream-spotlight-title">
+  <div class="container">
+    <div class="upstream-copy">
+      <span class="eyebrow">Upstream Contributions &amp; CVs</span>
+      <h2 id="upstream-spotlight-title">Credit work in projects you don't own — honestly.</h2>
+      <p>
+        Maintainers and research software engineers spend much of their impact inside upstream ecosystems like NumPy, Airspeed Velocity, or metatensor.
+        <code>meerkat contributions</code> and <code>meerkat render-cv</code> query merged PRs, peer reviews of others' PRs (<code>-author:</code> excludes self-reviews), committer rank, and upstream package downloads while keeping upstream reach strictly separate from owned-project totals.
+      </p>
+      <div class="upstream-links">
+        <a class="primary-link" href="/docs/contributions.html" data-sveltekit-reload>Read the Upstream &amp; CV guide →</a>
+        <a href="https://research.rgoswami.me/software/stats/#upstream-contributions">See it live on research.rgoswami.me ↗</a>
+      </div>
+    </div>
+    <ul class="cv-formats" aria-label="Supported CV and resume export formats">
+      <li><strong>LaTeX</strong><span>Booktabs / hyperref macros for academic CVs</span></li>
+      <li><strong>Typst</strong><span>Typed <code>#let</code> data &amp; table helpers</span></li>
+      <li><strong>Org &amp; Markdown</strong><span>Drop into Emacs Org CV or README</span></li>
+      <li><strong>JSON Resume</strong><span>Standard schema v1.0.0 projects array</span></li>
+      <li><strong>HTML5 &amp; Prose</strong><span>Zero-JS print stylesheet &amp; 1-paragraph bio</span></li>
+      <li><strong>SVG &amp; Cap'n Proto</strong><span>Grouped PR/review chart + packed binary</span></li>
+    </ul>
   </div>
 </section>
 
@@ -260,6 +306,82 @@
   .features-section {
     background: var(--surface-warm-light);
     border-top: 1px solid color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  .upstream-band {
+    padding: clamp(2.5rem, 5vw, 4rem) 0;
+    background: var(--bg);
+    border-top: 1px solid color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  .upstream-band .container {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: clamp(1.5rem, 4vw, 3rem);
+    align-items: start;
+  }
+  .eyebrow {
+    display: inline-block;
+    font: 700 0.78rem/1.3 'JetBrains Mono', monospace;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 0.55rem;
+  }
+  .upstream-copy h2 {
+    margin: 0 0 0.85rem;
+    font-size: clamp(1.65rem, 3vw, 2.25rem);
+    line-height: 1.15;
+    color: var(--heading);
+  }
+  .upstream-copy p {
+    margin: 0 0 1.25rem;
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 1.02rem;
+  }
+  .upstream-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.35rem;
+    align-items: center;
+  }
+  .upstream-links a {
+    font-weight: 700;
+    color: var(--primary);
+    text-decoration: underline;
+    text-underline-offset: 0.22em;
+  }
+  .upstream-links .primary-link {
+    background: var(--primary);
+    color: var(--on-primary);
+    text-decoration: none;
+    padding: 0.65rem 1.1rem;
+    border-radius: 0.55rem;
+  }
+  .upstream-links .primary-link:hover { background: var(--primary-light); }
+  .cv-formats {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .cv-formats li {
+    padding: 0.9rem 1rem;
+    border-radius: 10px;
+    background: var(--surface-warm-light);
+    border: 1px solid color-mix(in srgb, var(--primary) 16%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+  }
+  .cv-formats strong { color: var(--heading); font-size: 0.95rem; }
+  .cv-formats span { color: var(--text-muted); font-size: 0.84rem; line-height: 1.4; }
+  @media (max-width: 58rem) {
+    .upstream-band .container { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 32rem) {
+    .cv-formats { grid-template-columns: minmax(0, 1fr); }
   }
   .stack-section {
     background: var(--bg);

@@ -26,7 +26,8 @@ Pair it with a single `citations.toml` to generate **zero-dependency C++20, Rust
 - **Load-safe Antics integration**: Weekly build-time snapshots (`1 HTTP GET/project/week`) into static `stats.json` + native HTML/SVG by default; optional embeds only accept zero-JS, non-polling `/d/{token}/widget` endpoints.
 - **Single-source `citations.toml`**: Drives compile-time C++20/Rust/Python codegen, synced docs "How to Cite" pages, and automatic `own = true` DOI citation tracking without inflating counts with upstream method references (`own = false`).
 - **Scoped portfolio rollups**: Combine per-project `stats.json` snapshots into lab, personal, or company overview pages with automatic DOI deduplication across shared papers.
-- **Zero third-party Python dependencies**: Pure Python 3.11+ stdlib (`tomllib`, `urllib.request`, `json`, `argparse`).
+- **Upstream contributions & verifiable CV components**: Track merged PRs authored, peer reviews of others' PRs (self-reviews excluded via `reviewed-by:{handle} -author:{handle}`), committer rank (`#N committer`), and upstream package reach — kept strictly separate from owned totals — and export drop-in LaTeX, Typst, Org-mode, Markdown, JSON Resume, HTML5, prose, and grouped dual-bar SVG artifacts.
+- **Zero third-party Python dependencies + Native Rust / Cap'n Proto engine**: Pure Python 3.11+ stdlib (`tomllib`, `urllib.request`, `json`, `argparse`) alongside a native Rust CLI (`meerkat`) with packed Cap'n Proto snapshots, `tokei` codebase analytics, FAIR4RS checks, CHAOSS sustainability metrics, and CycloneDX 1.6 SBOMs.
 
 ## Quickstart (GitHub Action)
 
@@ -82,6 +83,18 @@ meerkat render-citing --config citations.toml --format org --out docs/orgmode/ci
 ```
 
 Universal user opt-outs work everywhere: `--no-cite`, `NO_CITE=1`, `RG_NO_CITE=1`, `<TOOL>_NO_CITE=1`, and automatic silence under `PYTEST_CURRENT_TEST`.
+
+## Upstream Open-Source Contributions & CV Components
+
+Track contributions to external projects you maintain or contribute to (merged PRs, peer reviews of others' PRs, committer rank, and attached upstream package downloads) either standalone (`examples/contributions.toml`) or embedded inside `rollup.toml`:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
+meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex
+meerkat render-cv --in dist/contributions.json --format prose
+```
+
+Live example: [research.rgoswami.me/software/stats/#upstream-contributions](https://research.rgoswami.me/software/stats/#upstream-contributions) · Guide: [meerkat.turtletech.us/docs/contributions.html](https://meerkat.turtletech.us/docs/contributions.html).
 
 ## Part of the TurtleTech Research Stack
 
