@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-14T02:24:12Z",
+  "updated_utc": "2026-12-14T10:20:10Z",
   "project": {
     "name": "meerkat",
     "slug": "meerkat",
@@ -48,7 +48,7 @@
     "zenodo_downloads": 0,
     "zenodo_views": 0,
     "status": "ok",
-    "fetched_at": "2026-12-14T02:24:12Z"
+    "fetched_at": "2026-12-14T10:20:10Z"
   },
   "antics": {
     "mode": "dashboard",
@@ -62,7 +62,7 @@
     "top_sources": [],
     "top_countries": [],
     "status": "ok",
-    "fetched_at": "2026-12-14T02:24:12Z"
+    "fetched_at": "2026-12-14T10:20:10Z"
   },
   "ecosystems": [],
   "totals": {
@@ -99,19 +99,28 @@
     }
   ],
   "codebase": {
-    "total_files": 72,
-    "total_code": 12578,
-    "total_comments": 143,
-    "total_blanks": 1349,
-    "total_lines": 14070,
+    "total_files": 84,
+    "total_code": 24871,
+    "total_comments": 228,
+    "total_blanks": 1883,
+    "total_lines": 26982,
     "languages": [
       {
         "name": "Rust",
-        "files": 15,
-        "code": 5912,
-        "comments": 4,
-        "blanks": 377,
-        "lines": 6293,
+        "files": 19,
+        "code": 10807,
+        "comments": 47,
+        "blanks": 653,
+        "lines": 11507,
+        "inaccurate": false
+      },
+      {
+        "name": "JSON",
+        "files": 9,
+        "code": 6546,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 6546,
         "inaccurate": false
       },
       {
@@ -126,28 +135,28 @@
       {
         "name": "TypeScript",
         "files": 5,
-        "code": 1647,
-        "comments": 35,
-        "blanks": 479,
-        "lines": 2161,
-        "inaccurate": false
-      },
-      {
-        "name": "JSON",
-        "files": 4,
-        "code": 460,
-        "comments": 0,
-        "blanks": 0,
-        "lines": 460,
+        "code": 2621,
+        "comments": 44,
+        "blanks": 723,
+        "lines": 3388,
         "inaccurate": false
       },
       {
         "name": "Svelte",
-        "files": 6,
-        "code": 415,
+        "files": 7,
+        "code": 687,
         "comments": 0,
-        "blanks": 33,
-        "lines": 448,
+        "blanks": 36,
+        "lines": 723,
+        "inaccurate": false
+      },
+      {
+        "name": "SVG",
+        "files": 5,
+        "code": 183,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 183,
         "inaccurate": false
       },
       {
@@ -157,15 +166,6 @@
         "comments": 0,
         "blanks": 45,
         "lines": 190,
-        "inaccurate": false
-      },
-      {
-        "name": "SVG",
-        "files": 4,
-        "code": 117,
-        "comments": 0,
-        "blanks": 0,
-        "lines": 117,
         "inaccurate": false
       },
       {
@@ -233,11 +233,11 @@
       },
       {
         "name": "Markdown",
-        "files": 2,
+        "files": 3,
         "code": 0,
-        "comments": 67,
-        "blanks": 33,
-        "lines": 100,
+        "comments": 100,
+        "blanks": 44,
+        "lines": 144,
         "inaccurate": false
       },
       {
@@ -250,19 +250,85 @@
         "inaccurate": false
       }
     ],
-    "scanned_at": "2026-12-14T02:24:12Z"
+    "scanned_at": "2026-12-14T10:20:10Z"
   },
   "git_health": {
-    "total_commits": 24,
-    "commits_90d": 24,
-    "commits_365d": 24,
+    "total_commits": 25,
+    "commits_90d": 25,
+    "commits_365d": 25,
     "author_count": 1,
     "first_commit_utc": "2026-12-13T06:41:20-06:00",
-    "last_commit_utc": "2026-12-13T15:02:59-06:00",
+    "last_commit_utc": "2026-12-14T02:15:58-06:00",
     "latest_tag": "v1",
-    "tag_count": 6,
-    "license": "",
-    "workflow_count": 3,
+    "tag_count": 7,
+    "license": "MIT",
+    "workflow_count": 4,
     "has_ci": true
+  },
+  "sustainability": {
+    "bus_factor": 1,
+    "new_contributors_90d": 1,
+    "new_contributors_365d": 1,
+    "openssf_score": -1.0,
+    "libyears": -1.0,
+    "outdated_deps": 0,
+    "total_deps": 11,
+    "status": "ok",
+    "fetched_at": "2026-12-14T10:20:10Z"
+  },
+  "fairness": {
+    "passed_count": 7,
+    "total_count": 8,
+    "checks": [
+      {
+        "id": "FRSM-01",
+        "label": "Persistent Identifier (DOI / SWHID)",
+        "passed": false,
+        "detail": "Add Zenodo/paper DOI or archive in Software Heritage"
+      },
+      {
+        "id": "FRSM-02",
+        "label": "Citation Metadata (CITATION.cff / citations.toml)",
+        "passed": true,
+        "detail": "CITATION.cff present"
+      },
+      {
+        "id": "FRSM-03",
+        "label": "Software Metadata (codemeta.json / package manifest)",
+        "passed": true,
+        "detail": "codemeta.json present"
+      },
+      {
+        "id": "FRSM-04",
+        "label": "Open-Source License (SPDX)",
+        "passed": true,
+        "detail": "Detected license: MIT"
+      },
+      {
+        "id": "FRSM-05",
+        "label": "Documentation (README & docs/)",
+        "passed": true,
+        "detail": "README and docs/ directory present"
+      },
+      {
+        "id": "FRSM-06",
+        "label": "Versioned Releases (Git tags)",
+        "passed": true,
+        "detail": "7 version tag(s) detected"
+      },
+      {
+        "id": "FRSM-07",
+        "label": "Automated Testing / CI",
+        "passed": true,
+        "detail": "4 GitHub Actions workflow(s)"
+      },
+      {
+        "id": "FRSM-08",
+        "label": "Reproducible Lockfile / SBOM Readiness",
+        "passed": true,
+        "detail": "Present: Cargo.lock"
+      }
+    ],
+    "checked_at": "2026-12-14T10:20:10Z"
   }
 }

@@ -2,22 +2,30 @@ use meerkat::cite_codegen::{
     check_citations, generate_cpp_header, generate_python_module, generate_rust_module,
 };
 use meerkat::codebase::{collect_git_health, scan_codebase};
-use meerkat::config::{load_citations_config, load_project_config, load_rollup_config};
+use meerkat::config::{
+    load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
+};
+use meerkat::contributions::run_contributions;
+use meerkat::cv::{CvFormat, CvRenderOptions, render_cv};
 use meerkat::fetch::run_fetch;
 use meerkat::http::HttpFetcher;
 use meerkat::model::{
-    AnticsBreakdownRow, AnticsMetrics, CodebaseMetrics, CollectorStatus, GitHealthMetrics,
-    GitHubMetrics, HistoryPoint, LanguageStat, PackageMetrics, PortfolioRollup, ProjectMeta,
-    RollupMeta, RollupProject, RollupTotals, ScholarlyMetrics, ScholarlyWork, SnapshotTotals,
-    StatsSnapshot, ZenodoRecord,
+    AnticsBreakdownRow, AnticsMetrics, CodebaseMetrics, CollectorStatus, ContributionsSnapshot,
+    ContributionsTotals, ContributorProfile, GitHealthMetrics, GitHubMetrics, HistoryPoint,
+    LanguageStat, PackageMetrics, PortfolioRollup, ProjectMeta, RollupMeta, RollupProject,
+    RollupTotals, ScholarlyMetrics, ScholarlyWork, SnapshotTotals, StatsSnapshot,
+    UpstreamContribution, UpstreamPackageReach, ZenodoRecord,
 };
 use meerkat::render::{render_citing_page, render_project_page};
 use meerkat::rollup::run_rollup;
-use meerkat::svg::{render_codebase_svg, render_project_svg, render_rollup_svg};
+use meerkat::svg::{
+    render_codebase_svg, render_contributions_svg, render_project_svg, render_rollup_svg,
+};
 use meerkat::wire::{
-    decode_citations_packed, decode_rollup_packed, decode_snapshot_packed,
-    decode_snapshot_unpacked, encode_citations_packed, encode_rollup_packed,
-    encode_snapshot_packed, encode_snapshot_unpacked,
+    decode_citations_packed, decode_contributions_packed, decode_rollup_packed,
+    decode_snapshot_packed, decode_snapshot_unpacked, encode_citations_packed,
+    encode_contributions_packed, encode_rollup_packed, encode_snapshot_packed,
+    encode_snapshot_unpacked,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -138,6 +146,7 @@ fn sample_snapshot() -> StatsSnapshot {
                 citations: 18,
                 status: CollectorStatus::Ok,
                 fetched_at: "2026-12-13T18:00:00Z".into(),
+                ..Default::default()
             }],
             zenodo: vec![ZenodoRecord {
                 doi: "10.5281/zenodo.12345".into(),
@@ -152,6 +161,7 @@ fn sample_snapshot() -> StatsSnapshot {
             total_citations: 18,
             zenodo_downloads: 215,
             zenodo_views: 500,
+            citing_fields: vec![],
         },
         antics: Some(AnticsMetrics {
             status: CollectorStatus::Ok,
@@ -190,6 +200,7 @@ fn sample_snapshot() -> StatsSnapshot {
             github_release_downloads: 940,
             zenodo_downloads: 215,
             citations: 18,
+            ..Default::default()
         },
         history: vec![HistoryPoint {
             date: "2026-12-13".into(),
@@ -252,7 +263,10 @@ fn sample_snapshot() -> StatsSnapshot {
             license: "MIT".into(),
             workflow_count: 3,
             has_ci: true,
+            ..Default::default()
         }),
+        sustainability: None,
+        fairness: None,
     }
 }
 
@@ -315,6 +329,7 @@ fn capnp_rollup_roundtrip() {
             total_code: 4_850,
             total_files: 34,
             primary_language: "Rust".into(),
+            ..Default::default()
         }],
         totals: RollupTotals {
             project_count: 1,
@@ -327,7 +342,9 @@ fn capnp_rollup_roundtrip() {
             antics_pageviews: 1_337,
             total_code: 4_850,
             total_files: 34,
+            ..Default::default()
         },
+        ..Default::default()
     };
     let packed = encode_rollup_packed(&rollup).expect("encode rollup");
     let decoded = decode_rollup_packed(&packed).expect("decode rollup");
@@ -578,3 +595,643 @@ fn self_repo_tokei_and_git_health_scan() {
     assert!(gh.total_commits >= 1);
     assert!(gh.workflow_count >= 1);
 }
+
+#[test]
+fn capnp_contributions_snapshot_roundtrip() {
+    let snap = ContributionsSnapshot {
+        schema_version: 2,
+        updated_utc: "2026-12-14T03:00:00Z".into(),
+        title: "Contributions to Other Projects".into(),
+        description: "Verified upstream open-source work".into(),
+        contributor: ContributorProfile {
+            handle: "HaoZeke".into(),
+            name: "Rohit Goswami".into(),
+            orcid: "0000-0002-2393-8056".into(),
+            url: "https://rgoswami.me".into(),
+            summary: String::new(),
+        },
+        contributions: vec![
+            UpstreamContribution {
+                name: "NumPy".into(),
+                slug: "numpy".into(),
+                repo: "numpy/numpy".into(),
+                forge: "github".into(),
+                repo_url: "https://github.com/numpy/numpy".into(),
+                role: "maintainer".into(),
+                area: "f2py".into(),
+                note: "Fortran-to-Python interface generator & Meson build integration".into(),
+                since: "2021".into(),
+                highlights: vec!["Maintained f2py across NumPy 2.0 transition".into()],
+                merged_prs: 88,
+                reviewed_prs: 86,
+                commits: 92,
+                contributor_rank: 0,
+                total_contributors: 100,
+                stars: 33_648,
+                forks: 11_200,
+                primary_language: "Python".into(),
+                ecosystem_downloads: 0,
+                packages: vec![],
+                merged_prs_url: "https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke".into(),
+                reviewed_prs_url: "https://github.com/numpy/numpy/pulls?q=is%3Apr+reviewed-by%3AHaoZeke+-author%3AHaoZeke".into(),
+                latest_merged_utc: "2026-12-01T12:00:00Z".into(),
+                status: CollectorStatus::Ok,
+                fetched_at: "2026-12-14T03:00:00Z".into(),
+            },
+            UpstreamContribution {
+                name: "dlpk".into(),
+                slug: "dlpk".into(),
+                repo: "metatensor/dlpk".into(),
+                forge: "github".into(),
+                repo_url: "https://github.com/metatensor/dlpk".into(),
+                role: "contributor".into(),
+                area: "Rust crate".into(),
+                note: "DLPack tensor exchange in Rust".into(),
+                since: "2024".into(),
+                highlights: vec![],
+                merged_prs: 10,
+                reviewed_prs: 9,
+                commits: 18,
+                contributor_rank: 2,
+                total_contributors: 4,
+                stars: 2,
+                forks: 1,
+                primary_language: "Rust".into(),
+                ecosystem_downloads: 607_151,
+                packages: vec![UpstreamPackageReach {
+                    registry: "crates.io".into(),
+                    name: "dlpk".into(),
+                    url: "https://crates.io/crates/dlpk".into(),
+                    latest_version: "0.1.3".into(),
+                    downloads: 607_151,
+                    dependent_packages: 12,
+                    status: CollectorStatus::Ok,
+                }],
+                merged_prs_url: "https://github.com/metatensor/dlpk/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke".into(),
+                reviewed_prs_url: "https://github.com/metatensor/dlpk/pulls?q=is%3Apr+reviewed-by%3AHaoZeke+-author%3AHaoZeke".into(),
+                latest_merged_utc: "2026-11-15T10:00:00Z".into(),
+                status: CollectorStatus::Ok,
+                fetched_at: "2026-12-14T03:00:00Z".into(),
+            },
+        ],
+        totals: ContributionsTotals {
+            project_count: 2,
+            ok_count: 2,
+            merged_prs: 98,
+            reviewed_prs: 95,
+            commits: 110,
+            upstream_stars: 33_650,
+            upstream_ecosystem_downloads: 607_151,
+            maintainer_count: 1,
+        },
+    };
+
+    let packed = encode_contributions_packed(&snap).expect("encode contributions");
+    let json_bytes = serde_json::to_vec(&snap).expect("encode json");
+    assert!(
+        packed.len() < json_bytes.len(),
+        "packed Cap'n Proto ({}) should be smaller than compact JSON ({})",
+        packed.len(),
+        json_bytes.len()
+    );
+    let decoded = decode_contributions_packed(&packed).expect("decode contributions");
+    assert_eq!(snap, decoded);
+    let svg = render_contributions_svg(&decoded);
+    assert!(svg.contains("<svg") && svg.contains("NumPy") && svg.contains("607,151 dl"));
+}
+
+#[test]
+fn end_to_end_contributions_fetch_cached_fallback_and_cv_formats() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    fs::write(
+        root.join("contributions.toml"),
+        r#"
+schema_version = 1
+
+[meta]
+title = "Contributions to Other Projects"
+description = "Verified upstream pull requests and peer reviews."
+
+[contributor]
+handle = "HaoZeke"
+name = "Rohit Goswami"
+orcid = "0000-0002-2393-8056"
+url = "https://rgoswami.me"
+auto_discover = true
+min_merged_prs = 1
+exclude_owners = ["HaoZeke"]
+
+[output]
+format = "hugo"
+json = "contributions.json"
+capnp = "contributions.capnp.bin"
+svg = "contributions.svg"
+page = "contributions.md"
+
+[cv]
+latex = "cv/contributions.tex"
+typst = "cv/contributions.typ"
+org = "cv/contributions.org"
+markdown = "cv/contributions.md"
+json_resume = "cv/resume_projects.json"
+html = "cv/contributions.html"
+prose = "cv/contributions.txt"
+
+[[contributions]]
+name = "NumPy"
+repo = "numpy/numpy"
+role = "maintainer"
+area = "f2py"
+note = "Fortran-to-Python interface generator"
+highlights = ["Led f2py Meson build migration"]
+
+[[contributions]]
+name = "Airspeed Velocity"
+repo = "airspeed-velocity/asv"
+role = "co-maintainer"
+
+[[contributions]]
+name = "metatensor"
+repo = "metatensor/metatensor"
+role = "contributor"
+
+[[contributions]]
+name = "metatomic"
+repo = "metatensor/metatomic"
+role = "contributor"
+
+[[contributions]]
+name = "dlpk"
+repo = "metatensor/dlpk"
+role = "contributor"
+crates = ["dlpk"]
+"#,
+    )
+    .unwrap();
+
+    let fetcher = MockFetcher::new()
+        // Auto-discovery finds QMCPACK/qmcpack plus an already-curated repo and an excluded own repo
+        .with_json(
+            "q=is:pr+is:merged+author:HaoZeke+-user:HaoZeke",
+            json!({
+                "total_count": 3,
+                "items": [
+                    { "repository_url": "https://api.github.com/repos/QMCPACK/qmcpack" },
+                    { "repository_url": "https://api.github.com/repos/numpy/numpy" },
+                    { "repository_url": "https://api.github.com/repos/HaoZeke/ignored-repo" }
+                ]
+            }),
+        )
+        // NumPy
+        .with_json("api.github.com/repos/numpy/numpy", json!({ "stargazers_count": 33648, "forks_count": 11000, "language": "Python", "html_url": "https://github.com/numpy/numpy" }))
+        .with_json("repo:numpy/numpy+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 88, "items": [{ "closed_at": "2026-12-01T00:00:00Z" }] }))
+        .with_json("repo:numpy/numpy+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 86 }))
+        .with_json("api.github.com/repos/numpy/numpy/contributors", json!([{ "login": "charris", "contributions": 5000 }]))
+        // Airspeed Velocity
+        .with_json("api.github.com/repos/airspeed-velocity/asv", json!({ "stargazers_count": 1022, "forks_count": 260, "language": "Python" }))
+        .with_json("repo:airspeed-velocity/asv+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 85 }))
+        .with_json("repo:airspeed-velocity/asv+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 43 }))
+        .with_json("api.github.com/repos/airspeed-velocity/asv/contributors", json!([{ "login": "mdboom", "contributions": 600 }, { "login": "HaoZeke", "contributions": 210 }]))
+        // metatensor
+        .with_json("api.github.com/repos/metatensor/metatensor", json!({ "stargazers_count": 110, "forks_count": 30, "language": "Rust" }))
+        .with_json("repo:metatensor/metatensor+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 39 }))
+        .with_json("repo:metatensor/metatensor+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 56 }))
+        .with_json("api.github.com/repos/metatensor/metatensor/contributors", json!([{ "login": "Luthaf", "contributions": 900 }, { "login": "HaoZeke", "contributions": 64 }]))
+        // metatomic
+        .with_json("api.github.com/repos/metatensor/metatomic", json!({ "stargazers_count": 54, "forks_count": 12, "language": "Rust" }))
+        .with_json("repo:metatensor/metatomic+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 11 }))
+        .with_json("repo:metatensor/metatomic+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 29 }))
+        .with_json("api.github.com/repos/metatensor/metatomic/contributors", json!([{ "login": "Luthaf", "contributions": 300 }]))
+        // dlpk + crates.io
+        .with_json("api.github.com/repos/metatensor/dlpk", json!({ "stargazers_count": 2, "forks_count": 1, "language": "Rust" }))
+        .with_json("repo:metatensor/dlpk+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 10 }))
+        .with_json("repo:metatensor/dlpk+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 9 }))
+        .with_json("api.github.com/repos/metatensor/dlpk/contributors", json!([{ "login": "Luthaf", "contributions": 45 }, { "login": "HaoZeke", "contributions": 18 }]))
+        .with_json("crates.io/api/v1/crates/dlpk", json!({ "crate": { "downloads": 607151, "recent_downloads": 85000, "newest_version": "0.1.3" }, "versions": [1, 2, 3] }))
+        // Auto-discovered QMCPACK
+        .with_json("api.github.com/repos/QMCPACK/qmcpack", json!({ "stargazers_count": 620, "forks_count": 270, "language": "C++" }))
+        .with_json("repo:QMCPACK/qmcpack+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 3 }))
+        .with_json("repo:QMCPACK/qmcpack+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 0 }))
+        .with_json("api.github.com/repos/QMCPACK/qmcpack/contributors", json!([{ "login": "ye-luo", "contributions": 1200 }]));
+
+    let cfg = load_contributions_config(&root.join("contributions.toml")).unwrap();
+    let snap = run_contributions(&cfg, &fetcher, Some("2026-12-14T03:00:00Z")).unwrap();
+
+    assert_eq!(snap.contributions.len(), 6);
+    assert_eq!(snap.contributions[0].name, "NumPy");
+    assert_eq!(snap.contributions[0].merged_prs, 88);
+    assert_eq!(snap.contributions[0].reviewed_prs, 86);
+    assert_eq!(snap.contributions[1].name, "Airspeed Velocity");
+    assert_eq!(snap.contributions[2].name, "metatensor");
+    assert_eq!(snap.contributions[3].name, "metatomic");
+    assert_eq!(snap.contributions[4].name, "dlpk");
+    assert_eq!(snap.contributions[4].contributor_rank, 2);
+    assert_eq!(snap.contributions[4].ecosystem_downloads, 607_151);
+    assert_eq!(snap.contributions[5].repo, "QMCPACK/qmcpack");
+
+    assert_eq!(snap.totals.merged_prs, 88 + 85 + 39 + 11 + 10 + 3);
+    assert_eq!(snap.totals.reviewed_prs, 86 + 43 + 56 + 29 + 9);
+    assert_eq!(snap.totals.maintainer_count, 2);
+    assert_eq!(snap.totals.upstream_ecosystem_downloads, 607_151);
+
+    // Verify all artifacts exist and contain expected verified provenance & honest framing
+    let latex = fs::read_to_string(root.join("cv/contributions.tex")).unwrap();
+    assert!(latex.contains(r"\newcommand{\meerkatContribTable}"));
+    assert!(latex.contains("88") && latex.contains("607,151") && latex.contains("#2 committer"));
+
+    let typst = fs::read_to_string(root.join("cv/contributions.typ")).unwrap();
+    assert!(typst.contains("#let contributions-table()") && typst.contains("merged_prs: 88"));
+
+    let org = fs::read_to_string(root.join("cv/contributions.org")).unwrap();
+    assert!(org.contains("* Contributions to Other Projects") && org.contains("reviewed-by:HaoZeke -author:HaoZeke"));
+
+    let md = fs::read_to_string(root.join("cv/contributions.md")).unwrap();
+    assert!(md.contains("https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke"));
+
+    let json_resume: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("cv/resume_projects.json")).unwrap())
+            .unwrap();
+    assert_eq!(json_resume["projects"].as_array().unwrap().len(), 6);
+    assert_eq!(json_resume["meta"]["meerkat"]["orcid"], "0000-0002-2393-8056");
+
+    let html = fs::read_to_string(root.join("cv/contributions.html")).unwrap();
+    assert!(html.contains("meerkat-contributions") && html.contains("#2 committer"));
+
+    let prose = fs::read_to_string(root.join("cv/contributions.txt")).unwrap();
+    assert!(prose.contains("NumPy's f2py") && prose.contains("88 merged PRs") && prose.contains("Airspeed Velocity"));
+    assert!(!prose.to_lowercase().contains("million users"), "must never equate downloads with users");
+
+    let svg = fs::read_to_string(root.join("contributions.svg")).unwrap();
+    assert!(svg.contains("<svg") && svg.contains("NumPy") && svg.contains("607,151 dl"));
+
+    // Verify Cap'n Proto roundtrip from written file
+    let packed = fs::read(root.join("contributions.capnp.bin")).unwrap();
+    let decoded = decode_contributions_packed(&packed).unwrap();
+    assert_eq!(snap, decoded);
+
+    // Verify graceful cached fallback when GitHub API is offline / rate-limited
+    let empty_fetcher = MockFetcher::new();
+    let cached_snap = run_contributions(&cfg, &empty_fetcher, Some("2026-12-15T03:00:00Z")).unwrap();
+    let numpy_cached = cached_snap.contributions.iter().find(|c| c.name == "NumPy").unwrap();
+    assert_eq!(numpy_cached.merged_prs, 88);
+    assert_eq!(numpy_cached.reviewed_prs, 86);
+    assert_eq!(numpy_cached.status, CollectorStatus::Cached);
+
+    // Verify max_items & min_merged_prs CV filtering
+    let compact = render_cv(
+        &snap,
+        CvFormat::Prose,
+        &CvRenderOptions {
+            max_items: Some(2),
+            min_merged_prs: 50,
+            include_header: true,
+        },
+    );
+    assert!(compact.contains("NumPy") && compact.contains("Airspeed Velocity"));
+    assert!(!compact.contains("dlpk"));
+}
+
+#[test]
+fn rollup_embeds_upstream_contributions_without_polluting_owned_totals() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    let snap_owned = sample_snapshot();
+    let bytes_owned = encode_snapshot_packed(&snap_owned).unwrap();
+
+    fs::write(
+        root.join("rollup.toml"),
+        r#"
+[rollup]
+title = "Research Software Portfolio"
+scope = "personal"
+
+[output]
+format = "hugo"
+json = "rollup.json"
+capnp = "rollup.capnp.bin"
+svg = "rollup.svg"
+contributions_svg = "contributions.svg"
+page = "stats.md"
+
+[contributor]
+handle = "HaoZeke"
+name = "Rohit Goswami"
+
+[cv]
+latex = "cv_contributions.tex"
+
+[[projects]]
+name = "Meerkat"
+slug = "meerkat"
+stats_json_url = "https://example.org/meerkat/stats.json"
+stats_capnp_url = "https://example.org/meerkat/stats.capnp.bin"
+
+[[contributions]]
+name = "dlpk"
+repo = "metatensor/dlpk"
+role = "contributor"
+crates = ["dlpk"]
+"#,
+    )
+    .unwrap();
+
+    let fetcher = MockFetcher::new()
+        .with_bytes("example.org/meerkat/stats.capnp.bin", bytes_owned)
+        .with_json("api.github.com/repos/metatensor/dlpk", json!({ "stargazers_count": 2, "forks_count": 1, "language": "Rust" }))
+        .with_json("repo:metatensor/dlpk+is:pr+is:merged+author:HaoZeke", json!({ "total_count": 10 }))
+        .with_json("repo:metatensor/dlpk+is:pr+reviewed-by:HaoZeke+-author:HaoZeke", json!({ "total_count": 9 }))
+        .with_json("api.github.com/repos/metatensor/dlpk/contributors", json!([{ "login": "Luthaf", "contributions": 45 }, { "login": "HaoZeke", "contributions": 18 }]))
+        .with_json("crates.io/api/v1/crates/dlpk", json!({ "crate": { "downloads": 607151, "recent_downloads": 85000, "newest_version": "0.1.3" }, "versions": [1, 2, 3] }));
+
+    let cfg = load_rollup_config(&root.join("rollup.toml")).unwrap();
+    let rollup = run_rollup(&cfg, &fetcher, Some("2026-12-14T03:00:00Z"), None).unwrap();
+
+    // Owned totals MUST NOT include dlpk's 607,151 crates.io downloads or upstream stars
+    assert_eq!(rollup.totals.all_downloads, 22_000);
+    assert_eq!(rollup.totals.stars, 87);
+
+    // Upstream contributions live separately with full provenance
+    let ct = rollup.contributions_totals.as_ref().unwrap();
+    assert_eq!(ct.project_count, 1);
+    assert_eq!(ct.merged_prs, 10);
+    assert_eq!(ct.reviewed_prs, 9);
+    assert_eq!(ct.upstream_ecosystem_downloads, 607_151);
+
+    let packed = fs::read(root.join("rollup.capnp.bin")).unwrap();
+    let decoded = decode_rollup_packed(&packed).unwrap();
+    assert_eq!(rollup, decoded);
+
+    let page = fs::read_to_string(root.join("stats.md")).unwrap();
+    assert!(page.contains("## Projects by downloads"));
+    assert!(page.contains("## Contributions to Other Projects"));
+    assert!(page.contains("607,151 crates.io downloads"));
+    assert!(root.join("contributions.svg").exists());
+    assert!(root.join("cv_contributions.tex").exists());
+}
+
+#[test]
+fn v040_downstream_datacite_field_radar_chaoss_fair_sbom_and_standards_roundtrip() {
+    use meerkat::model::{CitationEntry, CitationManifest};
+    use meerkat::standards::{
+        SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
+        export_rocrate_jsonld, format_biblatex_software, sha256_hex,
+    };
+    use meerkat::sustainability::{compute_bus_factor_from_counts, evaluate_fair4rs};
+    use meerkat::svg::render_field_radar_svg;
+
+    // SHA-256 NIST test vector ("abc")
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // T3: Bus factor algorithm verification
+    assert_eq!(compute_bus_factor_from_counts(&[100]), 1);
+    assert_eq!(compute_bus_factor_from_counts(&[50, 30, 20]), 1);
+    assert_eq!(compute_bus_factor_from_counts(&[40, 35, 25]), 2);
+    assert_eq!(compute_bus_factor_from_counts(&[20, 20, 20, 20, 20]), 3);
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("LICENSE"), "MIT License\nPermission is hereby granted").unwrap();
+    fs::write(root.join("README.md"), "# DemoRSE\n").unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demorse\"\nversion = \"0.4.0\"\n").unwrap();
+    fs::write(root.join("CITATION.cff"), "cff-version: 1.2.0\ntitle: Demo\n").unwrap();
+    fs::write(root.join("codemeta.json"), "{}\n").unwrap();
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn demo() -> u32 { 42 }\n").unwrap();
+    fs::write(
+        root.join("meerkat.toml"),
+        r#"[project]
+name = "DemoRSE"
+slug = "demorse"
+repo = "org/demorse"
+docs_url = "https://demorse.example.org"
+
+[registries]
+crates = ["demorse"]
+pypi = ["demorse"]
+
+[[scholarly.dois]]
+doi = "10.5281/zenodo.1234567"
+label = "DemoRSE Software Archive"
+kind = "software"
+own = true
+
+[output]
+json = "out/stats.json"
+capnp = "out/stats.capnp.bin"
+svg = "out/stats.svg"
+page = "out/stats.md"
+format = "myst"
+"#,
+    )
+    .unwrap();
+
+    let fetcher = MockFetcher::new()
+        .with_json(
+            "crates.io/api/v1/crates/demorse",
+            json!({
+                "crate": { "downloads": 12000, "recent_downloads": 1400, "max_stable_version": "0.4.0" },
+                "versions": [1, 2, 3, 4]
+            }),
+        )
+        .with_json(
+            "packages.ecosyste.ms/api/v1/registries/crates.io/packages/demorse",
+            json!({ "dependent_packages_count": 37, "dependent_repos_count": 142 }),
+        )
+        .with_json(
+            "api.deps.dev/v3alpha/systems/CARGO/packages/demorse/versions/0.4.0:dependents",
+            json!({ "directDependentCount": 19, "dependentCount": 41 }),
+        )
+        .with_json(
+            "pypi.org/pypi/demorse/json",
+            json!({ "info": { "version": "0.4.0" }, "releases": { "0.4.0": [] } }),
+        )
+        .with_json(
+            "pypistats.org/api/packages/demorse/recent",
+            json!({ "data": { "last_day": 10, "last_week": 70, "last_month": 300 } }),
+        )
+        .with_json(
+            "pypistats.org/api/packages/demorse/overall",
+            json!({ "data": [{ "category": "without_mirrors", "downloads": 5000 }] }),
+        )
+        .with_json(
+            "packages.ecosyste.ms/api/v1/registries/pypi.org/packages/demorse",
+            json!({ "dependent_packages_count": 12, "dependent_repos_count": 64 }),
+        )
+        .with_json(
+            "api.github.com/repos/org/demorse",
+            json!({ "stargazers_count": 88, "forks_count": 14, "open_issues_count": 3, "html_url": "https://github.com/org/demorse" }),
+        )
+        .with_json(
+            "api.github.com/repos/org/demorse/releases",
+            json!([{ "tag_name": "v0.4.0", "assets": [{ "download_count": 90 }] }]),
+        )
+        .with_json(
+            "api.crossref.org/works/10.5281/zenodo.1234567",
+            json!({ "message": { "is-referenced-by-count": 11 } }),
+        )
+        .with_json(
+            "api.openalex.org/works/https://doi.org/10.5281/zenodo.1234567",
+            json!({ "id": "https://openalex.org/W999999", "cited_by_count": 14 }),
+        )
+        .with_json(
+            "api.openalex.org/works?filter=cites:W999999",
+            json!({
+                "group_by": [
+                    { "key_display_name": "Physics and Astronomy", "count": 9 },
+                    { "key_display_name": "Chemistry", "count": 6 },
+                    { "key_display_name": "Computer Science", "count": 5 },
+                    { "key_display_name": "Materials Science", "count": 4 }
+                ]
+            }),
+        )
+        .with_json(
+            "api.datacite.org/dois/10.5281/zenodo.1234567",
+            json!({ "data": { "attributes": { "citationCount": 18 } } }),
+        )
+        .with_json(
+            "archive.softwareheritage.org/api/1/origin/https://github.com/org/demorse/visit/latest/",
+            json!({ "snapshot": "0123456789abcdef0123456789abcdef01234567" }),
+        )
+        .with_json(
+            "api.securityscorecards.dev/projects/github.com/org/demorse",
+            json!({ "score": 8.4, "date": "2026-12-10" }),
+        );
+
+    let cfg = load_project_config(&root.join("meerkat.toml")).unwrap();
+    let snap = run_fetch(&cfg, &fetcher, Some("2026-12-14T03:00:00Z")).unwrap();
+
+    // T1: ecosyste.ms + deps.dev downstream dependents
+    let cr = &snap.crates["demorse"];
+    assert_eq!(cr.dependent_packages, 41);
+    assert_eq!(cr.dependent_repos, 142);
+    assert_eq!(cr.direct_dependents, 19);
+    assert_eq!(snap.totals.dependent_packages, 53);
+    assert_eq!(snap.totals.dependent_repos, 206);
+
+    // T5: DataCite citation max + OpenAlex citing fields + field radar SVG
+    assert_eq!(snap.scholarly.works[0].datacite_citations, 18);
+    assert_eq!(snap.scholarly.works[0].citations, 18);
+    assert_eq!(snap.scholarly.citing_fields.len(), 4);
+    assert_eq!(snap.scholarly.citing_fields[0].field, "Physics and Astronomy");
+    let radar = render_field_radar_svg("DemoRSE", &snap.scholarly.citing_fields);
+    assert!(radar.contains("<polygon") && radar.contains("Physics and Astronomy"));
+    assert!(root.join("out/stats_fields.svg").exists());
+
+    // T3: CHAOSS + OpenSSF Scorecard
+    let sust = snap.sustainability.as_ref().unwrap();
+    assert!((sust.openssf_score - 8.4).abs() < 1e-6);
+    assert_eq!(sust.openssf_date, "2026-12-10");
+
+    // T4: FAIR4RS automated checks
+    let fair = snap.fairness.as_ref().unwrap();
+    assert_eq!(fair.total_count, 8);
+    assert!(fair.passed_count >= 5);
+    let standalone_fair = evaluate_fair4rs(root, Some(&cfg), None, "2026-12-14T03:00:00Z");
+    assert_eq!(standalone_fair.total_count, 8);
+
+    // Wire roundtrip for ALL new v0.4.0 fields (packed Cap'n Proto)
+    let packed = fs::read(root.join("out/stats.capnp.bin")).unwrap();
+    let decoded = decode_snapshot_packed(&packed).unwrap();
+    assert_eq!(decoded.totals.dependent_packages, 53);
+    assert_eq!(decoded.totals.dependent_repos, 206);
+    assert_eq!(decoded.scholarly.works[0].datacite_citations, 18);
+    assert_eq!(decoded.scholarly.citing_fields.len(), 4);
+    assert!((decoded.sustainability.as_ref().unwrap().openssf_score - 8.4).abs() < 1e-6);
+    assert_eq!(decoded.fairness.as_ref().unwrap().total_count, 8);
+
+    // T2 + T6: Standards exports (CITATION.cff, codemeta.json, BibLaTeX @software, RO-Crate 1.1, CycloneDX 1.6 SBOM)
+    let cite_manifest = CitationManifest {
+        schema_version: 1,
+        software: "DemoRSE".into(),
+        slug: "demorse".into(),
+        env_disable: "DEMORSE_NO_CITE".into(),
+        bibtex_filename: "demorse.bib".into(),
+        banner_header: "Please cite DemoRSE".into(),
+        entries: vec![CitationEntry {
+            key: "demorse2026".into(),
+            label: "DemoRSE".into(),
+            doi: "10.5281/zenodo.1234567".into(),
+            citation: "Goswami, R. (2026). DemoRSE.".into(),
+            bibtex: "@software{demorse2026, author={Goswami, Rohit}, title={DemoRSE}, year={2026}, doi={10.5281/zenodo.1234567}}".into(),
+            own: true,
+            always: true,
+            trigger: String::new(),
+        }],
+    };
+    let gh_swh = GitHealthMetrics {
+        license: "MIT".into(),
+        swhid: "swh:1:snp:0123456789abcdef0123456789abcdef01234567".into(),
+        ..Default::default()
+    };
+    let cff = export_citation_cff(&cfg, Some(&cite_manifest), Some(&gh_swh), "0.4.0");
+    assert!(cff.contains("cff-version: 1.2.0") && cff.contains("swh:1:snp:") && cff.contains("10.5281/zenodo.1234567"));
+
+    let cm = export_codemeta_json(
+        &cfg,
+        Some(&cite_manifest),
+        Some(&gh_swh),
+        snap.codebase.as_ref(),
+        "0.4.0",
+    );
+    assert_eq!(cm["@type"], "SoftwareSourceCode");
+    assert_eq!(cm["version"], "0.4.0");
+
+    let bib = format_biblatex_software(&cfg, Some(&gh_swh), "0.4.0", "2026");
+    assert!(bib.contains("@software{") && bib.contains("swhid"));
+
+    let rocrate = export_rocrate_jsonld(&snap, Some(&cite_manifest));
+    assert_eq!(rocrate["@context"], "https://w3id.org/ro/crate/1.1/context");
+    assert!(rocrate["@graph"].as_array().unwrap().len() >= 3);
+
+    // Deterministic CycloneDX 1.6 SBOM (stackhands/attest-sbom format)
+    let lock = r#"
+[[package]]
+name = "capnp"
+version = "0.28.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "deadbeef"
+
+[[package]]
+name = "tokei"
+version = "15.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cafebabe"
+"#;
+    let sbom1 = export_cyclonedx_sbom(&SbomInput {
+        app_name: "meerkat",
+        version: "0.4.0",
+        repo: "TurtleTech-ehf/meerkat",
+        license: "MIT",
+        binary_name: Some("meerkat-0.4.0-x86_64-unknown-linux-gnu"),
+        binary_sha256: Some("0000"),
+        target: Some("x86_64-unknown-linux-gnu"),
+        commit: Some("abcdef0"),
+        toolchain_version: Some("rustc 1.94.0"),
+        cargo_lock_text: Some(lock),
+    });
+    let sbom2 = export_cyclonedx_sbom(&SbomInput {
+        app_name: "meerkat",
+        version: "0.4.0",
+        repo: "TurtleTech-ehf/meerkat",
+        license: "MIT",
+        binary_name: Some("meerkat-0.4.0-x86_64-unknown-linux-gnu"),
+        binary_sha256: Some("0000"),
+        target: Some("x86_64-unknown-linux-gnu"),
+        commit: Some("abcdef0"),
+        toolchain_version: Some("rustc 1.94.0"),
+        cargo_lock_text: Some(lock),
+    });
+    assert_eq!(sbom1, sbom2); // deterministic: no clock/RNG drift
+    assert_eq!(sbom1["bomFormat"], "CycloneDX");
+    assert_eq!(sbom1["specVersion"], "1.6");
+    assert_eq!(sbom1["components"].as_array().unwrap().len(), 2);
+}
+

@@ -1,0 +1,16 @@
+{
+  "@context": "https://w3id.org/codemeta/3.0",
+  "@type": "SoftwareSourceCode",
+  "author": [
+    {
+      "@type": "Organization",
+      "name": "TurtleTech ehf."
+    }
+  ],
+  "codeRepository": "https://github.com/TurtleTech-ehf/meerkat",
+  "issueTracker": "https://github.com/TurtleTech-ehf/meerkat/issues",
+  "license": "https://spdx.org/licenses/MIT",
+  "name": "meerkat",
+  "url": "https://meerkat.turtletech.us/docs",
+  "version": "0.4.0"
+}

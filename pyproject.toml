@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meerkat-stats"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-telemetry public adoption statistics, Antics public dashboard snapshots, scoped rollups, and method-aware runtime citation codegen."
 readme = "README.md"
 license = { text = "MIT" }

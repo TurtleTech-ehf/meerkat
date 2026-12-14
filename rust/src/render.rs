@@ -2,10 +2,11 @@
 //! Rollup pages, and Citing pages (with universal `.. list-table::` default and
 //! `tokei` codebase + Git health sections).
 
-use crate::config::{ProjectConfig, RollupConfig};
+use crate::config::{ContributionsConfig, ProjectConfig, RollupConfig};
+use crate::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
 use crate::model::{
-    AnticsMetrics, CitationManifest, CodebaseMetrics, CollectorStatus, GitHealthMetrics,
-    PortfolioRollup, StatsSnapshot,
+    AnticsMetrics, CitationManifest, CodebaseMetrics, CollectorStatus, ContributionsSnapshot,
+    FairnessReport, GitHealthMetrics, PortfolioRollup, StatsSnapshot, SustainabilityMetrics,
 };
 use crate::svg::format_commas;
 
@@ -21,6 +22,14 @@ struct ChannelRow {
 fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
     let mut rows = Vec::new();
     for (name, info) in &stats.crates {
+        let mut notes = format!(
+            "{} (90d), {} versions",
+            format_commas(info.recent_downloads),
+            info.versions
+        );
+        if info.dependent_packages > 0 {
+            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+        }
         rows.push(ChannelRow {
             channel: "crates.io".into(),
             url: if info.url.is_empty() {
@@ -31,14 +40,18 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             artifact: name.clone(),
             latest: info.latest_version.clone(),
             downloads: format_commas(info.downloads),
-            notes: format!(
-                "{} (90d), {} versions",
-                format_commas(info.recent_downloads),
-                info.versions
-            ),
+            notes,
         });
     }
     for (name, info) in &stats.pypi {
+        let mut notes = format!(
+            "{} (30d), {} releases",
+            format_commas(info.last_month),
+            info.releases
+        );
+        if info.dependent_packages > 0 {
+            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+        }
         rows.push(ChannelRow {
             channel: "PyPI".into(),
             url: if info.url.is_empty() {
@@ -49,11 +62,7 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             artifact: name.clone(),
             latest: info.latest_version.clone(),
             downloads: format_commas(info.downloads),
-            notes: format!(
-                "{} (30d), {} releases",
-                format_commas(info.last_month),
-                info.releases
-            ),
+            notes,
         });
     }
     for (name, info) in &stats.conda_forge {
@@ -257,6 +266,138 @@ fn render_codebase_md(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> St
                 format!(", license `{}`", g.license)
             }
         ));
+    }
+    lines.join("\n")
+}
+
+fn render_sustainability_fair_org(
+    sust: Option<&SustainabilityMetrics>,
+    fair: Option<&FairnessReport>,
+    gh: Option<&GitHealthMetrics>,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(s) = sust {
+        lines.extend([
+            "* CHAOSS Sustainability & Security".into(),
+            String::new(),
+            "| Metric | Value | Source |".into(),
+            "|--------+-------+--------|".into(),
+            format!(
+                "| CHAOSS Bus Factor (50% commit share) | {} | Local git log |",
+                s.bus_factor
+            ),
+            format!(
+                "| New Contributors (90d / 365d) | {} / {} | Local git log |",
+                s.new_contributors_90d, s.new_contributors_365d
+            ),
+        ]);
+        if s.openssf_score >= 0.0 {
+            lines.push(format!(
+                "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
+                s.openssf_score, s.openssf_date
+            ));
+        }
+        if s.total_deps > 0 {
+            lines.push(format!(
+                "| Dependency Freshness (Libyears) | {:.2} libyears ({}/{} outdated) | Cargo.lock + ecosyste.ms |",
+                s.libyears, s.outdated_deps, s.total_deps
+            ));
+        }
+        if let Some(g) = gh {
+            if !g.swhid.is_empty() {
+                lines.push(format!(
+                    "| Software Heritage Archive | ={}= | archive.softwareheritage.org |",
+                    g.swhid
+                ));
+            }
+        }
+    }
+    if let Some(f) = fair {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend([
+            format!(
+                "* FAIR4RS Readiness ({}/{})",
+                f.passed_count, f.total_count
+            ),
+            String::new(),
+            "| Check | Status | Detail |".into(),
+            "|-------+--------+--------|".into(),
+        ]);
+        for c in &f.checks {
+            let st = if c.passed { "PASS" } else { "MISSING" };
+            lines.push(format!(
+                "| {} ({}) | {} | {} |",
+                c.id, c.label, st, c.detail
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_sustainability_fair_md(
+    sust: Option<&SustainabilityMetrics>,
+    fair: Option<&FairnessReport>,
+    gh: Option<&GitHealthMetrics>,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(s) = sust {
+        lines.extend([
+            "## CHAOSS Sustainability & Security".into(),
+            String::new(),
+            "| Metric | Value | Source |".into(),
+            "|---|---|---|".into(),
+            format!(
+                "| CHAOSS Bus Factor (50% commit share) | {} | Local git log |",
+                s.bus_factor
+            ),
+            format!(
+                "| New Contributors (90d / 365d) | {} / {} | Local git log |",
+                s.new_contributors_90d, s.new_contributors_365d
+            ),
+        ]);
+        if s.openssf_score >= 0.0 {
+            lines.push(format!(
+                "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
+                s.openssf_score, s.openssf_date
+            ));
+        }
+        if s.total_deps > 0 {
+            lines.push(format!(
+                "| Dependency Freshness (Libyears) | {:.2} libyears ({}/{} outdated) | Cargo.lock + ecosyste.ms |",
+                s.libyears, s.outdated_deps, s.total_deps
+            ));
+        }
+        if let Some(g) = gh {
+            if !g.swhid.is_empty() {
+                lines.push(format!(
+                    "| Software Heritage Archive | `{}` | archive.softwareheritage.org |",
+                    g.swhid
+                ));
+            }
+        }
+    }
+    if let Some(f) = fair {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend([
+            format!(
+                "## FAIR4RS Readiness ({}/{})",
+                f.passed_count, f.total_count
+            ),
+            String::new(),
+            "| Check | Status | Detail |".into(),
+            "|---|---|---|".into(),
+        ]);
+        for c in &f.checks {
+            let st = if c.passed { "PASS" } else { "MISSING" };
+            lines.push(format!(
+                "| {} ({}) | {} | {} |",
+                c.id, c.label, st, c.detail
+            ));
+        }
     }
     lines.join("\n")
 }
@@ -588,6 +729,15 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         lines.push(render_codebase_org(cb, stats.git_health.as_ref()));
     }
 
+    if stats.sustainability.is_some() || stats.fairness.is_some() {
+        lines.push(String::new());
+        lines.push(render_sustainability_fair_org(
+            stats.sustainability.as_ref(),
+            stats.fairness.as_ref(),
+            stats.git_health.as_ref(),
+        ));
+    }
+
     if let Some(ref ant) = stats.antics {
         lines.push(String::new());
         lines.push(render_antics_org(cfg, ant));
@@ -774,6 +924,15 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
     if let Some(ref cb) = stats.codebase {
         lines.push(String::new());
         lines.push(render_codebase_md(cb, stats.git_health.as_ref()));
+    }
+
+    if stats.sustainability.is_some() || stats.fairness.is_some() {
+        lines.push(String::new());
+        lines.push(render_sustainability_fair_md(
+            stats.sustainability.as_ref(),
+            stats.fairness.as_ref(),
+            stats.git_health.as_ref(),
+        ));
     }
 
     if let Some(ref ant) = stats.antics {
@@ -966,6 +1125,69 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
         lines.push(String::new());
     }
 
+    if !rollup.contributions.is_empty() {
+        let csnap = contributions_from_rollup(rollup);
+        let opts = CvRenderOptions {
+            include_header: true,
+            ..Default::default()
+        };
+        let block = if org {
+            render_cv(&csnap, CvFormat::Org, &opts)
+        } else {
+            render_cv(&csnap, CvFormat::Markdown, &opts)
+        };
+        lines.push(block.trim_end().to_string());
+        lines.push(String::new());
+    }
+
+    lines.join("\n")
+}
+
+pub fn render_contributions_page(
+    cfg: &ContributionsConfig,
+    snap: &ContributionsSnapshot,
+) -> String {
+    let org = cfg.format == "org";
+    let updated = &snap.updated_utc;
+    let mut lines = if org {
+        vec![
+            "#+OPTIONS: author:nil".into(),
+            format!("#+TITLE: {}", cfg.title),
+            String::new(),
+        ]
+    } else if cfg.format == "hugo" {
+        let desc = if cfg.description.is_empty() {
+            &cfg.title
+        } else {
+            &cfg.description
+        };
+        vec![
+            "---".into(),
+            format!("title: {}", serde_json::to_string(&cfg.title).unwrap_or_default()),
+            format!("date: {}", serde_json::to_string(updated).unwrap_or_default()),
+            format!("description: {}", serde_json::to_string(desc).unwrap_or_default()),
+            "---".into(),
+            String::new(),
+        ]
+    } else {
+        vec![format!("# {}", cfg.title), String::new()]
+    };
+
+    if !cfg.description.is_empty() {
+        lines.extend([cfg.description.clone(), String::new()]);
+    }
+
+    let opts = CvRenderOptions {
+        include_header: false,
+        ..Default::default()
+    };
+    let body = if org {
+        render_cv(snap, CvFormat::Org, &opts)
+    } else {
+        render_cv(snap, CvFormat::Markdown, &opts)
+    };
+    lines.push(body.trim_end().to_string());
+    lines.push(String::new());
     lines.join("\n")
 }
 

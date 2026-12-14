@@ -1,0 +1,60 @@
+{
+  "@context": "https://w3id.org/ro/crate/1.1/context",
+  "@graph": [
+    {
+      "@id": "ro-crate-metadata.json",
+      "@type": "CreativeWork",
+      "about": {
+        "@id": "./"
+      },
+      "conformsTo": {
+        "@id": "https://w3id.org/ro/crate/1.1"
+      }
+    },
+    {
+      "@id": "./",
+      "@type": [
+        "Dataset",
+        "SoftwareSourceCode"
+      ],
+      "codeRepository": "https://github.com/TurtleTech-ehf/meerkat",
+      "datePublished": "2026-12-14T10:20:10Z",
+      "hasPart": [
+        {
+          "@id": "stats.capnp.bin"
+        },
+        {
+          "@id": "stats.json"
+        }
+      ],
+      "interactionStatistic": [
+        {
+          "@type": "InteractionCounter",
+          "interactionType": "https://schema.org/DownloadAction",
+          "userInteractionCount": 0
+        },
+        {
+          "@type": "InteractionCounter",
+          "interactionType": "https://schema.org/CiteAction",
+          "userInteractionCount": 0
+        }
+      ],
+      "license": "https://spdx.org/licenses/MIT",
+      "name": "meerkat"
+    },
+    {
+      "@id": "stats.capnp.bin",
+      "@type": "File",
+      "dateModified": "2026-12-14T10:20:10Z",
+      "encodingFormat": "application/vnd.capnproto.packed",
+      "name": "Packed Cap'n Proto adoption & codebase snapshot"
+    },
+    {
+      "@id": "stats.json",
+      "@type": "File",
+      "dateModified": "2026-12-14T10:20:10Z",
+      "encodingFormat": "application/json",
+      "name": "JSON adoption & codebase snapshot"
+    }
+  ]
+}

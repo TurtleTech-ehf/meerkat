@@ -9,13 +9,18 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{RollupConfig, RollupProjectRef};
+use crate::contributions::collect_contributions_batch;
+use crate::cv::{contributions_from_rollup, write_cv_outputs};
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, PortfolioRollup, RollupMeta, RollupProject, RollupTotals, StatsSnapshot,
+    UpstreamContribution,
 };
 use crate::render::render_rollup_page;
-use crate::svg::render_rollup_svg;
-use crate::wire::{decode_snapshot_packed, encode_rollup_packed};
+use crate::svg::{render_contributions_svg, render_rollup_svg};
+use crate::wire::{
+    decode_rollup_packed, decode_snapshot_packed, encode_rollup_packed,
+};
 
 fn fetch_project_snapshot(
     pref: &RollupProjectRef,
@@ -135,6 +140,16 @@ fn summarize_project(
             total_code,
             total_files,
             primary_language,
+            dependent_packages: s.totals.dependent_packages,
+            dependent_repos: s.totals.dependent_repos,
+            bus_factor: s.sustainability.as_ref().map(|x| x.bus_factor).unwrap_or(0),
+            openssf_score: s
+                .sustainability
+                .as_ref()
+                .map(|x| x.openssf_score)
+                .unwrap_or(-1.0),
+            fair_passed: s.fairness.as_ref().map(|f| f.passed_count).unwrap_or(0),
+            fair_total: s.fairness.as_ref().map(|f| f.total_count).unwrap_or(0),
         },
         own_cites,
     )
@@ -180,7 +195,45 @@ pub fn run_rollup(
         antics_pageviews: rows.iter().map(|r| r.antics_pageviews).sum(),
         total_code: rows.iter().map(|r| r.total_code).sum(),
         total_files: rows.iter().map(|r| r.total_files).sum(),
+        dependent_packages: rows.iter().map(|r| r.dependent_packages).sum(),
+        dependent_repos: rows.iter().map(|r| r.dependent_repos).sum(),
     };
+
+    let json_abs = cfg.root_dir.join(&cfg.json_path);
+    let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
+
+    // Load previous upstream contributions for graceful cached fallback on rate limits
+    let prev_contribs: Vec<UpstreamContribution> = capnp_abs
+        .as_deref()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| decode_rollup_packed(&b).ok())
+        .map(|r| r.contributions)
+        .or_else(|| {
+            fs::read_to_string(&json_abs)
+                .ok()
+                .and_then(|s| serde_json::from_str::<PortfolioRollup>(&s).ok())
+                .map(|r| r.contributions)
+        })
+        .unwrap_or_default();
+
+    let (contributor, contributions, contributions_totals) =
+        if let Some(ref prof) = cfg.contributor {
+            if !cfg.contributions.is_empty() || cfg.discovery.enabled {
+                let (items, ctot) = collect_contributions_batch(
+                    prof,
+                    &cfg.contributions,
+                    &cfg.discovery,
+                    &prev_contribs,
+                    &now,
+                    fetcher,
+                );
+                (Some(prof.clone()), items, Some(ctot))
+            } else {
+                (Some(prof.clone()), Vec::new(), None)
+            }
+        } else {
+            (None, Vec::new(), None)
+        };
 
     let rollup = PortfolioRollup {
         schema_version: 2,
@@ -192,21 +245,22 @@ pub fn run_rollup(
         },
         projects: rows,
         totals,
+        contributor,
+        contributions,
+        contributions_totals,
     };
 
-    let json_abs = cfg.root_dir.join(&cfg.json_path);
     if let Some(parent) = json_abs.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(&json_abs, serde_json::to_string_pretty(&rollup)? + "\n")
         .with_context(|| format!("writing {}", json_abs.display()))?;
 
-    if let Some(ref cp_rel) = cfg.capnp_path {
-        let cp_abs = cfg.root_dir.join(cp_rel);
+    if let Some(ref cp_abs) = capnp_abs {
         if let Some(parent) = cp_abs.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&cp_abs, encode_rollup_packed(&rollup)?)
+        fs::write(cp_abs, encode_rollup_packed(&rollup)?)
             .with_context(|| format!("writing {}", cp_abs.display()))?;
     }
 
@@ -217,6 +271,19 @@ pub fn run_rollup(
         }
         fs::write(&svg_abs, render_rollup_svg(&rollup))
             .with_context(|| format!("writing {}", svg_abs.display()))?;
+    }
+
+    if !rollup.contributions.is_empty() {
+        let csnap = contributions_from_rollup(&rollup);
+        if let Some(ref csvg_rel) = cfg.contributions_svg_path {
+            let csvg_abs = cfg.root_dir.join(csvg_rel);
+            if let Some(parent) = csvg_abs.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&csvg_abs, render_contributions_svg(&csnap))
+                .with_context(|| format!("writing {}", csvg_abs.display()))?;
+        }
+        write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
     }
 
     if cfg.format != "json" {

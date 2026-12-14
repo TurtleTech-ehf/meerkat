@@ -11,16 +11,26 @@ use meerkat::cite_codegen::{
     check_citations, generate_cpp_header, generate_python_module, generate_rust_module,
 };
 use meerkat::codebase::{collect_git_health, scan_codebase};
-use meerkat::config::{load_citations_config, load_project_config, load_rollup_config};
+use meerkat::config::{
+    load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
+};
+use meerkat::contributions::run_contributions;
+use meerkat::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
 use meerkat::fetch::run_fetch;
 use meerkat::http::UreqFetcher;
-use meerkat::model::StatsSnapshot;
+use meerkat::model::{ContributionsSnapshot, PortfolioRollup, StatsSnapshot};
 use meerkat::render::render_citing_page;
 use meerkat::rollup::run_rollup;
+use meerkat::standards::{
+    SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
+    export_rocrate_jsonld, format_biblatex_software, sha256_hex,
+};
+use meerkat::sustainability::evaluate_fair4rs;
 use meerkat::svg::{format_commas, render_codebase_svg};
 use meerkat::wire::{
-    decode_rollup_packed, decode_snapshot_packed, decode_snapshot_unpacked,
-    encode_citations_packed, encode_snapshot_packed, encode_snapshot_unpacked,
+    decode_contributions_packed, decode_rollup_packed, decode_snapshot_packed,
+    decode_snapshot_unpacked, encode_citations_packed, encode_snapshot_packed,
+    encode_snapshot_unpacked,
 };
 
 #[derive(Parser)]
@@ -55,6 +65,31 @@ enum WireFormat {
     CapnpFlat,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CvOutFmt {
+    Latex,
+    Typst,
+    Org,
+    Markdown,
+    JsonResume,
+    Html,
+    Prose,
+}
+
+impl From<CvOutFmt> for CvFormat {
+    fn from(v: CvOutFmt) -> Self {
+        match v {
+            CvOutFmt::Latex => CvFormat::Latex,
+            CvOutFmt::Typst => CvFormat::Typst,
+            CvOutFmt::Org => CvFormat::Org,
+            CvOutFmt::Markdown => CvFormat::Markdown,
+            CvOutFmt::JsonResume => CvFormat::JsonResume,
+            CvOutFmt::Html => CvFormat::Html,
+            CvOutFmt::Prose => CvFormat::Prose,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Fetch public adoption metrics, scan codebase via tokei, and write Cap'n Proto + JSON + SVG + docs artifacts.
@@ -68,6 +103,28 @@ enum Commands {
         manifest: PathBuf,
         #[arg(long)]
         local_map: Option<PathBuf>,
+    },
+    /// Fetch verified upstream open-source contributions (merged PRs, peer reviews, committer rank, ecosystem reach) and emit JSON/Cap'n Proto/SVG/CV artifacts.
+    Contributions {
+        #[arg(long, default_value = "contributions.toml")]
+        manifest: PathBuf,
+    },
+    /// Render drop-in CV / Resume components (LaTeX, Typst, Org, Markdown, JSON Resume, HTML, Prose) from a contributions or rollup snapshot.
+    RenderCv {
+        /// Path to a contributions.json, contributions.capnp.bin, adoption_rollup.json, or adoption_rollup.capnp.bin snapshot.
+        #[arg(long, name = "in")]
+        input: PathBuf,
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: CvOutFmt,
+        /// Output file path (prints to stdout when omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Maximum number of upstream projects to include.
+        #[arg(long)]
+        max_items: Option<usize>,
+        /// Minimum merged PRs required to include a project.
+        #[arg(long, default_value_t = 0)]
+        min_prs: u64,
     },
     /// Run native tokei codebase composition + local git health telemetry.
     CodeStats {
@@ -123,6 +180,64 @@ enum Commands {
         #[arg(long)]
         online: bool,
     },
+    /// Run automated FAIR4RS readiness checks (FAIR-IMPACT FRSM-01..08) on a repository.
+    FairCheck {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "meerkat.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
+    /// Export CITATION.cff, codemeta.json (JSON-LD), and BibLaTeX @software from citations.toml.
+    ExportMetadata {
+        #[arg(long, default_value = "citations.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        cff: Option<PathBuf>,
+        #[arg(long)]
+        codemeta: Option<PathBuf>,
+        #[arg(long)]
+        biblatex: Option<PathBuf>,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        license: Option<String>,
+    },
+    /// Export an RO-Crate 1.1 JSON-LD bundle combining a StatsSnapshot and optional citations.toml.
+    ExportRocrate {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        citations: Option<PathBuf>,
+        #[arg(long, default_value = "ro-crate-metadata.json")]
+        out: PathBuf,
+    },
+    /// Export a deterministic CycloneDX 1.6 SBOM (.cdx.json) from Cargo.lock and optional release binary (stackhands/attest-sbom compatible).
+    ExportSbom {
+        #[arg(long, default_value = "Cargo.lock")]
+        lockfile: PathBuf,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        #[arg(long, default_value = "meerkat")]
+        name: String,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long, default_value = "TurtleTech-ehf/meerkat")]
+        repo: String,
+        #[arg(long, default_value = "MIT")]
+        license: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        toolchain: Option<String>,
+        #[arg(long, default_value = "meerkat.cdx.json")]
+        out: PathBuf,
+    },
 }
 
 fn ensure_parent(path: &Path) -> Result<()> {
@@ -172,8 +287,20 @@ fn main() -> Result<()> {
                 None => None,
             };
             let rollup = run_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
+            let upstream_part = rollup
+                .contributions_totals
+                .as_ref()
+                .map(|ct| {
+                    format!(
+                        ", upstream={} projects ({} merged PRs, {} reviews)",
+                        ct.project_count,
+                        format_commas(ct.merged_prs),
+                        format_commas(ct.reviewed_prs)
+                    )
+                })
+                .unwrap_or_default();
             println!(
-                "Updated rollup '{}' ({}): {}/{} projects, downloads={}, citations={}",
+                "Updated rollup '{}' ({}): {}/{} projects, downloads={}, citations={}{upstream_part}",
                 cfg.scope,
                 rollup.updated_utc,
                 rollup.totals.ok_count,
@@ -181,6 +308,70 @@ fn main() -> Result<()> {
                 format_commas(rollup.totals.all_downloads),
                 format_commas(rollup.totals.citations),
             );
+        }
+        Commands::Contributions { manifest } => {
+            let cfg = load_contributions_config(&manifest)?;
+            let snap = run_contributions(&cfg, &fetcher, None)?;
+            println!(
+                "Updated upstream contributions for @{} ({}): {}/{} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
+                snap.contributor.handle,
+                snap.updated_utc,
+                snap.totals.ok_count,
+                snap.totals.project_count,
+                format_commas(snap.totals.merged_prs),
+                format_commas(snap.totals.reviewed_prs),
+                snap.totals.maintainer_count,
+            );
+        }
+        Commands::RenderCv {
+            input,
+            format,
+            out,
+            max_items,
+            min_prs,
+        } => {
+            let bytes =
+                fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let is_json = bytes
+                .iter()
+                .find(|b| !b.is_ascii_whitespace())
+                .map(|&b| b == b'{')
+                .unwrap_or(false);
+            let snap: ContributionsSnapshot = if is_json {
+                let val: serde_json::Value = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing JSON {}", input.display()))?;
+                if val.get("rollup").is_some() {
+                    let r: PortfolioRollup = serde_json::from_value(val)?;
+                    contributions_from_rollup(&r)
+                } else {
+                    serde_json::from_value(val)?
+                }
+            } else if let Some(c) = decode_contributions_packed(&bytes)
+                .ok()
+                .filter(|c| !c.contributor.handle.is_empty() || !c.contributions.is_empty())
+            {
+                c
+            } else if let Ok(r) = decode_rollup_packed(&bytes) {
+                contributions_from_rollup(&r)
+            } else {
+                bail!(
+                    "{} is not a recognized ContributionsSnapshot or PortfolioRollup (JSON or packed Cap'n Proto)",
+                    input.display()
+                );
+            };
+            let opts = CvRenderOptions {
+                max_items,
+                min_merged_prs: min_prs,
+                include_header: true,
+            };
+            let rendered = render_cv(&snap, format.into(), &opts);
+            if let Some(p) = out {
+                ensure_parent(&p)?;
+                fs::write(&p, &rendered)?;
+                println!("Rendered CV component -> {}", p.display());
+            } else {
+                print!("{rendered}");
+            }
         }
         Commands::CodeStats {
             path,
@@ -252,6 +443,28 @@ fn main() -> Result<()> {
                         cb.languages.len()
                     );
                 }
+                if let Some(ref s) = snap.sustainability {
+                    let score = if s.openssf_score >= 0.0 {
+                        format!("{:.1}/10", s.openssf_score)
+                    } else {
+                        "n/a".into()
+                    };
+                    let ly = if s.libyears >= 0.0 {
+                        format!("{:.2}", s.libyears)
+                    } else {
+                        "n/a".into()
+                    };
+                    println!(
+                        "Sustainability (CHAOSS): bus_factor={}, new_90d={}, new_365d={}, openssf={}, libyears={ly}",
+                        s.bus_factor, s.new_contributors_90d, s.new_contributors_365d, score
+                    );
+                }
+                if let Some(ref f) = snap.fairness {
+                    println!(
+                        "FAIR4RS readiness: {}/{} checks passed",
+                        f.passed_count, f.total_count
+                    );
+                }
                 println!(
                     "Wire size: {} bytes (packed Cap'n Proto) vs {} bytes (compact JSON) = {:.1}%",
                     bytes.len(),
@@ -268,6 +481,39 @@ fn main() -> Result<()> {
                     format_commas(r.totals.all_downloads),
                     format_commas(r.totals.citations),
                     r.totals.unique_doi_count
+                );
+                if let Some(ref ct) = r.contributions_totals {
+                    println!(
+                        "Upstream contributions: {} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
+                        ct.project_count,
+                        format_commas(ct.merged_prs),
+                        format_commas(ct.reviewed_prs),
+                        ct.maintainer_count
+                    );
+                }
+            } else if let Ok(c) = decode_contributions_packed(&bytes) {
+                let json_bytes = serde_json::to_vec(&c)?.len();
+                let ratio = (bytes.len() as f64 / json_bytes.max(1) as f64) * 100.0;
+                println!("Type: ContributionsSnapshot (schema v{})", c.schema_version);
+                println!(
+                    "Contributor: {} (@{})",
+                    c.contributor.name, c.contributor.handle
+                );
+                println!("Updated: {}", c.updated_utc);
+                println!(
+                    "Totals: {}/{} projects, merged_prs={}, reviewed_prs={}, upstream_stars={}, ecosystem_downloads={}",
+                    c.totals.ok_count,
+                    c.totals.project_count,
+                    format_commas(c.totals.merged_prs),
+                    format_commas(c.totals.reviewed_prs),
+                    format_commas(c.totals.upstream_stars),
+                    format_commas(c.totals.upstream_ecosystem_downloads),
+                );
+                println!(
+                    "Wire size: {} bytes (packed Cap'n Proto) vs {} bytes (compact JSON) = {:.1}%",
+                    bytes.len(),
+                    json_bytes,
+                    ratio
                 );
             } else {
                 bail!("{} is not a recognized packed Meerkat Cap'n Proto message", file.display());
@@ -352,6 +598,216 @@ fn main() -> Result<()> {
                 "citations.toml OK ({} entries, software={})",
                 cfg.entries.len(),
                 cfg.software
+            );
+        }
+        Commands::FairCheck { path, config, json } => {
+            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let cfg_opt = if config.exists() {
+                Some(load_project_config(&config)?)
+            } else {
+                None
+            };
+            let proj_name = cfg_opt
+                .as_ref()
+                .map(|c| c.name.as_str())
+                .or_else(|| path.file_name().and_then(|s| s.to_str()))
+                .unwrap_or("project");
+            let gh = collect_git_health(&path);
+            let report = evaluate_fair4rs(&path, cfg_opt.as_ref(), gh.as_ref(), &now);
+            println!(
+                "FAIR4RS Readiness for {proj_name}: {}/{} passed",
+                report.passed_count, report.total_count
+            );
+            for item in &report.checks {
+                let badge = if item.passed { "[PASS]" } else { "[MISS]" };
+                println!(
+                    "  {badge} {} ({}): {}",
+                    item.id, item.label, item.detail
+                );
+            }
+            if let Some(jp) = json {
+                ensure_parent(&jp)?;
+                fs::write(&jp, serde_json::to_string_pretty(&report)? + "\n")?;
+            }
+        }
+        Commands::ExportMetadata {
+            config,
+            cff,
+            codemeta,
+            biblatex,
+            version,
+            repo,
+            license,
+        } => {
+            let (mut proj_cfg, cites) = if config.file_name().and_then(|s| s.to_str()) == Some("meerkat.toml")
+                || load_project_config(&config).is_ok()
+            {
+                let p = load_project_config(&config)?;
+                let c = p
+                    .citations_file
+                    .as_ref()
+                    .filter(|cf| cf.exists())
+                    .map(|cf| load_citations_config(cf))
+                    .transpose()?;
+                (p, c)
+            } else {
+                let c = load_citations_config(&config)?;
+                let p = meerkat::config::ProjectConfig {
+                    name: c.software.clone(),
+                    slug: c.slug.clone(),
+                    docs_url: String::new(),
+                    repo: repo.clone().unwrap_or_default(),
+                    citations_file: Some(config.clone()),
+                    crates: Vec::new(),
+                    pypi: Vec::new(),
+                    conda_forge: Vec::new(),
+                    npm: Vec::new(),
+                    cran: Vec::new(),
+                    dois: c
+                        .entries
+                        .iter()
+                        .filter(|e| e.own && !e.doi.is_empty())
+                        .map(|e| meerkat::config::DoiSpec {
+                            doi: e.doi.clone(),
+                            label: e.label.clone(),
+                            kind: "paper".into(),
+                            own: true,
+                        })
+                        .collect(),
+                    zenodo: Vec::new(),
+                    ecosystems: Vec::new(),
+                    antics: None,
+                    codebase: meerkat::config::CodebaseConfig::default(),
+                    output: meerkat::config::OutputConfig {
+                        format: "org".into(),
+                        json_path: PathBuf::from("stats.json"),
+                        capnp_path: None,
+                        svg_path: PathBuf::from("adoption_summary.svg"),
+                        svg_doc_path: String::new(),
+                        page_path: PathBuf::from("stats.org"),
+                        history_limit: 365,
+                        title: c.software.clone(),
+                        author: String::new(),
+                        privacy_note: String::new(),
+                        workflow_path: String::new(),
+                        stats_json_url: String::new(),
+                        stats_capnp_url: String::new(),
+                        sphinx_design: false,
+                    },
+                    root_dir: PathBuf::from("."),
+                };
+                (p, Some(c))
+            };
+            if let Some(ref r) = repo {
+                proj_cfg.repo = r.clone();
+            }
+            let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+            let mut gh = collect_git_health(Path::new("."));
+            if let Some(ref lic) = license {
+                if let Some(ref mut g) = gh {
+                    g.license = lic.clone();
+                } else {
+                    gh = Some(meerkat::model::GitHealthMetrics {
+                        license: lic.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            let year = Utc::now().format("%Y").to_string();
+            if let Some(p) = cff {
+                ensure_parent(&p)?;
+                fs::write(
+                    &p,
+                    export_citation_cff(&proj_cfg, cites.as_ref(), gh.as_ref(), ver),
+                )?;
+                println!("Wrote CITATION.cff -> {}", p.display());
+            }
+            if let Some(p) = codemeta {
+                ensure_parent(&p)?;
+                let cm = export_codemeta_json(
+                    &proj_cfg,
+                    cites.as_ref(),
+                    gh.as_ref(),
+                    None,
+                    ver,
+                );
+                fs::write(&p, serde_json::to_string_pretty(&cm)? + "\n")?;
+                println!("Wrote codemeta.json -> {}", p.display());
+            }
+            if let Some(p) = biblatex {
+                ensure_parent(&p)?;
+                fs::write(
+                    &p,
+                    format_biblatex_software(&proj_cfg, gh.as_ref(), ver, &year),
+                )?;
+                println!("Wrote BibLaTeX @software -> {}", p.display());
+            }
+        }
+        Commands::ExportRocrate {
+            snapshot,
+            citations,
+            out,
+        } => {
+            let bytes =
+                fs::read(&snapshot).with_context(|| format!("reading {}", snapshot.display()))?;
+            let snap: StatsSnapshot = if let Ok(s) = decode_snapshot_packed(&bytes) {
+                s
+            } else {
+                serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing snapshot {}", snapshot.display()))?
+            };
+            let cites = match citations {
+                Some(p) => Some(load_citations_config(&p)?),
+                None => None,
+            };
+            let crate_json = export_rocrate_jsonld(&snap, cites.as_ref());
+            ensure_parent(&out)?;
+            fs::write(&out, serde_json::to_string_pretty(&crate_json)? + "\n")?;
+            println!("Wrote RO-Crate 1.1 metadata -> {}", out.display());
+        }
+        Commands::ExportSbom {
+            lockfile,
+            binary,
+            name,
+            version,
+            repo,
+            license,
+            target,
+            commit,
+            toolchain,
+            out,
+        } => {
+            let lock_text = fs::read_to_string(&lockfile).ok();
+            let (bin_name, bin_sha) = match binary {
+                Some(ref bp) => {
+                    let bytes = fs::read(bp).with_context(|| format!("reading {}", bp.display()))?;
+                    let fname = bp
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string);
+                    (fname, Some(sha256_hex(&bytes)))
+                }
+                None => (None, None),
+            };
+            let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+            let sbom = export_cyclonedx_sbom(&SbomInput {
+                app_name: &name,
+                version: ver,
+                repo: &repo,
+                license: &license,
+                binary_name: bin_name.as_deref(),
+                binary_sha256: bin_sha.as_deref(),
+                target: target.as_deref(),
+                commit: commit.as_deref(),
+                toolchain_version: toolchain.as_deref(),
+                cargo_lock_text: lock_text.as_deref(),
+            });
+            ensure_parent(&out)?;
+            fs::write(&out, serde_json::to_string_pretty(&sbom)? + "\n")?;
+            let n_comps = sbom["components"].as_array().map(|a| a.len()).unwrap_or(0);
+            println!(
+                "Wrote CycloneDX 1.6 SBOM ({n_comps} components) -> {}",
+                out.display()
             );
         }
     }

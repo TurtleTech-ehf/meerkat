@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{CitationEntry, CitationManifest, EcosystemNote};
+use crate::model::{CitationEntry, CitationManifest, ContributorProfile, EcosystemNote};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DoiSpec {
@@ -118,6 +118,73 @@ pub struct RollupProjectRef {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionSpec {
+    pub name: String,
+    pub slug: String,
+    pub repo: String,
+    pub forge: String,
+    pub role: String,
+    pub area: String,
+    pub note: String,
+    pub since: String,
+    pub url: String,
+    pub highlights: Vec<String>,
+    pub crates: Vec<String>,
+    pub pypi: Vec<String>,
+    pub conda_forge: Vec<String>,
+    pub npm: Vec<String>,
+    pub cran: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscoveryConfig {
+    pub enabled: bool,
+    pub min_merged_prs: u64,
+    pub max_discovered: usize,
+    pub exclude_owners: Vec<String>,
+    pub exclude_repos: Vec<String>,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_merged_prs: 1,
+            max_discovered: 20,
+            exclude_owners: Vec::new(),
+            exclude_repos: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CvOutputsConfig {
+    pub latex: Option<PathBuf>,
+    pub typst: Option<PathBuf>,
+    pub org: Option<PathBuf>,
+    pub markdown: Option<PathBuf>,
+    pub json_resume: Option<PathBuf>,
+    pub html: Option<PathBuf>,
+    pub prose: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionsConfig {
+    pub title: String,
+    pub description: String,
+    pub contributor: ContributorProfile,
+    pub discovery: DiscoveryConfig,
+    pub contributions: Vec<ContributionSpec>,
+    pub format: String,
+    pub json_path: PathBuf,
+    pub capnp_path: Option<PathBuf>,
+    pub svg_path: Option<PathBuf>,
+    pub page_path: PathBuf,
+    pub cv: CvOutputsConfig,
+    pub root_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RollupConfig {
     pub title: String,
     pub scope: String,
@@ -126,8 +193,13 @@ pub struct RollupConfig {
     pub json_path: PathBuf,
     pub capnp_path: Option<PathBuf>,
     pub svg_path: Option<PathBuf>,
+    pub contributions_svg_path: Option<PathBuf>,
     pub page_path: PathBuf,
     pub projects: Vec<RollupProjectRef>,
+    pub contributor: Option<ContributorProfile>,
+    pub discovery: DiscoveryConfig,
+    pub contributions: Vec<ContributionSpec>,
+    pub cv: CvOutputsConfig,
     pub root_dir: PathBuf,
 }
 
@@ -664,6 +736,225 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     })
 }
 
+fn opt_path_field(table: &toml::Table, key: &str) -> Option<PathBuf> {
+    let s = str_field(table, key);
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+fn parse_cv_outputs(raw: &toml::Table) -> CvOutputsConfig {
+    let Some(tbl) = raw.get("cv").and_then(|v| v.as_table()) else {
+        return CvOutputsConfig::default();
+    };
+    CvOutputsConfig {
+        latex: opt_path_field(tbl, "latex"),
+        typst: opt_path_field(tbl, "typst"),
+        org: opt_path_field(tbl, "org"),
+        markdown: opt_path_field(tbl, "markdown"),
+        json_resume: opt_path_field(tbl, "json_resume"),
+        html: opt_path_field(tbl, "html"),
+        prose: opt_path_field(tbl, "prose"),
+    }
+}
+
+fn parse_contributor_and_discovery(
+    raw: &toml::Table,
+    path: &Path,
+) -> Result<(Option<ContributorProfile>, DiscoveryConfig)> {
+    let Some(tbl) = raw.get("contributor").and_then(|v| v.as_table()) else {
+        return Ok((None, DiscoveryConfig::default()));
+    };
+    let handle = str_field(tbl, "handle");
+    if handle.is_empty() {
+        bail!("{}: [contributor].handle is required", path.display());
+    }
+    let profile = ContributorProfile {
+        handle,
+        name: str_field(tbl, "name"),
+        orcid: str_field(tbl, "orcid"),
+        url: str_field(tbl, "url"),
+        summary: str_field(tbl, "summary"),
+    };
+    let discovery = DiscoveryConfig {
+        enabled: bool_field(tbl, "auto_discover", false),
+        min_merged_prs: tbl
+            .get("min_merged_prs")
+            .and_then(|v| v.as_integer())
+            .map(|n| n.max(1) as u64)
+            .unwrap_or(1),
+        max_discovered: tbl
+            .get("max_discovered")
+            .and_then(|v| v.as_integer())
+            .map(|n| n.max(1) as usize)
+            .unwrap_or(20),
+        exclude_owners: str_list(tbl, "exclude_owners")?,
+        exclude_repos: str_list(tbl, "exclude_repos")?,
+    };
+    Ok((Some(profile), discovery))
+}
+
+fn parse_contributions_list(raw: &toml::Table, path: &Path) -> Result<Vec<ContributionSpec>> {
+    let Some(arr) = raw.get("contributions").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let tbl = item
+            .as_table()
+            .with_context(|| format!("{}: contributions[{idx}] must be a table", path.display()))?;
+        let repo = str_field(tbl, "repo");
+        let name_raw = str_field(tbl, "name");
+        if name_raw.is_empty() && repo.is_empty() {
+            bail!(
+                "{}: contributions[{idx}] requires at least 'name' or 'repo'",
+                path.display()
+            );
+        }
+        let name = if name_raw.is_empty() {
+            repo.rsplit('/').next().unwrap_or(&repo).to_string()
+        } else {
+            name_raw
+        };
+        let slug = {
+            let s = str_field(tbl, "slug");
+            if s.is_empty() {
+                name.to_lowercase().replace(' ', "-")
+            } else {
+                s
+            }
+        };
+        let forge = {
+            let f = str_field(tbl, "forge");
+            if f.is_empty() { "github".into() } else { f.to_lowercase() }
+        };
+        let role = {
+            let r = str_field(tbl, "role");
+            if r.is_empty() { "contributor".into() } else { r }
+        };
+        out.push(ContributionSpec {
+            name,
+            slug,
+            repo,
+            forge,
+            role,
+            area: str_field(tbl, "area"),
+            note: str_field(tbl, "note"),
+            since: str_field(tbl, "since"),
+            url: str_field(tbl, "url"),
+            highlights: str_list(tbl, "highlights")?,
+            crates: str_list(tbl, "crates")?,
+            pypi: str_list(tbl, "pypi")?,
+            conda_forge: str_list(tbl, "conda_forge")?,
+            npm: str_list(tbl, "npm")?,
+            cran: str_list(tbl, "cran")?,
+        });
+    }
+    Ok(out)
+}
+
+pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
+    if !path.exists() {
+        bail!("contributions manifest not found: {}", path.display());
+    }
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("reading contributions manifest {}", path.display()))?;
+    let raw: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    require_schema_v1(&raw, path)?;
+
+    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root_dir = abs_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let (contributor_opt, discovery) = parse_contributor_and_discovery(&raw, path)?;
+    let contributor = contributor_opt
+        .with_context(|| format!("{}: missing [contributor] table", path.display()))?;
+    let contributions = parse_contributions_list(&raw, path)?;
+    if contributions.is_empty() && !discovery.enabled {
+        bail!(
+            "{}: at least one [[contributions]] entry is required (or set [contributor].auto_discover = true)",
+            path.display()
+        );
+    }
+
+    let empty_table = toml::Table::new();
+    let meta = raw
+        .get("meta")
+        .or_else(|| raw.get("rollup"))
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let title = {
+        let s = str_field(meta, "title");
+        if s.is_empty() {
+            "Contributions to Other Projects".into()
+        } else {
+            s
+        }
+    };
+    let description = str_field(meta, "description");
+
+    let out = raw
+        .get("output")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let format = {
+        let f = str_field(out, "format");
+        if f.is_empty() { "hugo".into() } else { f }
+    };
+    if !matches!(
+        format.as_str(),
+        "hugo" | "myst" | "org" | "mkdocs" | "json" | "latex" | "typst" | "json-resume" | "html" | "prose"
+    ) {
+        bail!(
+            "{}: [output].format must be one of 'hugo', 'myst', 'org', 'mkdocs', 'json', 'latex', 'typst', 'json-resume', 'html', 'prose'",
+            path.display()
+        );
+    }
+
+    let json_path = {
+        let s = str_field(out, "json");
+        PathBuf::from(if s.is_empty() {
+            "data/contributions.json"
+        } else {
+            &s
+        })
+    };
+    let capnp_path = match out.get("capnp") {
+        Some(toml::Value::Boolean(false)) => None,
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
+        _ => Some(json_path.with_extension("capnp.bin")),
+    };
+    let svg_path = opt_path_field(out, "svg");
+    let page_path = {
+        let s = str_field(out, "page");
+        PathBuf::from(if s.is_empty() {
+            "content/software/contributions.md"
+        } else {
+            &s
+        })
+    };
+
+    Ok(ContributionsConfig {
+        title,
+        description,
+        contributor,
+        discovery,
+        contributions,
+        format,
+        json_path,
+        capnp_path,
+        svg_path,
+        page_path,
+        cv: parse_cv_outputs(&raw),
+        root_dir,
+    })
+}
+
 pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
     if !path.exists() {
         bail!("rollup manifest not found: {}", path.display());
@@ -727,12 +1018,8 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
         Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
         _ => Some(json_path.with_extension("capnp.bin")),
     };
-    let svg_raw = str_field(out, "svg");
-    let svg_path = if svg_raw.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(svg_raw))
-    };
+    let svg_path = opt_path_field(out, "svg");
+    let contributions_svg_path = opt_path_field(out, "contributions_svg");
     let page_path = {
         let s = str_field(out, "page");
         PathBuf::from(if s.is_empty() {
@@ -782,6 +1069,15 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
         });
     }
 
+    let (contributor, discovery) = parse_contributor_and_discovery(&raw, path)?;
+    let contributions = parse_contributions_list(&raw, path)?;
+    if !contributions.is_empty() && contributor.is_none() {
+        bail!(
+            "{}: [[contributions]] requires a [contributor] table with 'handle'",
+            path.display()
+        );
+    }
+
     Ok(RollupConfig {
         title,
         scope,
@@ -790,8 +1086,13 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
         json_path,
         capnp_path,
         svg_path,
+        contributions_svg_path,
         page_path,
         projects,
+        contributor,
+        discovery,
+        contributions,
+        cv: parse_cv_outputs(&raw),
         root_dir,
     })
 }

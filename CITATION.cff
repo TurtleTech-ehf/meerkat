@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use meerkat, please cite it using the metadata from this file."
+type: software
+title: "meerkat"
+version: "0.4.0"
+license: "MIT"
+authors:
+  - name: "TurtleTech ehf."
+repository-code: "https://github.com/TurtleTech-ehf/meerkat"
+url: "https://meerkat.turtletech.us/docs"

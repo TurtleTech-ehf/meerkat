@@ -7,8 +7,8 @@ use std::env;
 use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
 use crate::http::HttpFetcher;
 use crate::model::{
-    AnticsBreakdownRow, AnticsMetrics, CollectorStatus, GitHubMetrics, PackageMetrics,
-    ScholarlyMetrics, ScholarlyWork, ZenodoRecord,
+    AnticsBreakdownRow, AnticsMetrics, CitationField, CollectorStatus, GitHubMetrics,
+    PackageMetrics, ScholarlyMetrics, ScholarlyWork, ZenodoRecord,
 };
 
 fn status_for(ok: bool, had_prev: bool) -> CollectorStatus {
@@ -30,6 +30,68 @@ fn val_str(v: Option<&Value>) -> Option<String> {
     v.and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
+/// Enrich a PackageMetrics entry with downstream dependency impact via
+/// `packages.ecosyste.ms` (dependent_packages_count / dependent_repos_count)
+/// and `api.deps.dev` (`:dependents` direct count). Fails soft and preserves
+/// cached counts when offline or rate-limited.
+pub fn enrich_downstream_impact(
+    ecosystems_reg: &str,
+    deps_dev_sys: Option<&str>,
+    pkg_name: &str,
+    out: &mut PackageMetrics,
+    fetcher: &dyn HttpFetcher,
+) {
+    let eco_url = format!(
+        "https://packages.ecosyste.ms/api/v1/registries/{ecosystems_reg}/packages/{pkg_name}"
+    );
+    if let Some(data) = fetcher.get_json(&eco_url, None) {
+        let dp = val_u64(data.get("dependent_packages_count"));
+        let dr = val_u64(data.get("dependent_repos_count"));
+        if dp > 0 {
+            out.dependent_packages = dp;
+        }
+        if dr > 0 {
+            out.dependent_repos = dr;
+        }
+    }
+    if let Some(sys) = deps_dev_sys {
+        if !out.latest_version.is_empty() && out.latest_version != "n/a" {
+            let dd_url = format!(
+                "https://api.deps.dev/v3alpha/systems/{sys}/packages/{pkg_name}/versions/{}:dependents",
+                out.latest_version
+            );
+            if let Some(dd) = fetcher.get_json(&dd_url, None) {
+                let direct = val_u64(dd.get("directDependentCount"));
+                let total = val_u64(dd.get("dependentCount"));
+                if direct > 0 {
+                    out.direct_dependents = direct;
+                }
+                if total > out.dependent_packages {
+                    out.dependent_packages = total;
+                }
+            }
+        }
+    }
+}
+
+/// Query Software Heritage for the latest archived snapshot SWHID of a GitHub repo.
+pub fn collect_swhid(repo: &str, prev_swhid: &str, fetcher: &dyn HttpFetcher) -> String {
+    if repo.is_empty() {
+        return prev_swhid.to_string();
+    }
+    let url = format!(
+        "https://archive.softwareheritage.org/api/1/origin/https://github.com/{repo}/visit/latest/"
+    );
+    if let Some(data) = fetcher.get_json(&url, None) {
+        if let Some(snap_id) = val_str(data.get("snapshot")) {
+            if !snap_id.is_empty() {
+                return format!("swh:1:snp:{snap_id}");
+            }
+        }
+    }
+    prev_swhid.to_string()
+}
+
 pub fn collect_crate(
     name: &str,
     prev: Option<&PackageMetrics>,
@@ -49,7 +111,7 @@ pub fn collect_crate(
                 .and_then(|v| v.as_array())
                 .map(|a| a.len() as u32)
                 .unwrap_or(0);
-            return PackageMetrics {
+            let mut pm = PackageMetrics {
                 name: name.into(),
                 url: web_url,
                 latest_version: latest,
@@ -58,8 +120,13 @@ pub fn collect_crate(
                 versions,
                 status: CollectorStatus::Ok,
                 fetched_at: now.into(),
+                dependent_packages: prev.map(|p| p.dependent_packages).unwrap_or(0),
+                dependent_repos: prev.map(|p| p.dependent_repos).unwrap_or(0),
+                direct_dependents: prev.map(|p| p.direct_dependents).unwrap_or(0),
                 ..Default::default()
             };
+            enrich_downstream_impact("crates.io", Some("CARGO"), name, &mut pm, fetcher);
+            return pm;
         }
     }
     let mut out = prev.cloned().unwrap_or_default();
@@ -127,6 +194,7 @@ pub fn collect_pypi(
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
+    enrich_downstream_impact("pypi.org", Some("PYPI"), pkg, &mut out, fetcher);
     out.status = status_for(any_ok, prev.is_some());
     if any_ok || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
@@ -226,6 +294,7 @@ pub fn collect_npm(
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
+    enrich_downstream_impact("npmjs.org", Some("NPM"), pkg, &mut out, fetcher);
     out.status = status_for(any_ok, prev.is_some());
     if any_ok || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
@@ -344,6 +413,7 @@ pub fn collect_scholarly(
         .unwrap_or_default();
 
     let mut works = Vec::with_capacity(dois.len());
+    let mut field_counts: HashMap<String, u64> = HashMap::new();
     let mut any_ok = false;
 
     for spec in dois {
@@ -353,8 +423,11 @@ pub fn collect_scholarly(
             &format!("https://api.openalex.org/works/https://doi.org/{}", spec.doi),
             None,
         );
+        let datacite = fetcher.get_json(&format!("https://api.datacite.org/dois/{}", spec.doi), None);
+
         let mut cr = pw.map(|p| p.crossref_citations).unwrap_or(0);
         let mut oa = pw.map(|p| p.openalex_citations).unwrap_or(0);
+        let mut dc = pw.map(|p| p.datacite_citations).unwrap_or(0);
         let mut w_ok = false;
 
         if let Some(msg) = crossref.as_ref().and_then(|c| c.get("message")) {
@@ -366,6 +439,37 @@ pub fn collect_scholarly(
                 w_ok = true;
                 oa = val_u64(o.get("cited_by_count"));
             }
+            // Fetch OpenAlex citing-work research fields for own works (FAIRSECO field radar)
+            if spec.own && oa > 0 {
+                if let Some(oa_id) = val_str(o.get("id")) {
+                    let short_id = oa_id.rsplit('/').next().unwrap_or(&oa_id);
+                    let group_url = format!(
+                        "https://api.openalex.org/works?filter=cites:{short_id}&group_by=primary_topic.field.id&per-page=10"
+                    );
+                    if let Some(grouped) = fetcher.get_json(&group_url, None) {
+                        if let Some(arr) = grouped.get("group_by").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                let name = val_str(item.get("key_display_name"))
+                                    .unwrap_or_default();
+                                let cnt = val_u64(item.get("count"));
+                                if !name.is_empty() && cnt > 0 {
+                                    *field_counts.entry(name).or_insert(0) += cnt;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(attrs) = datacite
+            .as_ref()
+            .and_then(|d| d.get("data"))
+            .and_then(|d| d.get("attributes"))
+        {
+            if attrs.get("citationCount").is_some() {
+                w_ok = true;
+                dc = val_u64(attrs.get("citationCount"));
+            }
         }
         any_ok = any_ok || w_ok;
         works.push(ScholarlyWork {
@@ -375,7 +479,8 @@ pub fn collect_scholarly(
             own: spec.own,
             crossref_citations: cr,
             openalex_citations: oa,
-            citations: cr.max(oa),
+            datacite_citations: dc,
+            citations: cr.max(oa).max(dc),
             status: status_for(w_ok, pw.is_some()),
             fetched_at: if w_ok {
                 now.into()
@@ -384,6 +489,17 @@ pub fn collect_scholarly(
             },
         });
     }
+
+    let mut citing_fields: Vec<CitationField> = if !field_counts.is_empty() {
+        field_counts
+            .into_iter()
+            .map(|(field, count)| CitationField { field, count })
+            .collect()
+    } else {
+        prev.map(|p| p.citing_fields.clone()).unwrap_or_default()
+    };
+    citing_fields.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.field.cmp(&b.field)));
+    citing_fields.truncate(8);
 
     let mut zenodo = Vec::with_capacity(zenodo_specs.len());
     for zspec in zenodo_specs {
@@ -431,6 +547,7 @@ pub fn collect_scholarly(
         zenodo_views,
         status: status_for(ok, prev.is_some()),
         fetched_at: now.into(),
+        citing_fields,
     }
 }
 

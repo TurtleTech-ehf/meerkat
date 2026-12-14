@@ -195,5 +195,6 @@ pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
         license,
         workflow_count,
         has_ci,
+        swhid: String::new(),
     })
 }

@@ -11,7 +11,7 @@ use std::path::Path;
 use crate::codebase::{collect_git_health, scan_codebase};
 use crate::collectors::{
     collect_antics, collect_conda_forge, collect_cran, collect_crate, collect_github, collect_npm,
-    collect_pypi, collect_scholarly,
+    collect_pypi, collect_scholarly, collect_swhid,
 };
 use crate::config::ProjectConfig;
 use crate::http::HttpFetcher;
@@ -19,7 +19,8 @@ use crate::model::{
     CollectorStatus, HistoryPoint, PackageMetrics, ProjectMeta, SnapshotTotals, StatsSnapshot,
 };
 use crate::render::render_project_page;
-use crate::svg::{render_codebase_svg, render_project_svg};
+use crate::sustainability::{collect_sustainability, evaluate_fair4rs};
+use crate::svg::{render_codebase_svg, render_field_radar_svg, render_project_svg};
 use crate::wire::{decode_snapshot_packed, encode_snapshot_packed};
 
 fn load_previous(json_path: &Path, capnp_path: Option<&Path>) -> StatsSnapshot {
@@ -132,6 +133,23 @@ pub fn run_fetch(
     let gh_release_downloads = github.as_ref().map(|g| g.release_downloads).unwrap_or(0);
     let zenodo_downloads = scholarly.zenodo_downloads;
 
+    let dependent_packages: u64 = crates
+        .values()
+        .chain(pypi.values())
+        .chain(conda_forge.values())
+        .chain(npm.values())
+        .chain(cran.values())
+        .map(|p| p.dependent_packages)
+        .sum();
+    let dependent_repos: u64 = crates
+        .values()
+        .chain(pypi.values())
+        .chain(conda_forge.values())
+        .chain(npm.values())
+        .chain(cran.values())
+        .map(|p| p.dependent_repos)
+        .sum();
+
     let all_downloads = crates_downloads
         + pypi_downloads
         + conda_downloads
@@ -173,11 +191,33 @@ pub fn run_fetch(
         None
     };
 
-    let git_health = if cfg.codebase.git_health {
+    let mut git_health = if cfg.codebase.git_health {
         collect_git_health(&cfg.root_dir)
     } else {
         None
     };
+    if let Some(ref mut gh) = git_health {
+        let prev_swhid = prev
+            .git_health
+            .as_ref()
+            .map(|g| g.swhid.as_str())
+            .unwrap_or("");
+        gh.swhid = collect_swhid(&cfg.repo, prev_swhid, fetcher);
+    }
+
+    let sustainability = Some(collect_sustainability(
+        &cfg.root_dir,
+        &cfg.repo,
+        prev.sustainability.as_ref(),
+        &now,
+        fetcher,
+    ));
+    let fairness = Some(evaluate_fair4rs(
+        &cfg.root_dir,
+        Some(cfg),
+        git_health.as_ref(),
+        &now,
+    ));
 
     let stats = StatsSnapshot {
         schema_version: 2,
@@ -207,10 +247,14 @@ pub fn run_fetch(
             github_release_downloads: gh_release_downloads,
             zenodo_downloads,
             citations: scholarly.total_citations,
+            dependent_packages,
+            dependent_repos,
         },
         history,
         codebase,
         git_health,
+        sustainability,
+        fairness,
     };
 
     for p in [&json_abs, &svg_abs, &page_abs] {
@@ -241,6 +285,19 @@ pub fn run_fetch(
         }
         fs::write(&cb_svg_abs, render_codebase_svg(&cfg.name, cb))
             .with_context(|| format!("writing {}", cb_svg_abs.display()))?;
+    }
+
+    if stats.scholarly.citing_fields.len() >= 3 {
+        let stem = svg_abs
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("adoption_stats");
+        let radar_abs = svg_abs.with_file_name(format!("{stem}_fields.svg"));
+        fs::write(
+            &radar_abs,
+            render_field_radar_svg(&cfg.name, &stats.scholarly.citing_fields),
+        )
+        .with_context(|| format!("writing {}", radar_abs.display()))?;
     }
 
     fs::write(&page_abs, render_project_page(cfg, &stats))

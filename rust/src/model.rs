@@ -1,8 +1,10 @@
-//! Domain data models for Meerkat snapshots, rollups, and citation manifests.
+//! Domain data models for Meerkat snapshots, rollups, sustainability, FAIR4RS,
+//! and citation manifests.
 //!
-//! JSON field names preserve 100% compatibility with Meerkat schema v1
-//! (`stats.json` and `adoption_rollup.json`) while adding optional `codebase`
-//! (`tokei`) and `git_health` sections.
+//! JSON field names preserve 100% compatibility with Meerkat schema v1/v2
+//! (`stats.json` and `adoption_rollup.json`) while adding v0.4.0 downstream
+//! dependency counts, DataCite + OpenAlex citing fields, Software Heritage SWHID,
+//! CHAOSS sustainability metrics, and FAIR4RS readiness checks.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -65,6 +67,12 @@ pub struct PackageMetrics {
     pub status: CollectorStatus,
     #[serde(default)]
     pub fetched_at: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_packages: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_repos: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub direct_dependents: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -107,6 +115,8 @@ pub struct ScholarlyWork {
     pub crossref_citations: u64,
     #[serde(default)]
     pub openalex_citations: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub datacite_citations: u64,
     #[serde(default)]
     pub citations: u64,
     #[serde(default)]
@@ -135,6 +145,12 @@ pub struct ZenodoRecord {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CitationField {
+    pub field: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ScholarlyMetrics {
     #[serde(default)]
     pub works: Vec<ScholarlyWork>,
@@ -150,6 +166,8 @@ pub struct ScholarlyMetrics {
     pub status: CollectorStatus,
     #[serde(default)]
     pub fetched_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citing_fields: Vec<CitationField>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -232,6 +250,10 @@ pub struct SnapshotTotals {
     pub zenodo_downloads: u64,
     #[serde(default)]
     pub citations: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_packages: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_repos: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -302,9 +324,71 @@ pub struct GitHealthMetrics {
     pub workflow_count: u32,
     #[serde(default)]
     pub has_ci: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub swhid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SustainabilityMetrics {
+    #[serde(default)]
+    pub bus_factor: u32,
+    #[serde(default)]
+    pub new_contributors_90d: u32,
+    #[serde(default)]
+    pub new_contributors_365d: u32,
+    #[serde(default = "default_neg_one")]
+    pub openssf_score: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub openssf_date: String,
+    #[serde(default = "default_neg_one")]
+    pub libyears: f64,
+    #[serde(default)]
+    pub outdated_deps: u32,
+    #[serde(default)]
+    pub total_deps: u32,
+    #[serde(default)]
+    pub status: CollectorStatus,
+    #[serde(default)]
+    pub fetched_at: String,
+}
+
+impl Default for SustainabilityMetrics {
+    fn default() -> Self {
+        Self {
+            bus_factor: 0,
+            new_contributors_90d: 0,
+            new_contributors_365d: 0,
+            openssf_score: -1.0,
+            openssf_date: String::new(),
+            libyears: -1.0,
+            outdated_deps: 0,
+            total_deps: 0,
+            status: CollectorStatus::Ok,
+            fetched_at: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FairCheckItem {
+    pub id: String,
+    pub label: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FairnessReport {
+    pub passed_count: u32,
+    pub total_count: u32,
+    #[serde(default)]
+    pub checks: Vec<FairCheckItem>,
+    #[serde(default)]
+    pub checked_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatsSnapshot {
     #[serde(default = "default_schema_version")]
     pub schema_version: u16,
@@ -338,6 +422,10 @@ pub struct StatsSnapshot {
     pub codebase: Option<CodebaseMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_health: Option<GitHealthMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sustainability: Option<SustainabilityMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fairness: Option<FairnessReport>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -348,7 +436,7 @@ pub struct RollupMeta {
     pub description: String,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RollupProject {
     pub name: String,
     pub slug: String,
@@ -383,6 +471,49 @@ pub struct RollupProject {
     pub total_files: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub primary_language: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_packages: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_repos: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub bus_factor: u32,
+    #[serde(default = "default_neg_one", skip_serializing_if = "is_neg")]
+    pub openssf_score: f64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fair_passed: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fair_total: u32,
+}
+
+impl Default for RollupProject {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            slug: String::new(),
+            category: String::new(),
+            status: CollectorStatus::Ok,
+            stats_json_url: String::new(),
+            stats_capnp_url: String::new(),
+            docs_url: String::new(),
+            repo_url: String::new(),
+            all_downloads: 0,
+            stars: 0,
+            citations: 0,
+            antics_visitor_days: 0,
+            antics_pageviews: 0,
+            antics_dashboard_url: String::new(),
+            updated_utc: String::new(),
+            total_code: 0,
+            total_files: 0,
+            primary_language: String::new(),
+            dependent_packages: 0,
+            dependent_repos: 0,
+            bus_factor: 0,
+            openssf_score: -1.0,
+            fair_passed: 0,
+            fair_total: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -399,9 +530,164 @@ pub struct RollupTotals {
     pub total_code: u64,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub total_files: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_packages: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_repos: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UpstreamPackageReach {
+    pub registry: String,
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default = "default_na")]
+    pub latest_version: String,
+    #[serde(default)]
+    pub downloads: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dependent_packages: u64,
+    #[serde(default)]
+    pub status: CollectorStatus,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UpstreamContribution {
+    pub name: String,
+    pub slug: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default = "default_github_forge")]
+    pub forge: String,
+    #[serde(default)]
+    pub repo_url: String,
+    #[serde(default = "default_contributor_role")]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub area: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<String>,
+    #[serde(default)]
+    pub merged_prs: u64,
+    #[serde(default)]
+    pub reviewed_prs: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub commits: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub contributor_rank: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub total_contributors: u32,
+    #[serde(default)]
+    pub stars: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub forks: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub primary_language: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ecosystem_downloads: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<UpstreamPackageReach>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub merged_prs_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reviewed_prs_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub latest_merged_utc: String,
+    #[serde(default)]
+    pub status: CollectorStatus,
+    #[serde(default)]
+    pub fetched_at: String,
+}
+
+impl UpstreamContribution {
+    pub fn is_maintainer_role(&self) -> bool {
+        let r = self.role.to_lowercase();
+        r.contains("maintainer") || r == "core" || r.contains("lead") || r.contains("owner")
+    }
+
+    pub fn display_role(&self) -> String {
+        let base = if self.role.is_empty() {
+            "Contributor".to_string()
+        } else {
+            let mut chars = self.role.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Contributor".to_string(),
+            }
+        };
+        if self.area.is_empty() {
+            base
+        } else {
+            format!("{base} ({})", self.area)
+        }
+    }
+
+    pub fn rank_label(&self) -> Option<String> {
+        if self.contributor_rank == 0 {
+            None
+        } else {
+            Some(format!("#{} committer", self.contributor_rank))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ContributorProfile {
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub orcid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ContributionsTotals {
+    #[serde(default)]
+    pub project_count: u32,
+    #[serde(default)]
+    pub ok_count: u32,
+    #[serde(default)]
+    pub merged_prs: u64,
+    #[serde(default)]
+    pub reviewed_prs: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub commits: u64,
+    #[serde(default)]
+    pub upstream_stars: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub upstream_ecosystem_downloads: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub maintainer_count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContributionsSnapshot {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u16,
+    #[serde(default)]
+    pub updated_utc: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default)]
+    pub contributor: ContributorProfile,
+    #[serde(default)]
+    pub contributions: Vec<UpstreamContribution>,
+    #[serde(default)]
+    pub totals: ContributionsTotals,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PortfolioRollup {
     #[serde(default = "default_schema_version")]
     pub schema_version: u16,
@@ -412,6 +698,12 @@ pub struct PortfolioRollup {
     pub projects: Vec<RollupProject>,
     #[serde(default)]
     pub totals: RollupTotals,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contributor: Option<ContributorProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<UpstreamContribution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contributions_totals: Option<ContributionsTotals>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -460,9 +752,21 @@ fn default_dashboard() -> String {
 fn default_period() -> String {
     "30d".to_string()
 }
+fn default_neg_one() -> f64 {
+    -1.0
+}
+fn default_github_forge() -> String {
+    "github".to_string()
+}
+fn default_contributor_role() -> String {
+    "contributor".to_string()
+}
 fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+fn is_neg(v: &f64) -> bool {
+    *v < 0.0
 }

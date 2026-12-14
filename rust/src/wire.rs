@@ -13,10 +13,12 @@ use std::io::Cursor;
 
 use crate::meerkat_capnp;
 use crate::model::{
-    AnticsBreakdownRow, AnticsMetrics, CitationEntry, CitationManifest, CodebaseMetrics,
-    CollectorStatus, EcosystemNote, GitHealthMetrics, GitHubMetrics, HistoryPoint, LanguageStat,
-    PackageMetrics, PortfolioRollup, ProjectMeta, RollupMeta, RollupProject, RollupTotals,
-    ScholarlyMetrics, ScholarlyWork, SnapshotTotals, StatsSnapshot, ZenodoRecord,
+    AnticsBreakdownRow, AnticsMetrics, CitationEntry, CitationField, CitationManifest,
+    CodebaseMetrics, CollectorStatus, ContributionsSnapshot, ContributionsTotals,
+    ContributorProfile, EcosystemNote, FairCheckItem, FairnessReport, GitHealthMetrics,
+    GitHubMetrics, HistoryPoint, LanguageStat, PackageMetrics, PortfolioRollup, ProjectMeta,
+    RollupMeta, RollupProject, RollupTotals, ScholarlyMetrics, ScholarlyWork, SnapshotTotals,
+    StatsSnapshot, SustainabilityMetrics, UpstreamContribution, UpstreamPackageReach, ZenodoRecord,
 };
 
 fn status_to_wire(s: CollectorStatus) -> meerkat_capnp::CollectorStatus {
@@ -62,6 +64,9 @@ fn write_package_list(
         b.set_releases(pkg.releases);
         b.set_status(status_to_wire(pkg.status));
         b.set_fetched_at(&pkg.fetched_at);
+        b.set_dependent_packages(pkg.dependent_packages);
+        b.set_dependent_repos(pkg.dependent_repos);
+        b.set_direct_dependents(pkg.direct_dependents);
         let mut plats = b.init_platforms(pkg.platforms.len() as u32);
         for (pidx, p) in pkg.platforms.iter().enumerate() {
             plats.set(pidx as u32, p);
@@ -93,6 +98,9 @@ fn read_package_list(
             platforms,
             status: status_from_wire(item.get_status()),
             fetched_at: text_or_empty(item.get_fetched_at())?,
+            dependent_packages: item.get_dependent_packages(),
+            dependent_repos: item.get_dependent_repos(),
+            direct_dependents: item.get_direct_dependents(),
         };
         out.insert(name, pm);
     }
@@ -200,6 +208,7 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                     b.set_own(w.own);
                     b.set_crossref_citations(w.crossref_citations);
                     b.set_openalex_citations(w.openalex_citations);
+                    b.set_datacite_citations(w.datacite_citations);
                     b.set_citations(w.citations);
                     b.set_status(status_to_wire(w.status));
                     b.set_fetched_at(&w.fetched_at);
@@ -217,6 +226,16 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                     b.set_unique_views(z.unique_views);
                     b.set_status(status_to_wire(z.status));
                     b.set_fetched_at(&z.fetched_at);
+                }
+            }
+            {
+                let mut fields = sch
+                    .reborrow()
+                    .init_citing_fields(snap.scholarly.citing_fields.len() as u32);
+                for (i, f) in snap.scholarly.citing_fields.iter().enumerate() {
+                    let mut b = fields.reborrow().get(i as u32);
+                    b.set_field(&f.field);
+                    b.set_count(f.count);
                 }
             }
         }
@@ -279,6 +298,8 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
             tot.set_github_release_downloads(snap.totals.github_release_downloads);
             tot.set_zenodo_downloads(snap.totals.zenodo_downloads);
             tot.set_citations(snap.totals.citations);
+            tot.set_dependent_packages(snap.totals.dependent_packages);
+            tot.set_dependent_repos(snap.totals.dependent_repos);
         }
 
         {
@@ -339,8 +360,48 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                 g.set_license(&gh.license);
                 g.set_workflow_count(gh.workflow_count);
                 g.set_has_ci(gh.has_ci);
+                g.set_swhid(&gh.swhid);
             } else {
                 g.set_present(false);
+            }
+        }
+
+        {
+            let mut sus = root.reborrow().init_sustainability();
+            if let Some(ref s) = snap.sustainability {
+                sus.set_present(true);
+                sus.set_bus_factor(s.bus_factor);
+                sus.set_new_contributors90d(s.new_contributors_90d);
+                sus.set_new_contributors365d(s.new_contributors_365d);
+                sus.set_openssf_score(s.openssf_score);
+                sus.set_openssf_date(&s.openssf_date);
+                sus.set_libyears(s.libyears);
+                sus.set_outdated_deps(s.outdated_deps);
+                sus.set_total_deps(s.total_deps);
+                sus.set_status(status_to_wire(s.status));
+                sus.set_fetched_at(&s.fetched_at);
+            } else {
+                sus.set_present(false);
+            }
+        }
+
+        {
+            let mut fair = root.reborrow().init_fairness();
+            if let Some(ref f) = snap.fairness {
+                fair.set_present(true);
+                fair.set_passed_count(f.passed_count);
+                fair.set_total_count(f.total_count);
+                fair.set_checked_at(&f.checked_at);
+                let mut checks = fair.init_checks(f.checks.len() as u32);
+                for (i, c) in f.checks.iter().enumerate() {
+                    let mut b = checks.reborrow().get(i as u32);
+                    b.set_id(&c.id);
+                    b.set_label(&c.label);
+                    b.set_passed(c.passed);
+                    b.set_detail(&c.detail);
+                }
+            } else {
+                fair.set_present(false);
             }
         }
     }
@@ -388,6 +449,7 @@ fn read_snapshot_reader(
             own: w.get_own(),
             crossref_citations: w.get_crossref_citations(),
             openalex_citations: w.get_openalex_citations(),
+            datacite_citations: w.get_datacite_citations(),
             citations: w.get_citations(),
             status: status_from_wire(w.get_status()),
             fetched_at: text_or_empty(w.get_fetched_at())?,
@@ -406,6 +468,13 @@ fn read_snapshot_reader(
             fetched_at: text_or_empty(z.get_fetched_at())?,
         });
     }
+    let mut citing_fields = Vec::new();
+    for f in sch_r.get_citing_fields()?.iter() {
+        citing_fields.push(CitationField {
+            field: text_or_empty(f.get_field())?,
+            count: f.get_count(),
+        });
+    }
     let scholarly = ScholarlyMetrics {
         works,
         zenodo,
@@ -414,6 +483,7 @@ fn read_snapshot_reader(
         zenodo_views: sch_r.get_zenodo_views(),
         status: status_from_wire(sch_r.get_status()),
         fetched_at: text_or_empty(sch_r.get_fetched_at())?,
+        citing_fields,
     };
 
     let ant_r = root.get_antics()?;
@@ -463,6 +533,8 @@ fn read_snapshot_reader(
         github_release_downloads: tot_r.get_github_release_downloads(),
         zenodo_downloads: tot_r.get_zenodo_downloads(),
         citations: tot_r.get_citations(),
+        dependent_packages: tot_r.get_dependent_packages(),
+        dependent_repos: tot_r.get_dependent_repos(),
     };
 
     let mut history = Vec::new();
@@ -522,6 +594,46 @@ fn read_snapshot_reader(
             license: text_or_empty(g_r.get_license())?,
             workflow_count: g_r.get_workflow_count(),
             has_ci: g_r.get_has_ci(),
+            swhid: text_or_empty(g_r.get_swhid())?,
+        })
+    } else {
+        None
+    };
+
+    let s_r = root.get_sustainability()?;
+    let sustainability = if s_r.get_present() {
+        Some(SustainabilityMetrics {
+            bus_factor: s_r.get_bus_factor(),
+            new_contributors_90d: s_r.get_new_contributors90d(),
+            new_contributors_365d: s_r.get_new_contributors365d(),
+            openssf_score: s_r.get_openssf_score(),
+            openssf_date: text_or_empty(s_r.get_openssf_date())?,
+            libyears: s_r.get_libyears(),
+            outdated_deps: s_r.get_outdated_deps(),
+            total_deps: s_r.get_total_deps(),
+            status: status_from_wire(s_r.get_status()),
+            fetched_at: text_or_empty(s_r.get_fetched_at())?,
+        })
+    } else {
+        None
+    };
+
+    let f_r = root.get_fairness()?;
+    let fairness = if f_r.get_present() {
+        let mut checks = Vec::new();
+        for c in f_r.get_checks()?.iter() {
+            checks.push(FairCheckItem {
+                id: text_or_empty(c.get_id())?,
+                label: text_or_empty(c.get_label())?,
+                passed: c.get_passed(),
+                detail: text_or_empty(c.get_detail())?,
+            });
+        }
+        Some(FairnessReport {
+            passed_count: f_r.get_passed_count(),
+            total_count: f_r.get_total_count(),
+            checks,
+            checked_at: text_or_empty(f_r.get_checked_at())?,
         })
     } else {
         None
@@ -544,6 +656,8 @@ fn read_snapshot_reader(
         history,
         codebase,
         git_health,
+        sustainability,
+        fairness,
     })
 }
 
@@ -583,6 +697,210 @@ pub fn decode_snapshot_unpacked(bytes: &[u8]) -> Result<StatsSnapshot> {
     read_snapshot_reader(root)
 }
 
+fn write_contributor_profile(
+    mut b: meerkat_capnp::contributor_profile::Builder<'_>,
+    profile: Option<&ContributorProfile>,
+) {
+    if let Some(p) = profile {
+        b.set_present(true);
+        b.set_handle(&p.handle);
+        b.set_name(&p.name);
+        b.set_orcid(&p.orcid);
+        b.set_url(&p.url);
+        b.set_summary(&p.summary);
+    } else {
+        b.set_present(false);
+    }
+}
+
+fn read_contributor_profile(
+    r: meerkat_capnp::contributor_profile::Reader<'_>,
+) -> Result<Option<ContributorProfile>> {
+    if !r.get_present() {
+        return Ok(None);
+    }
+    Ok(Some(ContributorProfile {
+        handle: text_or_empty(r.get_handle())?,
+        name: text_or_empty(r.get_name())?,
+        orcid: text_or_empty(r.get_orcid())?,
+        url: text_or_empty(r.get_url())?,
+        summary: text_or_empty(r.get_summary())?,
+    }))
+}
+
+fn write_contributions_list(
+    mut list: capnp::struct_list::Builder<'_, meerkat_capnp::upstream_contribution::Owned>,
+    items: &[UpstreamContribution],
+) {
+    for (i, c) in items.iter().enumerate() {
+        let mut b = list.reborrow().get(i as u32);
+        b.set_name(&c.name);
+        b.set_slug(&c.slug);
+        b.set_repo(&c.repo);
+        b.set_forge(&c.forge);
+        b.set_repo_url(&c.repo_url);
+        b.set_role(&c.role);
+        b.set_area(&c.area);
+        b.set_note(&c.note);
+        b.set_since(&c.since);
+        {
+            let mut hl = b.reborrow().init_highlights(c.highlights.len() as u32);
+            for (h_idx, h) in c.highlights.iter().enumerate() {
+                hl.set(h_idx as u32, h);
+            }
+        }
+        b.set_merged_prs(c.merged_prs);
+        b.set_reviewed_prs(c.reviewed_prs);
+        b.set_commits(c.commits);
+        b.set_contributor_rank(c.contributor_rank);
+        b.set_total_contributors(c.total_contributors);
+        b.set_stars(c.stars);
+        b.set_forks(c.forks);
+        b.set_primary_language(&c.primary_language);
+        b.set_ecosystem_downloads(c.ecosystem_downloads);
+        {
+            let mut pkgs = b.reborrow().init_packages(c.packages.len() as u32);
+            for (p_idx, p) in c.packages.iter().enumerate() {
+                let mut pb = pkgs.reborrow().get(p_idx as u32);
+                pb.set_registry(&p.registry);
+                pb.set_name(&p.name);
+                pb.set_url(&p.url);
+                pb.set_latest_version(&p.latest_version);
+                pb.set_downloads(p.downloads);
+                pb.set_dependent_packages(p.dependent_packages);
+                pb.set_status(status_to_wire(p.status));
+            }
+        }
+        b.set_merged_prs_url(&c.merged_prs_url);
+        b.set_reviewed_prs_url(&c.reviewed_prs_url);
+        b.set_latest_merged_utc(&c.latest_merged_utc);
+        b.set_status(status_to_wire(c.status));
+        b.set_fetched_at(&c.fetched_at);
+    }
+}
+
+fn read_contributions_list(
+    list: capnp::struct_list::Reader<'_, meerkat_capnp::upstream_contribution::Owned>,
+) -> Result<Vec<UpstreamContribution>> {
+    let mut out = Vec::with_capacity(list.len() as usize);
+    for c in list.iter() {
+        let mut highlights = Vec::new();
+        for h in c.get_highlights()?.iter() {
+            highlights.push(h?.to_str()?.to_string());
+        }
+        let mut packages = Vec::new();
+        for p in c.get_packages()?.iter() {
+            packages.push(UpstreamPackageReach {
+                registry: text_or_empty(p.get_registry())?,
+                name: text_or_empty(p.get_name())?,
+                url: text_or_empty(p.get_url())?,
+                latest_version: text_or_empty(p.get_latest_version())?,
+                downloads: p.get_downloads(),
+                dependent_packages: p.get_dependent_packages(),
+                status: status_from_wire(p.get_status()),
+            });
+        }
+        out.push(UpstreamContribution {
+            name: text_or_empty(c.get_name())?,
+            slug: text_or_empty(c.get_slug())?,
+            repo: text_or_empty(c.get_repo())?,
+            forge: text_or_empty(c.get_forge())?,
+            repo_url: text_or_empty(c.get_repo_url())?,
+            role: text_or_empty(c.get_role())?,
+            area: text_or_empty(c.get_area())?,
+            note: text_or_empty(c.get_note())?,
+            since: text_or_empty(c.get_since())?,
+            highlights,
+            merged_prs: c.get_merged_prs(),
+            reviewed_prs: c.get_reviewed_prs(),
+            commits: c.get_commits(),
+            contributor_rank: c.get_contributor_rank(),
+            total_contributors: c.get_total_contributors(),
+            stars: c.get_stars(),
+            forks: c.get_forks(),
+            primary_language: text_or_empty(c.get_primary_language())?,
+            ecosystem_downloads: c.get_ecosystem_downloads(),
+            packages,
+            merged_prs_url: text_or_empty(c.get_merged_prs_url())?,
+            reviewed_prs_url: text_or_empty(c.get_reviewed_prs_url())?,
+            latest_merged_utc: text_or_empty(c.get_latest_merged_utc())?,
+            status: status_from_wire(c.get_status()),
+            fetched_at: text_or_empty(c.get_fetched_at())?,
+        });
+    }
+    Ok(out)
+}
+
+fn write_contributions_totals(
+    mut b: meerkat_capnp::contributions_totals::Builder<'_>,
+    t: &ContributionsTotals,
+) {
+    b.set_project_count(t.project_count);
+    b.set_ok_count(t.ok_count);
+    b.set_merged_prs(t.merged_prs);
+    b.set_reviewed_prs(t.reviewed_prs);
+    b.set_commits(t.commits);
+    b.set_upstream_stars(t.upstream_stars);
+    b.set_upstream_ecosystem_downloads(t.upstream_ecosystem_downloads);
+    b.set_maintainer_count(t.maintainer_count);
+}
+
+fn read_contributions_totals(
+    r: meerkat_capnp::contributions_totals::Reader<'_>,
+) -> ContributionsTotals {
+    ContributionsTotals {
+        project_count: r.get_project_count(),
+        ok_count: r.get_ok_count(),
+        merged_prs: r.get_merged_prs(),
+        reviewed_prs: r.get_reviewed_prs(),
+        commits: r.get_commits(),
+        upstream_stars: r.get_upstream_stars(),
+        upstream_ecosystem_downloads: r.get_upstream_ecosystem_downloads(),
+        maintainer_count: r.get_maintainer_count(),
+    }
+}
+
+pub fn encode_contributions_packed(snap: &ContributionsSnapshot) -> Result<Vec<u8>> {
+    let mut message = Builder::new_default();
+    {
+        let mut root = message.init_root::<meerkat_capnp::contributions_snapshot::Builder>();
+        root.set_schema_version(snap.schema_version);
+        root.set_updated_utc(&snap.updated_utc);
+        root.set_title(&snap.title);
+        root.set_description(&snap.description);
+        write_contributor_profile(root.reborrow().init_contributor(), Some(&snap.contributor));
+        write_contributions_list(
+            root.reborrow()
+                .init_contributions(snap.contributions.len() as u32),
+            &snap.contributions,
+        );
+        write_contributions_totals(root.reborrow().init_totals(), &snap.totals);
+    }
+    let mut buf = Vec::new();
+    capnp::serialize_packed::write_message(&mut buf, &message)
+        .context("serializing packed ContributionsSnapshot")?;
+    Ok(buf)
+}
+
+pub fn decode_contributions_packed(bytes: &[u8]) -> Result<ContributionsSnapshot> {
+    let mut cursor = Cursor::new(bytes);
+    let reader = capnp::serialize_packed::read_message(&mut cursor, ReaderOptions::new())
+        .context("reading packed ContributionsSnapshot")?;
+    let root = reader.get_root::<meerkat_capnp::contributions_snapshot::Reader>()?;
+    let contributor = read_contributor_profile(root.get_contributor()?)?.unwrap_or_default();
+    let contributions = read_contributions_list(root.get_contributions()?)?;
+    let totals = read_contributions_totals(root.get_totals()?);
+    Ok(ContributionsSnapshot {
+        schema_version: root.get_schema_version(),
+        updated_utc: text_or_empty(root.get_updated_utc())?,
+        title: text_or_empty(root.get_title())?,
+        description: text_or_empty(root.get_description())?,
+        contributor,
+        contributions,
+        totals,
+    })
+}
+
 pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
     let mut message = Builder::new_default();
     {
@@ -615,6 +933,12 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
                 b.set_total_code(p.total_code);
                 b.set_total_files(p.total_files);
                 b.set_primary_language(&p.primary_language);
+                b.set_dependent_packages(p.dependent_packages);
+                b.set_dependent_repos(p.dependent_repos);
+                b.set_bus_factor(p.bus_factor);
+                b.set_openssf_score(p.openssf_score);
+                b.set_fair_passed(p.fair_passed);
+                b.set_fair_total(p.fair_total);
             }
         }
         {
@@ -629,6 +953,20 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
             tot.set_antics_pageviews(rollup.totals.antics_pageviews);
             tot.set_total_code(rollup.totals.total_code);
             tot.set_total_files(rollup.totals.total_files);
+            tot.set_dependent_packages(rollup.totals.dependent_packages);
+            tot.set_dependent_repos(rollup.totals.dependent_repos);
+        }
+        write_contributor_profile(
+            root.reborrow().init_contributor(),
+            rollup.contributor.as_ref(),
+        );
+        write_contributions_list(
+            root.reborrow()
+                .init_contributions(rollup.contributions.len() as u32),
+            &rollup.contributions,
+        );
+        if let Some(ref ct) = rollup.contributions_totals {
+            write_contributions_totals(root.reborrow().init_contributions_totals(), ct);
         }
     }
     let mut buf = Vec::new();
@@ -664,9 +1002,23 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             total_code: p.get_total_code(),
             total_files: p.get_total_files(),
             primary_language: text_or_empty(p.get_primary_language())?,
+            dependent_packages: p.get_dependent_packages(),
+            dependent_repos: p.get_dependent_repos(),
+            bus_factor: p.get_bus_factor(),
+            openssf_score: p.get_openssf_score(),
+            fair_passed: p.get_fair_passed(),
+            fair_total: p.get_fair_total(),
         });
     }
     let t = root.get_totals()?;
+    let contributor = read_contributor_profile(root.get_contributor()?)?;
+    let contributions = read_contributions_list(root.get_contributions()?)?;
+    let ct_raw = read_contributions_totals(root.get_contributions_totals()?);
+    let contributions_totals = if !contributions.is_empty() || ct_raw.project_count > 0 {
+        Some(ct_raw)
+    } else {
+        None
+    };
     Ok(PortfolioRollup {
         schema_version: root.get_schema_version(),
         updated_utc: text_or_empty(root.get_updated_utc())?,
@@ -687,7 +1039,12 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             antics_pageviews: t.get_antics_pageviews(),
             total_code: t.get_total_code(),
             total_files: t.get_total_files(),
+            dependent_packages: t.get_dependent_packages(),
+            dependent_repos: t.get_dependent_repos(),
         },
+        contributor,
+        contributions,
+        contributions_totals,
     })
 }
 

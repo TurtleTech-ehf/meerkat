@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import portfolio from './portfolio.json';
+  import contributionsSample from './contributions.sample.json';
+  import ContributionsCard from './ContributionsCard.svelte';
   import { decodeStatsSnapshotPacked, type DecodedSnapshot } from './capnpDecoder';
 
   const samples: Record<string, { tagline: string; toml: string }> = {
@@ -287,7 +289,19 @@ console.log(M.CodebaseMetrics_getTotalCode(cb), "SLOC via tokei");`;
 
             {#if liveCapnp.git_health}
               <p class="tagline">
-                Git health: <strong>{liveCapnp.git_health.total_commits}</strong> commits ({liveCapnp.git_health.commits_90d} in 90d) · <strong>{liveCapnp.git_health.tag_count}</strong> tags (latest <code>{liveCapnp.git_health.latest_tag}</code>) · <strong>{liveCapnp.git_health.workflow_count}</strong> CI workflows.
+                Git health: <strong>{liveCapnp.git_health.total_commits}</strong> commits ({liveCapnp.git_health.commits_90d} in 90d) · <strong>{liveCapnp.git_health.tag_count}</strong> tags (latest <code>{liveCapnp.git_health.latest_tag}</code>) · <strong>{liveCapnp.git_health.workflow_count}</strong> CI workflows{#if liveCapnp.git_health.swhid} · SWHID <code>{liveCapnp.git_health.swhid.slice(0, 20)}…</code>{/if}.
+              </p>
+            {/if}
+
+            {#if liveCapnp.sustainability || liveCapnp.fairness}
+              <p class="tagline">
+                {#if liveCapnp.sustainability}
+                  CHAOSS Bus Factor: <strong>{liveCapnp.sustainability.bus_factor}</strong>{#if liveCapnp.sustainability.openssf_score >= 0} · OpenSSF Scorecard: <strong>{liveCapnp.sustainability.openssf_score.toFixed(1)}/10</strong>{/if}{#if liveCapnp.sustainability.total_deps > 0 && liveCapnp.sustainability.libyears >= 0} · Freshness: <strong>{liveCapnp.sustainability.libyears.toFixed(1)} libyears</strong>{/if}
+                {/if}
+                {#if liveCapnp.sustainability && liveCapnp.fairness} · {/if}
+                {#if liveCapnp.fairness}
+                  FAIR4RS: <strong>{liveCapnp.fairness.passed_count}/{liveCapnp.fairness.total_count}</strong> checks passing
+                {/if}
               </p>
             {/if}
 
