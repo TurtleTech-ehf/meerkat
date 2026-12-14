@@ -115,6 +115,10 @@ pub struct RollupProjectRef {
     pub docs_url: String,
     pub repo_url: String,
     pub category: String,
+    pub role: String,
+    pub area: String,
+    pub since: String,
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1138,6 +1142,10 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
             docs_url: str_field(tbl, "docs_url"),
             repo_url: str_field(tbl, "repo_url"),
             category: str_field(tbl, "category"),
+            role: str_field(tbl, "role"),
+            area: str_field(tbl, "area"),
+            since: str_field(tbl, "since"),
+            note: str_field(tbl, "note"),
         });
     }
 

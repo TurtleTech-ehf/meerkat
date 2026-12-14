@@ -150,3 +150,52 @@ stats_json_url = "popular.json"
         assert "Missing" not in chart.attrib["aria-label"]
         assert [node.text for node in chart.findall(".//*[@class='lbl']")] == ["Popular", "Zero"]
         assert [float(node.attrib["width"]) for node in chart.findall(".//*[@fill]")] == [435, 0]
+
+
+def test_rollup_owned_project_roles(tmp_path: Path) -> None:
+    manifest = tmp_path / "roles.toml"
+    manifest.write_text(
+        """
+schema_version = 2
+
+[rollup]
+title = "Stewardship Rollup"
+
+[output]
+format = "myst"
+json = "out/rollup.json"
+page = "out/rollup.md"
+
+[[projects]]
+name = "d-SEAMS"
+slug = "seams-core"
+role = "creator & maintainer"
+area = "C++ / Lua"
+since = "2019"
+note = "Ice structure elucidation engine"
+stats_json_url = "https://example.org/seams.json"
+
+[[projects]]
+name = "eOn"
+slug = "eon"
+role = "co-maintainer"
+since = "2021"
+stats_json_url = "https://example.org/eon.json"
+""",
+        encoding="utf-8",
+    )
+    feeds = {
+        "https://example.org/seams.json": {"totals": {"all_downloads": 500}, "github": {"stars": 80}},
+        "https://example.org/eon.json": {"totals": {"all_downloads": 200}, "github": {"stars": 90}},
+    }
+    report = run_rollup(load_rollup_config(manifest), lambda u, _h, _t: feeds.get(u))
+    assert report["totals"]["maintainer_count"] == 2
+    assert report["projects"][0]["role"] == "creator & maintainer"
+    assert report["projects"][0]["area"] == "C++ / Lua"
+    assert report["projects"][0]["since"] == "2019"
+    assert report["projects"][1]["role"] == "co-maintainer"
+    page = (tmp_path / "out/rollup.md").read_text(encoding="utf-8")
+    assert "Creator & maintainer (C++ / Lua)" in page
+    assert "since 2019" in page
+    assert "Co-maintainer" in page
+

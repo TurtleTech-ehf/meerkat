@@ -735,7 +735,20 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
             )
             if traffic > 0:
                 counts += f" / {traffic:,} documentation views in 30 days"
-            lines.extend([f"{subheading} {row['name']}", "", counts, ""])
+            lines.extend([f"{subheading} {row['name']}", ""])
+            role = str(row.get("role", "")).strip()
+            if role:
+                role_disp = role[0].upper() + role[1:]
+                area = str(row.get("area", "")).strip()
+                if area:
+                    role_disp = f"{role_disp} ({area})"
+                meta_bits = [f"{bold}{role_disp}{bold}"]
+                if row.get("since"):
+                    meta_bits.append(f"since {row['since']}")
+                if row.get("note"):
+                    meta_bits.append(str(row["note"]))
+                lines.extend([" — ".join(meta_bits), ""])
+            lines.extend([counts, ""])
             if targets := links(row):
                 lines.extend([targets, ""])
     if missing:

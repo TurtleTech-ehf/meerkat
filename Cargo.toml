@@ -1,6 +1,6 @@
 [package]
 name = "meerkat-stats"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "Zero-telemetry public adoption statistics, tokei codebase analytics, Cap'n Proto snapshots, scoped portfolio rollups, and multi-language runtime citation codegen"
 license = "MIT"

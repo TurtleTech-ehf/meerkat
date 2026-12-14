@@ -1622,4 +1622,102 @@ max_items = 2
     assert!(prose.contains("Across 5 tracked upstream open-source projects"));
 }
 
+#[test]
+fn rollup_preserves_owned_project_roles_and_capnp_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    let manifest = root.join("rollup.toml");
+    fs::write(
+        &manifest,
+        r#"
+schema_version = 2
+
+[rollup]
+title = "Owned Roles Test"
+scope = "research"
+
+[output]
+format = "myst"
+json = "out/rollup.json"
+capnp = "out/rollup.capnp.bin"
+page = "out/rollup.md"
+
+[[projects]]
+name = "d-SEAMS"
+slug = "seams-core"
+category = "structure-analysis"
+role = "creator & maintainer"
+area = "C++ / Lua / Python"
+since = "2019"
+note = "Deferred structural elucidation engine for molecular simulations"
+stats_json_url = "https://example.org/seams/stats.json"
+docs_url = "https://docs.dseams.info"
+repo_url = "https://github.com/d-SEAMS/seams-core"
+
+[[projects]]
+name = "eOn"
+slug = "eon"
+category = "kinetics"
+role = "co-maintainer"
+area = "C++ / Meson / AKMC"
+since = "2021"
+note = "Long-timescale atomistic kinetics and saddle-point searches"
+stats_json_url = "https://example.org/eon/stats.json"
+docs_url = "https://eondocs.org"
+repo_url = "https://github.com/TheochemUI/eOn"
+"#,
+    )
+    .unwrap();
+
+    let mock = MockFetcher::new()
+        .with_json(
+            "seams/stats.json",
+            json!({
+                "schema_version": 2,
+                "updated_utc": "2026-12-14T00:00:00Z",
+                "project": { "name": "d-SEAMS", "slug": "seams-core" },
+                "totals": { "all_downloads": 4200, "citations": 50 },
+                "github": { "stars": 95 }
+            }),
+        )
+        .with_json(
+            "eon/stats.json",
+            json!({
+                "schema_version": 2,
+                "updated_utc": "2026-12-14T00:00:00Z",
+                "project": { "name": "eOn", "slug": "eon" },
+                "totals": { "all_downloads": 1800, "citations": 120 },
+                "github": { "stars": 110 }
+            }),
+        );
+
+    let cfg = load_rollup_config(&manifest).unwrap();
+    let rollup = run_rollup(&cfg, &mock, Some("2026-12-14T00:00:00Z"), None).unwrap();
+
+    assert_eq!(rollup.totals.maintainer_count, 2);
+    assert_eq!(rollup.projects[0].role, "creator & maintainer");
+    assert_eq!(rollup.projects[0].area, "C++ / Lua / Python");
+    assert_eq!(rollup.projects[0].since, "2019");
+    assert_eq!(rollup.projects[1].role, "co-maintainer");
+
+    let packed = fs::read(root.join("out/rollup.capnp.bin")).unwrap();
+    let decoded = decode_rollup_packed(&packed).unwrap();
+    assert_eq!(decoded.totals.maintainer_count, 2);
+    assert_eq!(decoded.projects[0].role, "creator & maintainer");
+    assert_eq!(decoded.projects[0].area, "C++ / Lua / Python");
+    assert_eq!(decoded.projects[0].since, "2019");
+    assert_eq!(
+        decoded.projects[0].note,
+        "Deferred structural elucidation engine for molecular simulations"
+    );
+    assert_eq!(decoded.projects[1].role, "co-maintainer");
+
+    let page = fs::read_to_string(root.join("out/rollup.md")).unwrap();
+    assert!(page.contains("Creator & maintainer (C++ / Lua / Python)"));
+    assert!(page.contains("since 2019"));
+    assert!(page.contains("Co-maintainer (C++ / Meson / AKMC)"));
+}
+
+
 

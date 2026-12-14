@@ -281,6 +281,11 @@ struct RollupProject {
   openssfScore @21 :Float64;
   fairPassed @22 :UInt32;
   fairTotal @23 :UInt32;
+  # v0.4.3 owned/portfolio project stewardship metadata
+  role @24 :Text;
+  area @25 :Text;
+  since @26 :Text;
+  note @27 :Text;
 }
 
 struct RollupTotals {
@@ -297,6 +302,8 @@ struct RollupTotals {
   # v0.4.0 downstream totals
   dependentPackages @10 :UInt64;
   dependentRepos @11 :UInt64;
+  # v0.4.3 owned/portfolio projects with creator/maintainer/co-maintainer/lead role
+  maintainerCount @12 :UInt32;
 }
 
 struct UpstreamPackageReach {

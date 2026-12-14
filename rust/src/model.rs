@@ -483,6 +483,40 @@ pub struct RollupProject {
     pub fair_passed: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub fair_total: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub area: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl RollupProject {
+    pub fn is_maintainer_role(&self) -> bool {
+        let r = self.role.to_lowercase();
+        r.contains("creator")
+            || r.contains("maintainer")
+            || r.contains("lead")
+            || r.contains("owner")
+            || r.contains("author")
+            || r == "core"
+    }
+
+    pub fn display_role(&self) -> Option<String> {
+        if self.role.is_empty() {
+            return None;
+        }
+        let mut chars = self.role.chars();
+        let first = chars.next()?;
+        let base = first.to_uppercase().collect::<String>() + chars.as_str();
+        if self.area.is_empty() {
+            Some(base)
+        } else {
+            Some(format!("{base} ({})", self.area))
+        }
+    }
 }
 
 impl Default for RollupProject {
@@ -512,6 +546,10 @@ impl Default for RollupProject {
             openssf_score: -1.0,
             fair_passed: 0,
             fair_total: 0,
+            role: String::new(),
+            area: String::new(),
+            since: String::new(),
+            note: String::new(),
         }
     }
 }
@@ -534,6 +572,8 @@ pub struct RollupTotals {
     pub dependent_packages: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dependent_repos: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub maintainer_count: u32,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

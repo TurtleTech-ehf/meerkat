@@ -67,6 +67,10 @@ fn summarize_project(
                 stats_capnp_url: pref.stats_capnp_url.clone(),
                 docs_url: pref.docs_url.clone(),
                 repo_url: pref.repo_url.clone(),
+                role: pref.role.clone(),
+                area: pref.area.clone(),
+                since: pref.since.clone(),
+                note: pref.note.clone(),
                 ..Default::default()
             },
             own_cites,
@@ -146,6 +150,10 @@ fn summarize_project(
                 .unwrap_or(-1.0),
             fair_passed: s.fairness.as_ref().map(|f| f.passed_count).unwrap_or(0),
             fair_total: s.fairness.as_ref().map(|f| f.total_count).unwrap_or(0),
+            role: pref.role.clone(),
+            area: pref.area.clone(),
+            since: pref.since.clone(),
+            note: pref.note.clone(),
         },
         own_cites,
     )
@@ -193,6 +201,7 @@ pub fn run_rollup(
         total_files: rows.iter().map(|r| r.total_files).sum(),
         dependent_packages: rows.iter().map(|r| r.dependent_packages).sum(),
         dependent_repos: rows.iter().map(|r| r.dependent_repos).sum(),
+        maintainer_count: rows.iter().filter(|r| r.is_maintainer_role()).count() as u32,
     };
 
     let json_abs = cfg.root_dir.join(&cfg.json_path);

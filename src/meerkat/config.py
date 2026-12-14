@@ -184,6 +184,10 @@ class RollupProjectRef:
     docs_url: str = ""
     repo_url: str = ""
     category: str = ""
+    role: str = ""
+    area: str = ""
+    since: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -662,6 +666,10 @@ def load_rollup_config(path: Path) -> RollupConfig:
                 docs_url=str(item.get("docs_url", "")).strip(),
                 repo_url=str(item.get("repo_url", "")).strip(),
                 category=str(item.get("category", "")).strip(),
+                role=str(item.get("role", "")).strip(),
+                area=str(item.get("area", "")).strip(),
+                since=str(item.get("since", "")).strip(),
+                note=str(item.get("note", "")).strip(),
             )
         )
 

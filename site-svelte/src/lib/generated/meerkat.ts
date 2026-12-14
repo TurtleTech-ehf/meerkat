@@ -1778,9 +1778,9 @@ export function StatsSnapshot_initFairness(ptr: StructBuilder): StructBuilder {
 
 /** Struct meerkat.capnp:RollupProject. */
 export const ROLLUP_PROJECT_DWORDS = 12;
-export const ROLLUP_PROJECT_PWORDS = 10;
+export const ROLLUP_PROJECT_PWORDS = 14;
 export const RollupProject_dataWordCount = 12;
-export const RollupProject_pointerCount = 10;
+export const RollupProject_pointerCount = 14;
 export type RollupProject_Ptr = Ptr;
 
 export function RollupProject_getName(ptr: Ptr): string {
@@ -1975,10 +1975,42 @@ export function RollupProject_setFairTotal(ptr: StructBuilder, value: number, df
   ptr.setU32(88, value, dflt);
 }
 
+export function RollupProject_getRole(ptr: Ptr): string {
+  return ptr.readTextPointer(10);
+}
+
+export function RollupProject_setRole(ptr: StructBuilder, value: string): void {
+  ptr.writeTextPointer(10, value);
+}
+
+export function RollupProject_getArea(ptr: Ptr): string {
+  return ptr.readTextPointer(11);
+}
+
+export function RollupProject_setArea(ptr: StructBuilder, value: string): void {
+  ptr.writeTextPointer(11, value);
+}
+
+export function RollupProject_getSince(ptr: Ptr): string {
+  return ptr.readTextPointer(12);
+}
+
+export function RollupProject_setSince(ptr: StructBuilder, value: string): void {
+  ptr.writeTextPointer(12, value);
+}
+
+export function RollupProject_getNote(ptr: Ptr): string {
+  return ptr.readTextPointer(13);
+}
+
+export function RollupProject_setNote(ptr: StructBuilder, value: string): void {
+  ptr.writeTextPointer(13, value);
+}
+
 /** Struct meerkat.capnp:RollupTotals. */
-export const ROLLUP_TOTALS_DWORDS = 10;
+export const ROLLUP_TOTALS_DWORDS = 11;
 export const ROLLUP_TOTALS_PWORDS = 0;
-export const RollupTotals_dataWordCount = 10;
+export const RollupTotals_dataWordCount = 11;
 export const RollupTotals_pointerCount = 0;
 export type RollupTotals_Ptr = Ptr;
 
@@ -2076,6 +2108,14 @@ export function RollupTotals_getDependentRepos(ptr: Ptr, dflt: bigint = 0n): big
 
 export function RollupTotals_setDependentRepos(ptr: StructBuilder, value: bigint, dflt: bigint = 0n): void {
   ptr.setU64(72, value, dflt);
+}
+
+export function RollupTotals_getMaintainerCount(ptr: Ptr, dflt = 0): number {
+  return ptr.getU32(80, dflt);
+}
+
+export function RollupTotals_setMaintainerCount(ptr: StructBuilder, value: number, dflt = 0): void {
+  ptr.setU32(80, value, dflt);
 }
 
 /** Struct meerkat.capnp:UpstreamPackageReach. */

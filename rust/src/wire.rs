@@ -967,6 +967,10 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
                 b.set_openssf_score(p.openssf_score);
                 b.set_fair_passed(p.fair_passed);
                 b.set_fair_total(p.fair_total);
+                b.set_role(&p.role);
+                b.set_area(&p.area);
+                b.set_since(&p.since);
+                b.set_note(&p.note);
             }
         }
         {
@@ -983,6 +987,7 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
             tot.set_total_files(rollup.totals.total_files);
             tot.set_dependent_packages(rollup.totals.dependent_packages);
             tot.set_dependent_repos(rollup.totals.dependent_repos);
+            tot.set_maintainer_count(rollup.totals.maintainer_count);
         }
         write_contributor_profile(
             root.reborrow().init_contributor(),
@@ -1037,6 +1042,10 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             openssf_score: p.get_openssf_score(),
             fair_passed: p.get_fair_passed(),
             fair_total: p.get_fair_total(),
+            role: text_or_empty(p.get_role())?,
+            area: text_or_empty(p.get_area())?,
+            since: text_or_empty(p.get_since())?,
+            note: text_or_empty(p.get_note())?,
         });
     }
     let t = root.get_totals()?;
@@ -1070,6 +1079,7 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             total_files: t.get_total_files(),
             dependent_packages: t.get_dependent_packages(),
             dependent_repos: t.get_dependent_repos(),
+            maintainer_count: t.get_maintainer_count(),
         },
         contributor,
         contributions,

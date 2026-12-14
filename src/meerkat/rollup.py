@@ -17,6 +17,13 @@ from meerkat.render import render_rollup_page
 from meerkat.svg import render_contributions_svg, render_rollup_svg
 
 
+def _is_owned_maintainer_role(role: str) -> bool:
+    r = role.strip().lower()
+    return any(
+        tok in r for tok in ("creator", "maintainer", "lead", "owner", "author")
+    ) or r == "core"
+
+
 def _extract_project_summary(
     name: str,
     slug: str,
@@ -25,9 +32,17 @@ def _extract_project_summary(
     repo_url: str,
     category: str,
     payload: dict[str, Any] | None,
+    *,
+    role: str = "",
+    area: str = "",
+    since: str = "",
+    note: str = "",
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Extract normalized project metrics + unique own-DOI citation map."""
     own_doi_cites: dict[str, int] = {}
+    role_fields = {
+        k: v for k, v in (("role", role), ("area", area), ("since", since), ("note", note)) if v
+    }
     if not isinstance(payload, dict) or not any(
         isinstance(payload.get(key), dict) and payload[key]
         for key in ("totals", "github", "scholarly", "antics")
@@ -48,6 +63,7 @@ def _extract_project_summary(
                 "antics_pageviews": 0,
                 "antics_dashboard_url": "",
                 "updated_utc": "",
+                **role_fields,
             },
             own_doi_cites,
         )
@@ -102,6 +118,7 @@ def _extract_project_summary(
             "antics_pageviews": int(antics.get("pageviews", 0)),
             "antics_dashboard_url": str(antics.get("dashboard_url", "")),
             "updated_utc": str(payload.get("updated_utc", "")),
+            **role_fields,
         },
         own_doi_cites,
     )
@@ -133,13 +150,30 @@ def run_rollup(
             repo_url=pref.repo_url,
             category=pref.category,
             payload=payload if isinstance(payload, dict) else None,
+            role=pref.role,
+            area=pref.area,
+            since=pref.since,
+            note=pref.note,
         )
         rows.append(row)
         for doi, count in own_cites.items():
             dedup_doi_cites[doi] = max(dedup_doi_cites.get(doi, 0), count)
 
+    maintainer_count = sum(1 for r in rows if _is_owned_maintainer_role(str(r.get("role", ""))))
+    totals_dict: dict[str, Any] = {
+        "project_count": len(rows),
+        "ok_count": sum(1 for r in rows if r["status"] == "ok"),
+        "all_downloads": sum(int(r["all_downloads"]) for r in rows),
+        "stars": sum(int(r["stars"]) for r in rows),
+        "unique_doi_count": len(dedup_doi_cites),
+        "citations": sum(dedup_doi_cites.values()),
+        "antics_visitor_days": sum(int(r["antics_visitor_days"]) for r in rows),
+        "antics_pageviews": sum(int(r["antics_pageviews"]) for r in rows),
+    }
+    if maintainer_count > 0:
+        totals_dict["maintainer_count"] = maintainer_count
     rollup: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "updated_utc": now,
         "rollup": {
             "title": cfg.title,
@@ -147,16 +181,7 @@ def run_rollup(
             "description": cfg.description,
         },
         "projects": rows,
-        "totals": {
-            "project_count": len(rows),
-            "ok_count": sum(1 for r in rows if r["status"] == "ok"),
-            "all_downloads": sum(int(r["all_downloads"]) for r in rows),
-            "stars": sum(int(r["stars"]) for r in rows),
-            "unique_doi_count": len(dedup_doi_cites),
-            "citations": sum(dedup_doi_cites.values()),
-            "antics_visitor_days": sum(int(r["antics_visitor_days"]) for r in rows),
-            "antics_pageviews": sum(int(r["antics_pageviews"]) for r in rows),
-        },
+        "totals": totals_dict,
     }
 
     json_abs = cfg.root_dir / cfg.json_path

@@ -1080,7 +1080,20 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
                     format_commas(row.antics_pageviews)
                 ));
             }
-            lines.extend([format!("{subheading} {}", row.name), String::new(), counts, String::new()]);
+            lines.push(format!("{subheading} {}", row.name));
+            lines.push(String::new());
+            if let Some(role_label) = row.display_role() {
+                let mut meta_bits = vec![format!("{bold}{role_label}{bold}")];
+                if !row.since.is_empty() {
+                    meta_bits.push(format!("since {}", row.since));
+                }
+                if !row.note.is_empty() {
+                    meta_bits.push(row.note.clone());
+                }
+                lines.push(meta_bits.join(" — "));
+                lines.push(String::new());
+            }
+            lines.extend([counts, String::new()]);
 
             let mut targets = Vec::new();
             if !row.docs_url.is_empty() {
