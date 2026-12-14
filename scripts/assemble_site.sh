@@ -40,6 +40,8 @@ required_files=(
   robots.txt
   sitemap.xml
   llms.txt
+  stats.capnp.bin
+  stats.json
   docs/index.html
   docs/quickstart.html
   docs/citations.html

@@ -9,10 +9,10 @@
   </style>
   <rect class="bg" x="0" y="0" width="760" height="148" rx="12" />
   <text class="title" x="24" y="32">meerkat Cumulative Downloads by Channel</text>
-  <text class="sub" x="24" y="50">Updated 2026-12-13 UTC | Total tracked downloads: 0</text>
+  <text class="sub" x="24" y="50">Updated 2026-12-14 UTC | Total tracked downloads: 0</text>
   <text class="lbl" x="24" y="86">PyPI: meerkat-stats</text>
   <rect class="track" x="215" y="71" width="435" height="20" rx="5" />
-  <rect x="215" y="71" width="4" height="20" rx="5" fill="#0ea5e9" />
-  <text class="val" x="664" y="86">0</text>
+  <rect x="215" y="71" width="0" height="20" rx="5" fill="#0ea5e9" />
+  <text class="val" x="736" text-anchor="end" y="86">0</text>
   <text class="sub" x="24" y="134">Sources: pypistats.org (non-mirror) | Zero runtime telemetry.</text>
 </svg>

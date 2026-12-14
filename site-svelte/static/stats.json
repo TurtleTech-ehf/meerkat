@@ -1,0 +1,268 @@
+{
+  "schema_version": 2,
+  "updated_utc": "2026-12-14T02:24:12Z",
+  "project": {
+    "name": "meerkat",
+    "slug": "meerkat",
+    "docs_url": "https://meerkat.turtletech.us/docs",
+    "repo": "TurtleTech-ehf/meerkat"
+  },
+  "crates": {},
+  "pypi": {
+    "meerkat-stats": {
+      "name": "meerkat-stats",
+      "url": "https://pypi.org/project/meerkat-stats/",
+      "latest_version": "n/a",
+      "downloads": 0,
+      "recent_downloads": 0,
+      "last_day": 0,
+      "last_week": 0,
+      "last_month": 0,
+      "versions": 0,
+      "releases": 0,
+      "status": "cached",
+      "fetched_at": "2026-12-13T15:09:48Z"
+    }
+  },
+  "conda_forge": {},
+  "npm": {},
+  "cran": {},
+  "github": {
+    "repo": "TurtleTech-ehf/meerkat",
+    "url": "https://github.com/TurtleTech-ehf/meerkat",
+    "stars": 0,
+    "forks": 0,
+    "watchers": 0,
+    "open_issues": 0,
+    "release_count": 0,
+    "release_downloads": 0,
+    "contributors": 1,
+    "latest_tag": "n/a",
+    "status": "cached",
+    "fetched_at": "2026-12-13T15:09:48Z"
+  },
+  "scholarly": {
+    "works": [],
+    "zenodo": [],
+    "total_citations": 0,
+    "zenodo_downloads": 0,
+    "zenodo_views": 0,
+    "status": "ok",
+    "fetched_at": "2026-12-14T02:24:12Z"
+  },
+  "antics": {
+    "mode": "dashboard",
+    "period": "30d",
+    "embed": false,
+    "domain": "meerkat.turtletech.us",
+    "dashboard_url": "https://antics.turtletech.us",
+    "visitor_days": 0,
+    "pageviews": 0,
+    "top_pages": [],
+    "top_sources": [],
+    "top_countries": [],
+    "status": "ok",
+    "fetched_at": "2026-12-14T02:24:12Z"
+  },
+  "ecosystems": [],
+  "totals": {
+    "all_downloads": 0,
+    "crates_downloads": 0,
+    "pypi_downloads": 0,
+    "conda_forge_downloads": 0,
+    "npm_downloads": 0,
+    "cran_downloads": 0,
+    "github_release_downloads": 0,
+    "zenodo_downloads": 0,
+    "citations": 0
+  },
+  "history": [
+    {
+      "date": "2026-12-13",
+      "all_downloads": 0,
+      "crates_downloads": 0,
+      "pypi_downloads": 0,
+      "conda_forge_downloads": 0,
+      "github_releases": 0,
+      "github_stars": 0,
+      "citations": 0
+    },
+    {
+      "date": "2026-12-14",
+      "all_downloads": 0,
+      "crates_downloads": 0,
+      "pypi_downloads": 0,
+      "conda_forge_downloads": 0,
+      "github_releases": 0,
+      "github_stars": 0,
+      "citations": 0
+    }
+  ],
+  "codebase": {
+    "total_files": 72,
+    "total_code": 12578,
+    "total_comments": 143,
+    "total_blanks": 1349,
+    "total_lines": 14070,
+    "languages": [
+      {
+        "name": "Rust",
+        "files": 15,
+        "code": 5912,
+        "comments": 4,
+        "blanks": 377,
+        "lines": 6293,
+        "inaccurate": false
+      },
+      {
+        "name": "Python",
+        "files": 17,
+        "code": 3547,
+        "comments": 13,
+        "blanks": 341,
+        "lines": 3901,
+        "inaccurate": false
+      },
+      {
+        "name": "TypeScript",
+        "files": 5,
+        "code": 1647,
+        "comments": 35,
+        "blanks": 479,
+        "lines": 2161,
+        "inaccurate": false
+      },
+      {
+        "name": "JSON",
+        "files": 4,
+        "code": 460,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 460,
+        "inaccurate": false
+      },
+      {
+        "name": "Svelte",
+        "files": 6,
+        "code": 415,
+        "comments": 0,
+        "blanks": 33,
+        "lines": 448,
+        "inaccurate": false
+      },
+      {
+        "name": "ReStructuredText",
+        "files": 6,
+        "code": 145,
+        "comments": 0,
+        "blanks": 45,
+        "lines": 190,
+        "inaccurate": false
+      },
+      {
+        "name": "SVG",
+        "files": 4,
+        "code": 117,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 117,
+        "inaccurate": false
+      },
+      {
+        "name": "TOML",
+        "files": 3,
+        "code": 108,
+        "comments": 0,
+        "blanks": 16,
+        "lines": 124,
+        "inaccurate": false
+      },
+      {
+        "name": "Shell",
+        "files": 1,
+        "code": 56,
+        "comments": 4,
+        "blanks": 8,
+        "lines": 68,
+        "inaccurate": false
+      },
+      {
+        "name": "HTML",
+        "files": 2,
+        "code": 54,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 54,
+        "inaccurate": false
+      },
+      {
+        "name": "CSS",
+        "files": 1,
+        "code": 46,
+        "comments": 1,
+        "blanks": 8,
+        "lines": 55,
+        "inaccurate": false
+      },
+      {
+        "name": "YAML",
+        "files": 1,
+        "code": 37,
+        "comments": 0,
+        "blanks": 3,
+        "lines": 40,
+        "inaccurate": false
+      },
+      {
+        "name": "JavaScript",
+        "files": 2,
+        "code": 24,
+        "comments": 2,
+        "blanks": 3,
+        "lines": 29,
+        "inaccurate": false
+      },
+      {
+        "name": "XML",
+        "files": 1,
+        "code": 10,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 10,
+        "inaccurate": false
+      },
+      {
+        "name": "Markdown",
+        "files": 2,
+        "code": 0,
+        "comments": 67,
+        "blanks": 33,
+        "lines": 100,
+        "inaccurate": false
+      },
+      {
+        "name": "Plain Text",
+        "files": 2,
+        "code": 0,
+        "comments": 17,
+        "blanks": 3,
+        "lines": 20,
+        "inaccurate": false
+      }
+    ],
+    "scanned_at": "2026-12-14T02:24:12Z"
+  },
+  "git_health": {
+    "total_commits": 24,
+    "commits_90d": 24,
+    "commits_365d": 24,
+    "author_count": 1,
+    "first_commit_utc": "2026-12-13T06:41:20-06:00",
+    "last_commit_utc": "2026-12-13T15:02:59-06:00",
+    "latest_tag": "v1",
+    "tag_count": 6,
+    "license": "",
+    "workflow_count": 3,
+    "has_ci": true
+  }
+}

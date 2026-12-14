@@ -19,6 +19,7 @@ embed = false
 [output]
 format = "mkdocs"
 json = "docs/source/_static/stats.json"
+capnp = "docs/source/_static/stats.capnp.bin"
 svg = "docs/source/_static/adoption_summary.svg"
 svg_doc_path = "_static/adoption_summary.svg"
 page = "docs/source/stats.md"
@@ -27,3 +28,10 @@ author = "TurtleTech ehf."
 privacy_note = "`meerkat` contains **zero** runtime telemetry and never phones home. All figures below come exclusively from public package registries, GitHub API, and cookieless Antics documentation aggregates."
 workflow_path = ".github/workflows/update_stats.yml"
 stats_json_url = "https://meerkat.turtletech.us/docs/_static/stats.json"
+stats_capnp_url = "https://meerkat.turtletech.us/docs/_static/stats.capnp.bin"
+
+[codebase]
+enabled = true
+git_health = true
+svg = "docs/source/_static/codebase_languages.svg"
+svg_doc_path = "_static/codebase_languages.svg"

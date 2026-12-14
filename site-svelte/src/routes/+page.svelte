@@ -43,8 +43,8 @@
     },
     {
       icon: iconBook,
-      title: 'Native Docs Output',
-      description: 'Renders clean Org-mode, Sphinx MyST, Hugo, and MkDocs Material pages plus a crisp SVG bar chart -- powered purely by Python 3.11+ stdlib.',
+      title: 'Rust + Cap\'n Proto + tokei',
+      description: 'Native Rust engine with packed Cap\'n Proto snapshots (~69% smaller than JSON), zero-copy @haozeke/capnp browser decoding, and embedded tokei language + Git analytics.',
     },
   ];
 
@@ -82,11 +82,12 @@
       ],
     },
     {
-      title: 'Python and Git',
+      title: 'Rust CLI (Cap\'n Proto + tokei)',
       lines: [
-        { text: '# Python 3.11+ in an active environment', type: 'comment' as const },
-        { text: 'python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@9be1bfcc7a7ddeca37c50eb92056c98457bee79e', type: 'cmd' as const },
+        { text: '# Native Rust binary with Cap\'n Proto & tokei', type: 'comment' as const },
+        { text: 'cargo install --git https://github.com/TurtleTech-ehf/meerkat', type: 'cmd' as const },
         { text: 'meerkat fetch --config meerkat.toml', type: 'cmd' as const },
+        { text: 'meerkat inspect docs/source/_static/stats.capnp.bin', type: 'cmd' as const },
       ],
     },
     {

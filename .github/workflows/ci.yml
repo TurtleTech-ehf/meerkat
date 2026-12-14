@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  test-python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -18,5 +18,32 @@ jobs:
       - name: Install pytest
         run: python3 -m pip install pytest
 
-      - name: Run test suite (including C++20, Rust, and Python codegen smoke tests)
+      - name: Run Python test suite (v1 compatibility + codegen smoke tests)
         run: pytest -v
+
+  test-rust-capnp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: HaoZeke/capnp-ts
+          path: capnp-ts
+
+      - name: Install Cap'n Proto compiler & CLI
+        run: sudo apt-get update && sudo apt-get install -y capnproto
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Run Rust test suite (capnp + tokei + rollup + cite-gen)
+        run: cargo test -- --nocapture
+
+      - name: Verify 3-way wire parity (Rust -> capnp CLI -> @haozeke/capnp)
+        run: |
+          capnp decode --packed schemas/meerkat.capnp StatsSnapshot < docs/source/_static/stats.capnp.bin > /dev/null
+          mkdir -p site-svelte/node_modules/@haozeke
+          ln -sfn "$GITHUB_WORKSPACE/capnp-ts" site-svelte/node_modules/@haozeke/capnp
+          cd site-svelte && bun test src/lib/capnpDecoder.test.ts

@@ -1,0 +1,797 @@
+//! TOML configuration loaders for `meerkat.toml`, `citations.toml`, and rollup manifests.
+
+use anyhow::{Context, Result, bail};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::model::{CitationEntry, CitationManifest, EcosystemNote};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DoiSpec {
+    pub doi: String,
+    pub label: String,
+    pub kind: String,
+    pub own: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZenodoSpec {
+    pub record_id: String,
+    pub label: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnticsConfig {
+    pub mode: String,
+    pub share_token: String,
+    pub api_base: String,
+    pub dashboard_base: String,
+    pub period: String,
+    pub embed: bool,
+    pub widget_url: String,
+    pub dashboard_url: String,
+    pub domain: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodebaseConfig {
+    pub enabled: bool,
+    pub paths: Vec<PathBuf>,
+    pub exclude: Vec<String>,
+    pub git_health: bool,
+    pub svg_path: Option<PathBuf>,
+    pub svg_doc_path: String,
+}
+
+impl Default for CodebaseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            paths: vec![PathBuf::from(".")],
+            exclude: vec![
+                "target".into(),
+                "node_modules".into(),
+                "dist".into(),
+                "build".into(),
+                ".git".into(),
+                ".venv".into(),
+                "__pycache__".into(),
+                "docs/build".into(),
+            ],
+            git_health: true,
+            svg_path: None,
+            svg_doc_path: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutputConfig {
+    pub format: String,
+    pub json_path: PathBuf,
+    pub capnp_path: Option<PathBuf>,
+    pub svg_path: PathBuf,
+    pub svg_doc_path: String,
+    pub page_path: PathBuf,
+    pub history_limit: usize,
+    pub title: String,
+    pub author: String,
+    pub privacy_note: String,
+    pub workflow_path: String,
+    pub stats_json_url: String,
+    pub stats_capnp_url: String,
+    pub sphinx_design: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub slug: String,
+    pub docs_url: String,
+    pub repo: String,
+    pub citations_file: Option<PathBuf>,
+    pub crates: Vec<String>,
+    pub pypi: Vec<String>,
+    pub conda_forge: Vec<String>,
+    pub npm: Vec<String>,
+    pub cran: Vec<String>,
+    pub dois: Vec<DoiSpec>,
+    pub zenodo: Vec<ZenodoSpec>,
+    pub ecosystems: Vec<EcosystemNote>,
+    pub antics: Option<AnticsConfig>,
+    pub codebase: CodebaseConfig,
+    pub output: OutputConfig,
+    pub root_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RollupProjectRef {
+    pub name: String,
+    pub slug: String,
+    pub stats_json_url: String,
+    pub stats_capnp_url: String,
+    pub docs_url: String,
+    pub repo_url: String,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RollupConfig {
+    pub title: String,
+    pub scope: String,
+    pub description: String,
+    pub format: String,
+    pub json_path: PathBuf,
+    pub capnp_path: Option<PathBuf>,
+    pub svg_path: Option<PathBuf>,
+    pub page_path: PathBuf,
+    pub projects: Vec<RollupProjectRef>,
+    pub root_dir: PathBuf,
+}
+
+fn require_schema_v1(raw: &toml::Table, path: &Path) -> Result<()> {
+    if let Some(v) = raw.get("schema_version") {
+        let ver = v.as_integer().unwrap_or(-1);
+        if ver != 1 && ver != 2 {
+            bail!(
+                "{}: unsupported schema_version={} (expected 1 or 2)",
+                path.display(),
+                ver
+            );
+        }
+    }
+    Ok(())
+}
+
+fn str_field(table: &toml::Table, key: &str) -> String {
+    table
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn bool_field(table: &toml::Table, key: &str, default: bool) -> bool {
+    table
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default)
+}
+
+fn str_list(table: &toml::Table, key: &str) -> Result<Vec<String>> {
+    let Some(val) = table.get(key) else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .with_context(|| format!("expected list for '{key}'"))?;
+    Ok(arr
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
+    if !path.exists() {
+        bail!("citations config not found: {}", path.display());
+    }
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("reading citations config {}", path.display()))?;
+    let raw: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    require_schema_v1(&raw, path)?;
+
+    let meta = raw
+        .get("meta")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("{}: missing [meta] table", path.display()))?;
+    let software = str_field(meta, "software");
+    if software.is_empty() {
+        bail!("{}: [meta].software is required", path.display());
+    }
+    let slug = {
+        let s = str_field(meta, "slug");
+        if s.is_empty() {
+            software.to_lowercase().replace(' ', "-")
+        } else {
+            s
+        }
+    };
+    let env_disable = {
+        let s = str_field(meta, "env_disable");
+        if s.is_empty() {
+            format!("{}_NO_CITE", slug.to_uppercase().replace('-', "_"))
+        } else {
+            s
+        }
+    };
+    let bibtex_filename = {
+        let s = str_field(meta, "bibtex_filename");
+        if s.is_empty() {
+            format!("{}_citations.bib", slug.replace('-', "_"))
+        } else {
+            s
+        }
+    };
+    let banner_header = {
+        let s = str_field(meta, "banner_header");
+        if s.is_empty() {
+            format!("Please cite the following works for the methods used in this {software} run:")
+        } else {
+            s
+        }
+    };
+
+    let raw_entries = raw
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .with_context(|| format!("{}: at least one [[entries]] item is required", path.display()))?;
+    if raw_entries.is_empty() {
+        bail!("{}: at least one [[entries]] item is required", path.display());
+    }
+
+    let mut seen_keys = HashSet::new();
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for (idx, item) in raw_entries.iter().enumerate() {
+        let tbl = item
+            .as_table()
+            .with_context(|| format!("{}: entries[{idx}] must be a table", path.display()))?;
+        let key = str_field(tbl, "key");
+        let label = str_field(tbl, "label");
+        let doi = str_field(tbl, "doi");
+        let citation = str_field(tbl, "citation");
+        let bibtex = str_field(tbl, "bibtex");
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            bail!(
+                "{}: entries[{idx}].key must be non-empty snake_case: {key:?}",
+                path.display()
+            );
+        }
+        if !seen_keys.insert(key.clone()) {
+            bail!("{}: duplicate citation key {key:?}", path.display());
+        }
+        if label.is_empty() || citation.is_empty() || bibtex.is_empty() {
+            bail!(
+                "{}: entries[{idx}] ({key}) requires label, citation, and bibtex",
+                path.display()
+            );
+        }
+        entries.push(CitationEntry {
+            key,
+            label,
+            doi,
+            citation,
+            bibtex,
+            own: bool_field(tbl, "own", true),
+            always: bool_field(tbl, "always", false),
+            trigger: str_field(tbl, "trigger"),
+        });
+    }
+
+    Ok(CitationManifest {
+        schema_version: 1,
+        software,
+        slug,
+        env_disable,
+        bibtex_filename,
+        banner_header,
+        entries,
+    })
+}
+
+pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
+    if !path.exists() {
+        bail!("config not found: {}", path.display());
+    }
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("reading config {}", path.display()))?;
+    let raw: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    require_schema_v1(&raw, path)?;
+
+    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root_dir = abs_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let proj = raw
+        .get("project")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("{}: missing [project] table", path.display()))?;
+    let name = str_field(proj, "name");
+    if name.is_empty() {
+        bail!("{}: [project].name is required", path.display());
+    }
+    let slug = {
+        let s = str_field(proj, "slug");
+        if s.is_empty() {
+            name.to_lowercase().replace(' ', "-")
+        } else {
+            s
+        }
+    };
+    let docs_url = str_field(proj, "docs_url")
+        .trim_end_matches('/')
+        .to_string();
+    let repo = str_field(proj, "repo");
+
+    let citations_rel = str_field(proj, "citations_file");
+    let citations_file = if citations_rel.is_empty() {
+        None
+    } else {
+        Some(root_dir.join(citations_rel))
+    };
+
+    let empty_table = toml::Table::new();
+    let reg = raw
+        .get("registries")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let schol = raw
+        .get("scholarly")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+
+    let mut dois = Vec::new();
+    let mut seen_dois = HashSet::new();
+    if let Some(ref cf) = citations_file {
+        if cf.exists() {
+            let cit_cfg = load_citations_config(cf)?;
+            for entry in cit_cfg.entries {
+                if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
+                    dois.push(DoiSpec {
+                        doi: entry.doi,
+                        label: entry.label,
+                        kind: "paper".to_string(),
+                        own: true,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = schol.get("dois").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let d = s.trim().to_string();
+                if !d.is_empty() && seen_dois.insert(d.clone()) {
+                    dois.push(DoiSpec {
+                        label: d.clone(),
+                        doi: d,
+                        kind: "paper".to_string(),
+                        own: true,
+                    });
+                }
+            } else if let Some(tbl) = item.as_table() {
+                let d = str_field(tbl, "doi");
+                if !d.is_empty() && seen_dois.insert(d.clone()) {
+                    let label = {
+                        let l = str_field(tbl, "label");
+                        if l.is_empty() { d.clone() } else { l }
+                    };
+                    let kind = {
+                        let k = str_field(tbl, "kind");
+                        if k.is_empty() { "paper".to_string() } else { k }
+                    };
+                    dois.push(DoiSpec {
+                        doi: d,
+                        label,
+                        kind,
+                        own: bool_field(tbl, "own", true),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut zenodo = Vec::new();
+    if let Some(arr) = schol.get("zenodo_records").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let rec = s.trim().to_string();
+                if !rec.is_empty() {
+                    zenodo.push(ZenodoSpec {
+                        record_id: rec,
+                        label: "Zenodo Archive".to_string(),
+                        note: String::new(),
+                    });
+                }
+            } else if let Some(n) = item.as_integer() {
+                zenodo.push(ZenodoSpec {
+                    record_id: n.to_string(),
+                    label: "Zenodo Archive".to_string(),
+                    note: String::new(),
+                });
+            } else if let Some(tbl) = item.as_table() {
+                let rec = tbl
+                    .get("record_id")
+                    .map(|v| match v {
+                        toml::Value::String(s) => s.trim().to_string(),
+                        toml::Value::Integer(n) => n.to_string(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                if !rec.is_empty() {
+                    let label = {
+                        let l = str_field(tbl, "label");
+                        if l.is_empty() {
+                            "Zenodo Archive".to_string()
+                        } else {
+                            l
+                        }
+                    };
+                    zenodo.push(ZenodoSpec {
+                        record_id: rec,
+                        label,
+                        note: str_field(tbl, "note"),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut ecosystems = Vec::new();
+    if let Some(arr) = raw.get("ecosystems").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(tbl) = item.as_table() {
+                let channel = str_field(tbl, "channel");
+                if !channel.is_empty() {
+                    let latest = {
+                        let s = str_field(tbl, "latest");
+                        if s.is_empty() { "n/a".into() } else { s }
+                    };
+                    let downloads_label = {
+                        let s = str_field(tbl, "downloads_label");
+                        if s.is_empty() { "n/a".into() } else { s }
+                    };
+                    ecosystems.push(EcosystemNote {
+                        channel,
+                        artifact: str_field(tbl, "artifact"),
+                        latest,
+                        downloads_label,
+                        notes: str_field(tbl, "notes"),
+                        url: str_field(tbl, "url"),
+                    });
+                }
+            }
+        }
+    }
+
+    let antics = if let Some(tbl) = raw.get("antics").and_then(|v| v.as_table()) {
+        let mode = {
+            let m = str_field(tbl, "mode");
+            if m.is_empty() { "dashboard".into() } else { m }
+        };
+        if mode != "dashboard" && mode != "share" {
+            bail!("{}: [antics].mode must be 'dashboard' or 'share'", path.display());
+        }
+        let embed = bool_field(tbl, "embed", false);
+        let widget_url = str_field(tbl, "widget_url");
+        if embed && mode != "dashboard" && widget_url.is_empty() {
+            bail!(
+                "{}: [antics].embed=true requires mode='dashboard' with a signed widget_url",
+                path.display()
+            );
+        }
+        let api_base = {
+            let s = str_field(tbl, "api_base");
+            if s.is_empty() {
+                "https://antics-api.turtletech.us".into()
+            } else {
+                s.trim_end_matches('/').to_string()
+            }
+        };
+        let dashboard_base = {
+            let s = str_field(tbl, "dashboard_base");
+            if s.is_empty() {
+                "https://antics.turtletech.us".into()
+            } else {
+                s.trim_end_matches('/').to_string()
+            }
+        };
+        let period = {
+            let s = str_field(tbl, "period");
+            if s.is_empty() { "30d".into() } else { s }
+        };
+        Some(AnticsConfig {
+            mode,
+            share_token: str_field(tbl, "share_token"),
+            api_base,
+            dashboard_base,
+            period,
+            embed,
+            widget_url,
+            dashboard_url: str_field(tbl, "dashboard_url"),
+            domain: str_field(tbl, "domain"),
+        })
+    } else {
+        None
+    };
+
+    let mut codebase = CodebaseConfig::default();
+    if let Some(tbl) = raw.get("codebase").and_then(|v| v.as_table()) {
+        codebase.enabled = bool_field(tbl, "enabled", true);
+        codebase.git_health = bool_field(tbl, "git_health", true);
+        let paths = str_list(tbl, "paths")?;
+        if !paths.is_empty() {
+            codebase.paths = paths.into_iter().map(PathBuf::from).collect();
+        }
+        let extra_ex = str_list(tbl, "exclude")?;
+        if !extra_ex.is_empty() {
+            codebase.exclude = extra_ex;
+        }
+        let svg_s = str_field(tbl, "svg");
+        if !svg_s.is_empty() {
+            codebase.svg_path = Some(PathBuf::from(svg_s));
+        }
+        let svg_doc = str_field(tbl, "svg_doc_path");
+        if !svg_doc.is_empty() {
+            codebase.svg_doc_path = svg_doc;
+        }
+    }
+
+    let out_tbl = raw
+        .get("output")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let format = {
+        let f = str_field(out_tbl, "format");
+        if f.is_empty() { "org".into() } else { f }
+    };
+    if !matches!(format.as_str(), "org" | "myst" | "hugo" | "mkdocs") {
+        bail!(
+            "{}: [output].format must be 'org', 'myst', 'hugo', or 'mkdocs'",
+            path.display()
+        );
+    }
+
+    let json_path = {
+        let s = str_field(out_tbl, "json");
+        PathBuf::from(if s.is_empty() {
+            "docs/source/_static/stats.json"
+        } else {
+            &s
+        })
+    };
+    let capnp_path = match out_tbl.get("capnp") {
+        Some(toml::Value::Boolean(false)) => None,
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
+        _ => Some(json_path.with_extension("capnp.bin")),
+    };
+    let svg_path = {
+        let s = str_field(out_tbl, "svg");
+        PathBuf::from(if s.is_empty() {
+            "docs/figures/adoption_summary.svg"
+        } else {
+            &s
+        })
+    };
+    let svg_doc_path = {
+        let s = str_field(out_tbl, "svg_doc_path");
+        if s.is_empty() {
+            "/_static/figures/adoption_summary.svg".into()
+        } else {
+            s
+        }
+    };
+    let page_path = {
+        let s = str_field(out_tbl, "page");
+        PathBuf::from(if s.is_empty() {
+            "docs/orgmode/stats.org"
+        } else {
+            &s
+        })
+    };
+    let history_limit = out_tbl
+        .get("history_limit")
+        .and_then(|v| v.as_integer())
+        .map(|n| n.max(1) as usize)
+        .unwrap_or(365);
+    let title = {
+        let s = str_field(out_tbl, "title");
+        if s.is_empty() {
+            "Usage & Adoption Statistics".into()
+        } else {
+            s
+        }
+    };
+    let workflow_path = {
+        let s = str_field(out_tbl, "workflow_path");
+        if s.is_empty() {
+            ".github/workflows/update_stats.yml".into()
+        } else {
+            s
+        }
+    };
+    let stats_json_url = {
+        let s = str_field(out_tbl, "stats_json_url");
+        if !s.is_empty() {
+            s
+        } else if !docs_url.is_empty() {
+            format!("{docs_url}/_static/stats.json")
+        } else {
+            String::new()
+        }
+    };
+    let stats_capnp_url = {
+        let s = str_field(out_tbl, "stats_capnp_url");
+        if !s.is_empty() {
+            s
+        } else if stats_json_url.ends_with(".json") {
+            format!("{}.capnp.bin", stats_json_url.trim_end_matches(".json"))
+        } else {
+            String::new()
+        }
+    };
+
+    Ok(ProjectConfig {
+        name,
+        slug,
+        docs_url,
+        repo,
+        citations_file,
+        crates: str_list(reg, "crates")?,
+        pypi: str_list(reg, "pypi")?,
+        conda_forge: str_list(reg, "conda_forge")?,
+        npm: str_list(reg, "npm")?,
+        cran: str_list(reg, "cran")?,
+        dois,
+        zenodo,
+        ecosystems,
+        antics,
+        codebase,
+        output: OutputConfig {
+            format,
+            json_path,
+            capnp_path,
+            svg_path,
+            svg_doc_path,
+            page_path,
+            history_limit,
+            title,
+            author: str_field(out_tbl, "author"),
+            privacy_note: str_field(out_tbl, "privacy_note"),
+            workflow_path,
+            stats_json_url,
+            stats_capnp_url,
+            sphinx_design: bool_field(out_tbl, "sphinx_design", false),
+        },
+        root_dir,
+    })
+}
+
+pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
+    if !path.exists() {
+        bail!("rollup manifest not found: {}", path.display());
+    }
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("reading rollup manifest {}", path.display()))?;
+    let raw: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    require_schema_v1(&raw, path)?;
+
+    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root_dir = abs_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let meta = raw
+        .get("rollup")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("{}: missing [rollup] table", path.display()))?;
+    let title = {
+        let s = str_field(meta, "title");
+        if s.is_empty() {
+            "Software Adoption Overview".into()
+        } else {
+            s
+        }
+    };
+    let scope = {
+        let s = str_field(meta, "scope");
+        if s.is_empty() { "fleet".into() } else { s }
+    };
+    let description = str_field(meta, "description");
+
+    let empty_table = toml::Table::new();
+    let out = raw
+        .get("output")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let format = {
+        let f = str_field(out, "format");
+        if f.is_empty() { "hugo".into() } else { f }
+    };
+    if !matches!(format.as_str(), "hugo" | "myst" | "org" | "json") {
+        bail!(
+            "{}: [output].format must be 'hugo', 'myst', 'org', or 'json'",
+            path.display()
+        );
+    }
+
+    let json_path = {
+        let s = str_field(out, "json");
+        PathBuf::from(if s.is_empty() {
+            "data/adoption_rollup.json"
+        } else {
+            &s
+        })
+    };
+    let capnp_path = match out.get("capnp") {
+        Some(toml::Value::Boolean(false)) => None,
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
+        _ => Some(json_path.with_extension("capnp.bin")),
+    };
+    let svg_raw = str_field(out, "svg");
+    let svg_path = if svg_raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(svg_raw))
+    };
+    let page_path = {
+        let s = str_field(out, "page");
+        PathBuf::from(if s.is_empty() {
+            "content/software/stats.md"
+        } else {
+            &s
+        })
+    };
+
+    let raw_projects = raw
+        .get("projects")
+        .and_then(|v| v.as_array())
+        .with_context(|| format!("{}: at least one [[projects]] entry is required", path.display()))?;
+    if raw_projects.is_empty() {
+        bail!("{}: at least one [[projects]] entry is required", path.display());
+    }
+
+    let mut projects = Vec::with_capacity(raw_projects.len());
+    for (idx, item) in raw_projects.iter().enumerate() {
+        let tbl = item
+            .as_table()
+            .with_context(|| format!("{}: projects[{idx}] must be a table", path.display()))?;
+        let name = str_field(tbl, "name");
+        let stats_json_url = str_field(tbl, "stats_json_url");
+        if name.is_empty() || stats_json_url.is_empty() {
+            bail!(
+                "{}: projects[{idx}] requires name and stats_json_url",
+                path.display()
+            );
+        }
+        let slug = {
+            let s = str_field(tbl, "slug");
+            if s.is_empty() {
+                name.to_lowercase().replace(' ', "-")
+            } else {
+                s
+            }
+        };
+        projects.push(RollupProjectRef {
+            name,
+            slug,
+            stats_json_url,
+            stats_capnp_url: str_field(tbl, "stats_capnp_url"),
+            docs_url: str_field(tbl, "docs_url"),
+            repo_url: str_field(tbl, "repo_url"),
+            category: str_field(tbl, "category"),
+        });
+    }
+
+    Ok(RollupConfig {
+        title,
+        scope,
+        description,
+        format,
+        json_path,
+        capnp_path,
+        svg_path,
+        page_path,
+        projects,
+        root_dir,
+    })
+}
