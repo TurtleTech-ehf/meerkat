@@ -103,6 +103,31 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 - **[Snapper](https://snapper.turtletech.us)** -- Format-aware semantic line breaks for clean academic git diffs.
 - **[Ridley](https://ridley.turtletech.us)** -- Local-first research paper library and PDF annotator.
 
+## Sphinx discoverability
+
+`meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, so any theme can use it. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git.
+
+```python
+extensions = ["meerkat.sphinx_discoverability"]
+
+html_baseurl = "https://project.example/"
+meerkat_site_description = "One sentence about the project."
+meerkat_author_id = "https://research.rgoswami.me/#person"
+meerkat_programming_languages = ["Python", "Rust"]
+```
+
+`index` is the site root (`https://project.example/`). Other pages are `pagename.html` unless `meerkat_clean_urls` is true. Sitemap `<loc>` values use that same rule.
+
+Shibuya's Ecosystem menu comes from `ecosystem_nav_links()`. Pass `exclude` to drop the current site:
+
+```python
+from meerkat.sphinx_discoverability import ecosystem_nav_links
+
+html_theme_options = {
+    "nav_links": [ecosystem_nav_links(exclude={"https://project.example/"})],
+}
+```
+
 ## License
 
 MIT License -- Copyright (c) TurtleTech ehf.

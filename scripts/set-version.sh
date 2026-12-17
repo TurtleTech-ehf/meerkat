@@ -52,7 +52,7 @@ cargo_toml = Path("Cargo.toml")
 if cargo_toml.is_file():
     update_cargo_toml(cargo_toml)
 
-for json_rel in ("package.json", "npm/package.json", "server.json"):
+for json_rel in ("package.json", "npm/package.json", "server.json", "site-svelte/package.json"):
     jp = Path(json_rel)
     if jp.is_file():
         data = json.loads(jp.read_text(encoding="utf-8"))
@@ -60,6 +60,45 @@ for json_rel in ("package.json", "npm/package.json", "server.json"):
             data["version"] = version
             jp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             updated.append(str(jp))
+
+pyproject = Path("pyproject.toml")
+if pyproject.is_file():
+    text = pyproject.read_text(encoding="utf-8")
+    section = None
+    out_lines: list[str] = []
+    changed = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped
+        if section == "[project]" and not changed:
+            new_line, count = re.subn(
+                r'^(\s*version\s*=\s*")[^"]+(")',
+                rf'\g<1>{version}\g<2>',
+                line,
+                count=1,
+            )
+            if count:
+                line = new_line
+                changed = True
+        out_lines.append(line)
+    if changed:
+        pyproject.write_text("".join(out_lines), encoding="utf-8")
+        updated.append(str(pyproject))
+
+init_py = Path("src/meerkat/__init__.py")
+if init_py.is_file():
+    text = init_py.read_text(encoding="utf-8")
+    new_text, count = re.subn(
+        r'^(__version__\s*=\s*")[^"]+(")',
+        rf'\g<1>{version}\g<2>',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count:
+        init_py.write_text(new_text, encoding="utf-8")
+        updated.append(str(init_py))
 
 if not updated:
     print("Warning: no versioned manifest found to update.", file=sys.stderr)
