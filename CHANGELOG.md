@@ -2,6 +2,8 @@
 
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
+- - -
+
 ## 0.4.2 - 2026-12-14
 
 ### Performance & Hardening
