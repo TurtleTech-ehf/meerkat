@@ -1,0 +1,715 @@
+"""Unit and Sphinx integration tests for discoverability metadata."""
+
+from __future__ import annotations
+
+import json
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from meerkat.sphinx_discoverability import (
+    UNIFIED_AUTHOR_ID,
+    build_jsonld_graph,
+    canonical_url,
+    clip_description,
+    ecosystem_nav_links,
+    extract_page_description,
+    parse_citation_cff,
+    registry_same_as_from_meerkat_toml,
+    robots_txt_content,
+    setup,
+    stamp_sitemap_lastmod,
+)
+
+_REPO = Path(__file__).resolve().parents[1]
+_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+_CFF = """\
+cff-version: 1.2.0
+title: "DemoKit"
+version: "1.4.2"
+license: MIT
+doi: "10.5281/zenodo.99"
+repository-code: "https://github.com/example/demokit"
+url: "https://demo.example/docs"
+abstract: |
+  Line one of the abstract.
+  Line two of the abstract.
+keywords:
+  - rust
+  - python
+authors:
+  - family-names: Goswami
+    given-names: Rohit
+    orcid: "https://orcid.org/0000-0002-2393-8056"
+  - name: "TurtleTech ehf."
+preferred-citation:
+  type: article
+  title: "DemoKit methods"
+  doi: "10.1000/demokit.2026"
+  url: "https://arxiv.org/abs/2601.00001"
+  year: "2026"
+  journal: "J. Demo"
+  authors:
+    - family-names: Goswami
+      given-names: Rohit
+"""
+
+_TOML = """\
+schema_version = 1
+
+[project]
+name = "DemoKit"
+repo = "example/demokit"
+docs_url = "https://demo.example/docs"
+
+[registries]
+crates = ["demokit-core"]
+pypi = ["demokit"]
+conda_forge = ["demokit"]
+npm = ["@example/demokit"]
+cran = ["demokit"]
+
+[scholarly]
+zenodo_records = [99]
+dois = ["10.5281/zenodo.99", "10.1000/other"]
+"""
+
+
+def _by_type(raw: str) -> dict[str, dict]:
+    payload = json.loads(raw)
+    assert payload["@context"] == "https://schema.org"
+    found: dict[str, dict] = {}
+    for node in payload["@graph"]:
+        found[node["@type"]] = node
+    return found
+
+
+class _Paragraphs:
+    def __init__(self, paragraphs: list[str]) -> None:
+        self.paragraphs = paragraphs
+
+
+class _Config:
+    def __init__(self) -> None:
+        object.__setattr__(self, "_values", {})
+        object.__setattr__(self, "_raw_config", {})
+        object.__setattr__(self, "_overrides", {})
+
+    def __getattr__(self, name: str):
+        try:
+            return self._values[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def __setattr__(self, name: str, value) -> None:
+        if name in {"_values", "_raw_config", "_overrides"}:
+            object.__setattr__(self, name, value)
+            return
+        self._values[name] = value
+
+
+class _App:
+    def __init__(self, outdir: Path, confdir: Path) -> None:
+        self.config = _Config()
+        self.config.project = "DemoKit"
+        self.config.release = "9.9.9"
+        self.config.html_baseurl = "https://demo.example/"
+        self.config.language = "en"
+        self.builder = SimpleNamespace(name="html")
+        self.outdir = str(outdir)
+        self.confdir = str(confdir)
+        self.events: list[tuple[str, object, int]] = []
+
+    def add_config_value(self, name, default, rebuild, types=(), description=""):
+        del rebuild, types, description
+        if name not in self.config._values:
+            setattr(self.config, name, default)
+
+    def connect(self, event, callback, priority=500):
+        self.events.append((event, callback, priority))
+        return len(self.events)
+
+
+def _callback(app: _App, event: str):
+    for name, callback, _priority in app.events:
+        if name == event:
+            return callback
+    raise AssertionError(f"missing {event}")
+
+
+def test_clip_description_sentence_word_and_abbreviation() -> None:
+    first = "This sentence is long enough to be a complete description of the page."
+    trailing = " " + ("Trailing words " * 20)
+    assert clip_description(first + trailing, 155) == first
+    assert len(clip_description(first + trailing, 155)) <= 155
+
+    words = clip_description("alpha " * 50, 40)
+    assert len(words) <= 40
+    assert words.split()[-1] == "alpha"
+    assert not words.endswith(" ")
+
+    dr = "Dr. Smith wrote " + ("token " * 40)
+    clipped = clip_description(dr, 80)
+    assert clipped.startswith("Dr. Smith")
+    assert not clipped.endswith("Dr.")
+    assert len(clipped) <= 80
+
+    decimal = "Version 1.5 is supported today. " + ("more " * 40)
+    decimal_clip = clip_description(decimal, 60)
+    assert "1.5" in decimal_clip
+    assert len(decimal_clip) <= 60
+
+    assert clip_description("  Hello\nworld.  ") == "Hello world."
+    assert clip_description("   ") == ""
+    assert clip_description("abcdef", 3) == "abc"
+    assert clip_description("<b>Hello</b> there.") == "Hello there."
+
+
+def test_extract_skips_boilerplate_and_prefers_explicit_meta() -> None:
+    docutils = pytest.importorskip("docutils")
+    from docutils.core import publish_doctree
+
+    del docutils
+    fallback = "Shared site boilerplate that should not be repeated on inner pages."
+    source = f"""Inner
+=====
+
+{fallback}
+
+This inner page explains how the citation registry is generated at build time.
+"""
+    doctree = publish_doctree(source)
+    description = extract_page_description("inner", "Inner", doctree, fallback)
+    assert description.startswith("This inner page explains")
+    assert fallback not in description
+
+    explicit = extract_page_description(
+        "inner",
+        "Inner",
+        doctree,
+        fallback,
+        existing_meta="Hand-written summary of the inner page for search.",
+    )
+    assert explicit.startswith("Hand-written summary")
+
+    meta_source = """.. meta::
+   :description: Directive summary that is specific to this page.
+
+Page
+====
+
+This paragraph would otherwise be the description of the page content.
+"""
+    from_meta = extract_page_description(
+        "page",
+        "Page",
+        publish_doctree(meta_source),
+        "Fallback description used only when the page has no prose.",
+    )
+    assert from_meta.startswith("Directive summary")
+
+    duck = _Paragraphs(
+        ["Short.", "This paragraph is the meaningful page summary for readers."]
+    )
+    ducked = extract_page_description(
+        "p",
+        "Title",
+        duck,
+        "Fallback description for the site itself.",
+    )
+    assert ducked.startswith("This paragraph is the meaningful")
+
+    utility = extract_page_description(
+        "search",
+        "Search",
+        publish_doctree(
+            "Search\n======\n\nThis search page has a paragraph that should be ignored.\n"
+        ),
+        "Site fallback description.",
+    )
+    assert utility == "Site fallback description."
+
+
+def test_canonical_url_root_html_and_clean_urls() -> None:
+    base = "https://demo.example/docs"
+    assert canonical_url(base, "index") == "https://demo.example/docs/"
+    assert canonical_url(base + "/", "") == "https://demo.example/docs/"
+    assert canonical_url(base, "guide", clean_urls=False) == "https://demo.example/docs/guide.html"
+    assert canonical_url(base, "guide", clean_urls=True) == "https://demo.example/docs/guide"
+    assert (
+        canonical_url("https://host/", "a/b", clean_urls=False) == "https://host/a/b.html"
+    )
+    assert canonical_url("https://host/", "a/b", clean_urls=True) == "https://host/a/b"
+    assert canonical_url("https://host/", "index.html") == "https://host/"
+
+
+def test_citation_cff_yaml_and_stdlib_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "CITATION.cff"
+    path.write_text(_CFF, encoding="utf-8")
+    via_yaml = parse_citation_cff(path)
+    assert via_yaml["title"] == "DemoKit"
+    assert via_yaml["preferred-citation"]["doi"] == "10.1000/demokit.2026"
+    assert "Line two of the abstract." in str(via_yaml["abstract"])
+
+    import meerkat.sphinx_discoverability as mod
+
+    monkeypatch.setattr(mod, "_yaml_safe_load", lambda _text: None)
+    via_std = parse_citation_cff(path)
+    assert via_std["title"] == "DemoKit"
+    assert via_std["version"] == "1.4.2"
+    assert via_std["license"] == "MIT"
+    assert via_std["doi"] == "10.5281/zenodo.99"
+    assert via_std["repository-code"] == "https://github.com/example/demokit"
+    assert via_std["url"] == "https://demo.example/docs"
+    assert via_std["keywords"] == ["rust", "python"]
+    assert via_std["authors"][0]["given-names"] == "Rohit"
+    assert via_std["authors"][0]["orcid"] == "https://orcid.org/0000-0002-2393-8056"
+    assert via_std["authors"][1]["name"] == "TurtleTech ehf."
+    assert via_std["preferred-citation"]["title"] == "DemoKit methods"
+    assert via_std["preferred-citation"]["doi"] == "10.1000/demokit.2026"
+    assert via_std["preferred-citation"]["url"] == "https://arxiv.org/abs/2601.00001"
+    assert via_std["preferred-citation"]["authors"][0]["family-names"] == "Goswami"
+    assert "Line one of the abstract." in via_std["abstract"]
+    assert "Line two of the abstract." in via_std["abstract"]
+
+    repo_cff = _REPO / "CITATION.cff"
+    monkeypatch.setattr(mod, "_yaml_safe_load", lambda _text: None)
+    parsed_repo = parse_citation_cff(repo_cff)
+    assert parsed_repo["title"] == "meerkat"
+    assert parsed_repo["version"] == "0.4.0"
+    assert parsed_repo["license"] == "MIT"
+    assert parsed_repo["repository-code"] == "https://github.com/TurtleTech-ehf/meerkat"
+    assert parsed_repo["authors"][0]["name"] == "TurtleTech ehf."
+
+
+def test_yaml_dispatch_is_used_when_present(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "CITATION.cff"
+    path.write_text("title: ignored\n", encoding="utf-8")
+    import meerkat.sphinx_discoverability as mod
+
+    monkeypatch.setattr(mod, "_yaml_safe_load", lambda _text: {"title": "from-yaml", "authors": []})
+    assert parse_citation_cff(path)["title"] == "from-yaml"
+
+
+def test_registry_same_as_urls(tmp_path: Path) -> None:
+    path = tmp_path / "meerkat.toml"
+    path.write_text(_TOML, encoding="utf-8")
+    urls = registry_same_as_from_meerkat_toml(path)
+    assert urls == [
+        "https://crates.io/crates/demokit-core",
+        "https://pypi.org/project/demokit/",
+        "https://anaconda.org/conda-forge/demokit",
+        "https://www.npmjs.com/package/@example/demokit",
+        "https://cran.r-project.org/package=demokit",
+        "https://doi.org/10.5281/zenodo.99",
+        "https://github.com/example/demokit",
+    ]
+    live = registry_same_as_from_meerkat_toml(_REPO / "meerkat.toml")
+    assert "https://pypi.org/project/meerkat-stats/" in live
+    assert "https://github.com/TurtleTech-ehf/meerkat" in live
+
+
+def test_jsonld_graph_types_author_and_xss() -> None:
+    raw = build_jsonld_graph(
+        pagename="guide/install",
+        page_url="https://demo.example/guide/install.html",
+        page_title="Install",
+        page_description="<script>alert(1)</script>",
+        site_name="DemoKit",
+        site_url="https://demo.example/",
+        site_description="Site summary.",
+        version="1.4.2",
+        license_id="MIT",
+        code_repository="https://github.com/example/demokit",
+        programming_languages=["Python", "Rust"],
+        author_name="TurtleTech ehf.",
+        author_id=UNIFIED_AUTHOR_ID,
+        authors=[
+            {"given-names": "Rohit", "family-names": "Goswami"},
+            {"name": "TurtleTech ehf."},
+        ],
+        same_as=["https://pypi.org/project/demokit/", "https://github.com/example/demokit"],
+        citation={
+            "title": "DemoKit methods",
+            "doi": "10.1000/demokit.2026",
+            "url": "https://arxiv.org/abs/2601.00001",
+            "year": "2026",
+            "authors": [{"given-names": "Rohit", "family-names": "Goswami"}],
+        },
+        faq_pages={"guide/install": [{"question": "How?", "answer": "With pip."}]},
+        clean_urls=False,
+    )
+    assert "<" not in raw
+    nodes = _by_type(raw)
+    assert set(nodes) >= {
+        "SoftwareSourceCode",
+        "ScholarlyArticle",
+        "WebPage",
+        "BreadcrumbList",
+        "FAQPage",
+    }
+    software = nodes["SoftwareSourceCode"]
+    assert software["author"][0]["@id"] == UNIFIED_AUTHOR_ID
+    assert software["author"][0]["name"] == "Rohit Goswami"
+    assert "https://orcid.org/0000-0002-2393-8056" in software["author"][0]["sameAs"]
+    assert software["author"][1]["@type"] == "Organization"
+    assert software["sameAs"] == [
+        "https://pypi.org/project/demokit/",
+        "https://github.com/example/demokit",
+    ]
+    assert "pypi.org" not in json.dumps(software["author"][0]["sameAs"])
+    assert software["license"] == "https://spdx.org/licenses/MIT"
+    assert software["programmingLanguage"] == ["Python", "Rust"]
+    assert software["citation"]["@id"] == nodes["ScholarlyArticle"]["@id"]
+    assert nodes["ScholarlyArticle"]["@id"] == "https://doi.org/10.1000/demokit.2026"
+    assert nodes["ScholarlyArticle"]["sameAs"] == ["https://arxiv.org/abs/2601.00001"]
+    assert nodes["ScholarlyArticle"]["author"][0]["@id"] == UNIFIED_AUTHOR_ID
+    assert nodes["WebPage"]["description"] == "<script>alert(1)</script>"
+    assert nodes["WebPage"]["isPartOf"]["@type"] == "WebSite"
+    assert nodes["WebPage"]["inLanguage"] == "en"
+    crumbs = nodes["BreadcrumbList"]["itemListElement"]
+    assert [item["name"] for item in crumbs] == ["Home", "Guide", "Install"]
+    assert crumbs[0]["item"] == "https://demo.example/"
+    assert crumbs[1]["item"] == "https://demo.example/guide.html"
+    assert crumbs[2]["item"] == "https://demo.example/guide/install.html"
+    assert nodes["FAQPage"]["mainEntity"][0]["name"] == "How?"
+    assert nodes["FAQPage"]["mainEntity"][0]["acceptedAnswer"]["text"] == "With pip."
+
+    index = build_jsonld_graph(
+        pagename="index",
+        page_url="https://demo.example/",
+        page_title="DemoKit",
+        page_description="Home.",
+        site_name="DemoKit",
+        site_url="https://demo.example/",
+        author_name="Ada Lovelace",
+        author_id="https://example.org/#ada",
+    )
+    index_nodes = _by_type(index)
+    assert "BreadcrumbList" not in index_nodes
+    assert "FAQPage" not in index_nodes
+    assert "ScholarlyArticle" not in index_nodes
+    assert index_nodes["SoftwareSourceCode"]["author"][0]["@id"] == "https://example.org/#ada"
+    assert index_nodes["SoftwareSourceCode"]["author"][0]["name"] == "Ada Lovelace"
+
+    rohit = build_jsonld_graph(
+        pagename="index",
+        page_url="https://demo.example/",
+        page_title="Demo",
+        page_description="Home.",
+        site_name="Demo",
+        site_url="https://demo.example/",
+        author_name="Rohit Goswami",
+        author_id="",
+    )
+    assert _by_type(rohit)["SoftwareSourceCode"]["author"][0]["@id"] == UNIFIED_AUTHOR_ID
+
+
+def test_ecosystem_nav_and_robots() -> None:
+    menu = ecosystem_nav_links()
+    assert menu["title"] == "Ecosystem"
+    urls = [item["url"] for item in menu["children"]]
+    assert urls[0] == "https://research.rgoswami.me/software/"
+    assert "https://rsx.rgoswami.me/" in urls
+    assert len(menu["children"]) == 11
+    dropped = ecosystem_nav_links(exclude={"https://rsx.rgoswami.me", "SciMap"})
+    dropped_urls = [item["url"] for item in dropped["children"]]
+    dropped_titles = [item["title"] for item in dropped["children"]]
+    assert "https://rsx.rgoswami.me/" not in dropped_urls
+    assert "SciMap" not in dropped_titles
+    assert len(dropped["children"]) == 9
+
+    robots = robots_txt_content("https://demo.example/docs")
+    assert "Content-Signal: search=yes, ai-input=yes, ai-train=yes" in robots
+    assert "Sitemap: https://demo.example/docs/sitemap.xml" in robots
+    assert "User-agent: *" in robots
+    custom = robots_txt_content("https://demo.example/", content_signal="search=yes, ai-train=no")
+    assert "Content-Signal: search=yes, ai-train=no" in custom
+
+
+def _sitemap_locs(path: Path) -> dict[str, str | None]:
+    root = ET.parse(path).getroot()
+    found: dict[str, str | None] = {}
+    for url in root.findall("sm:url", _NS):
+        loc = url.findtext("sm:loc", default="", namespaces=_NS)
+        last = url.findtext("sm:lastmod", default=None, namespaces=_NS)
+        found[loc] = last
+    return found
+
+
+def test_stamp_sitemap_lastmod_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import meerkat.sphinx_discoverability as mod
+
+    # Real git-log probe against the live meerkat repository (no temp commits).
+    live_sitemap = tmp_path / "live.xml"
+    live_sitemap.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://meerkat.turtletech.us/index.html</loc></url>
+</urlset>
+""",
+        encoding="utf-8",
+    )
+    stamp_sitemap_lastmod(
+        live_sitemap, _REPO, baseurl="https://meerkat.turtletech.us/", clean_urls=False
+    )
+    live_locs = _sitemap_locs(live_sitemap)
+    assert set(live_locs) == {"https://meerkat.turtletech.us/"}
+    assert live_locs["https://meerkat.turtletech.us/"] is not None
+    assert "T" in live_locs["https://meerkat.turtletech.us/"]
+
+    repo = tmp_path / "repo"
+    docs = repo / "docs" / "source"
+    docs.mkdir(parents=True)
+    (docs / "index.rst").write_text("Index\n=====\n\nHello.\n", encoding="utf-8")
+    (docs / "guide.rst").write_text("Guide\n=====\n\nMore.\n", encoding="utf-8")
+
+    stamps = {
+        "docs/source/index.rst": "2024-06-01T12:00:00+00:00",
+        "docs/source/guide.rst": "2024-07-02T08:30:00+00:00",
+    }
+
+    def _fake_git_time(_repo_root: Path, rels: list[str]) -> str | None:
+        for rel in rels:
+            if rel in stamps:
+                return stamps[rel]
+        return "2024-07-02T08:30:00+00:00"
+
+    monkeypatch.setattr(mod, "_git_time", _fake_git_time)
+
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://demo.example/index.html</loc>
+    <changefreq>weekly</changefreq>
+  </url>
+  <url>
+    <loc>https://demo.example/guide.html</loc>
+    <lastmod>1999-01-01</lastmod>
+  </url>
+</urlset>
+""",
+        encoding="utf-8",
+    )
+    base = "https://demo.example/"
+    stamp_sitemap_lastmod(sitemap, repo, baseurl=base, clean_urls=False)
+    locs = _sitemap_locs(sitemap)
+    assert set(locs) == {
+        canonical_url(base, "index", False),
+        canonical_url(base, "guide", False),
+    }
+    assert locs["https://demo.example/"] is not None
+    assert locs["https://demo.example/"].startswith("2024-06-01T12:00:00")
+    assert locs["https://demo.example/guide.html"] == "1999-01-01"
+    text = sitemap.read_text(encoding="utf-8")
+    assert "<changefreq>weekly</changefreq>" in text
+
+    stamp_sitemap_lastmod(sitemap, repo, baseurl=base, clean_urls=False)
+    assert _sitemap_locs(sitemap) == locs
+
+    clean = tmp_path / "clean.xml"
+    clean.write_text(sitemap.read_text(encoding="utf-8").replace("1999-01-01", ""), encoding="utf-8")
+    # The preserved lastmod was removed above; rewrite from the original shape.
+    clean.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://demo.example/guide.html</loc></url>
+</urlset>
+""",
+        encoding="utf-8",
+    )
+    stamp_sitemap_lastmod(clean, repo, baseurl=base, clean_urls=True)
+    clean_locs = _sitemap_locs(clean)
+    assert set(clean_locs) == {canonical_url(base, "guide", True)}
+    assert clean_locs["https://demo.example/guide"].startswith("2024-07-02T08:30:00")
+
+
+def test_extension_hooks_without_sphinx(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "CITATION.cff").write_text(_CFF, encoding="utf-8")
+    (root / "meerkat.toml").write_text(_TOML, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    app = _App(out, root)
+    meta = setup(app)
+    assert meta["parallel_read_safe"] is True
+    app.config._raw_config["sitemap_url_scheme"] = "keep/{link}"
+    _callback(app, "config-inited")(app, app.config)
+    assert app.config.sitemap_url_scheme == "keep/{link}"
+
+    app.config._raw_config.pop("sitemap_url_scheme")
+    del app.config._values["sitemap_url_scheme"]
+    app.config.sitemap_url_scheme = "{lang}{version}{link}"
+    _callback(app, "config-inited")(app, app.config)
+    assert app.config.sitemap_url_scheme == "{link}"
+    assert app.config.sitemap_excludes == ["search.html", "genindex.html", "404.html"]
+
+    app.config.meerkat_repo_root = str(root)
+    app.config.meerkat_site_description = "Fallback used when a page has no prose."
+    app.config.meerkat_author_id = UNIFIED_AUTHOR_ID
+    app.config.meerkat_programming_languages = ["Python"]
+    app.config.meerkat_faq_pages = {"faq": [{"question": "Why?", "answer": "Because."}]}
+    context = {
+        "title": "Install",
+        "metatags": '<meta name="viewport" content="width=device-width" />\n',
+        "meta": {},
+    }
+    doctree = _Paragraphs(
+        ["This install page tells readers how to fetch the package from PyPI."]
+    )
+    _callback(app, "html-page-context")(app, "faq", "page.html", context, doctree)
+    tags = context["metatags"]
+    assert 'rel="canonical" href="https://demo.example/faq.html"' in tags
+    assert context["pageurl"] == "https://demo.example/faq.html"
+    assert "This install page tells readers" in tags
+    assert "application/ld+json" in tags
+    assert UNIFIED_AUTHOR_ID.replace("/", "\\u002f") in tags or UNIFIED_AUTHOR_ID in tags
+    assert "FAQPage" in tags
+    assert 'name="viewport"' in tags
+    assert "<script>alert" not in tags
+
+    (out / "sitemap.xml").write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://demo.example/faq.html</loc></url>
+</urlset>
+""",
+        encoding="utf-8",
+    )
+    _callback(app, "build-finished")(app, None)
+    robots = (out / "robots.txt").read_text(encoding="utf-8")
+    assert "Content-Signal: search=yes, ai-input=yes, ai-train=yes" in robots
+    assert "Sitemap: https://demo.example/sitemap.xml" in robots
+
+
+def test_sphinx_build_injects_aligned_metadata(tmp_path: Path) -> None:
+    pytest.importorskip("sphinx")
+    from sphinx.testing.util import SphinxTestApp
+
+    src_root = _REPO / "src"
+    if str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "CITATION.cff").write_text(_CFF, encoding="utf-8")
+    (repo / "meerkat.toml").write_text(_TOML, encoding="utf-8")
+    docs = repo / "docs"
+    docs.mkdir()
+    (docs / "conf.py").write_text(
+        f"""
+project = "DemoKit"
+html_baseurl = "https://demo.example/"
+extensions = ["meerkat.sphinx_discoverability"]
+meerkat_repo_root = {str(repo)!r}
+meerkat_site_description = "Shared site boilerplate that should not be repeated on inner pages."
+meerkat_author_id = "https://research.rgoswami.me/#person"
+meerkat_programming_languages = ["Python"]
+meerkat_clean_urls = False
+meerkat_faq_pages = {{"faq": [{{"question": "What is it?", "answer": "A demo."}}]}}
+""",
+        encoding="utf-8",
+    )
+    (docs / "index.rst").write_text(
+        """DemoKit
+=======
+
+Shared site boilerplate that should not be repeated on inner pages.
+
+The index page introduces the demo kit and its zero-telemetry citation tools.
+""",
+        encoding="utf-8",
+    )
+    (docs / "guide.rst").write_text(
+        """Guide
+=====
+
+This guide explains how to install DemoKit and generate a citation registry.
+""",
+        encoding="utf-8",
+    )
+    (docs / "faq.rst").write_text(
+        """FAQ
+===
+
+Answers to common questions about DemoKit live on this page for readers.
+""",
+        encoding="utf-8",
+    )
+    app = SphinxTestApp(srcdir=docs, freshenv=True)
+    try:
+        assert app.config.sitemap_url_scheme == "{link}"
+        assert app.config.sitemap_excludes == ["search.html", "genindex.html", "404.html"]
+        app.build()
+        warnings = app.warning.getvalue()
+        assert "ERROR" not in warnings
+        index = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+        guide = (Path(app.outdir) / "guide.html").read_text(encoding="utf-8")
+        faq = (Path(app.outdir) / "faq.html").read_text(encoding="utf-8")
+        assert _canonicals(index) == {"https://demo.example/"}
+        assert _canonicals(guide) == {"https://demo.example/guide.html"}
+        assert "The index page introduces the demo kit" in index
+        assert "Shared site boilerplate" not in _meta_description(index)
+        assert "SoftwareSourceCode" in index
+        assert "ScholarlyArticle" in index
+        assert "BreadcrumbList" not in index
+        assert "BreadcrumbList" in guide
+        assert "FAQPage" in faq
+        assert "What is it?" in faq
+        assert UNIFIED_AUTHOR_ID in index or UNIFIED_AUTHOR_ID.replace("/", "\\u002f") in index
+        assert "<script>alert" not in index
+        robots = (Path(app.outdir) / "robots.txt").read_text(encoding="utf-8")
+        assert "Content-Signal: search=yes, ai-input=yes, ai-train=yes" in robots
+        assert "Sitemap: https://demo.example/sitemap.xml" in robots
+    finally:
+        app.cleanup()
+
+
+def test_sphinx_keeps_explicit_sitemap_scheme(tmp_path: Path) -> None:
+    pytest.importorskip("sphinx")
+    from sphinx.testing.util import SphinxTestApp
+
+    src_root = _REPO / "src"
+    if str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "conf.py").write_text(
+        """
+project = "DemoKit"
+extensions = ["meerkat.sphinx_discoverability"]
+sitemap_url_scheme = "prefix/{link}"
+sitemap_excludes = ["search.html"]
+""",
+        encoding="utf-8",
+    )
+    (docs / "index.rst").write_text("DemoKit\n=======\n\nHello from the explicit scheme page.\n", encoding="utf-8")
+    app = SphinxTestApp(srcdir=docs, freshenv=True)
+    try:
+        assert app.config.sitemap_url_scheme == "prefix/{link}"
+        assert app.config.sitemap_excludes == ["search.html"]
+    finally:
+        app.cleanup()
+
+
+def _canonicals(page: str) -> set[str]:
+    import re
+
+    return set(re.findall(r'rel="canonical" href="([^"]+)"', page))
+
+
+def _meta_description(page: str) -> str:
+    import re
+
+    match = re.search(r'<meta name="description" content="([^"]*)"', page)
+    assert match is not None
+    return match.group(1)
