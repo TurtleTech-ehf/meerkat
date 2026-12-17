@@ -3,6 +3,14 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.5.0](https://github.com/TurtleTech-ehf/meerkat/compare/6c42b8f833bedfc86825c36135bbb10c1cbadae2..v0.5.0) - 2026-12-17
+#### Features
+- (**sphinx**) add reusable sphinx_discoverability extension and test suite - ([0963623](https://github.com/TurtleTech-ehf/meerkat/commit/0963623e8f2371829f1fff3cfbe81ea313786e5d)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- (**changelog**) add Cocogitto release delimiter - ([d289f6e](https://github.com/TurtleTech-ehf/meerkat/commit/d289f6e49b8093c71cd15c342eacba5868dfe8a6)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 
 ## 0.4.2 - 2026-12-14
 
