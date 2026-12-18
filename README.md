@@ -118,6 +118,22 @@ meerkat_programming_languages = ["Python", "Rust"]
 
 `index` is the site root (`https://project.example/`). Other pages are `pagename.html` unless `meerkat_clean_urls` is true. Sitemap `<loc>` values use that same rule.
 
+Antics and Snapper stay out of `metatags` until you opt in, so the default HTML head is unchanged. A non-empty `meerkat_antics_token` turns the Antics tags on even when `meerkat_antics_enable` is false.
+
+```python
+meerkat_antics_enable = True
+meerkat_antics_host = "https://antics-api.turtletech.us"
+meerkat_antics_token = ""
+meerkat_antics_errors = True
+meerkat_antics_outbound = True
+meerkat_snapper_enable = True
+meerkat_snapper_src = "https://snapper.turtletech.us/sembr.js"
+meerkat_snapper_default = ""  # "on" or "off"
+meerkat_snapper_engine = ""  # "wasm" or "js"
+```
+
+`antics_head_tags()` and `snapper_head_tags()` build those snippets. `antics_share_url_from_meerkat_toml()` reads `[antics].dashboard_url`, or `https://antics.turtletech.us/share/{share_token}` when that URL is empty and `share_token` is set. Each HTML page exposes the result as `meerkat_antics_share_url` (empty when `meerkat.toml` does not name one).
+
 Shibuya's Ecosystem menu comes from `ecosystem_nav_links()`. Pass `exclude` to drop the current site:
 
 ```python

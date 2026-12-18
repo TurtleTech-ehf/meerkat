@@ -12,6 +12,8 @@ import pytest
 
 from meerkat.sphinx_discoverability import (
     UNIFIED_AUTHOR_ID,
+    antics_head_tags,
+    antics_share_url_from_meerkat_toml,
     build_jsonld_graph,
     canonical_url,
     clip_description,
@@ -21,8 +23,10 @@ from meerkat.sphinx_discoverability import (
     registry_same_as_from_meerkat_toml,
     robots_txt_content,
     setup,
+    snapper_head_tags,
     stamp_sitemap_lastmod,
 )
+import meerkat.sphinx_discoverability as discoverability
 
 _REPO = Path(__file__).resolve().parents[1]
 _NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -139,6 +143,33 @@ def _callback(app: _App, event: str):
         if name == event:
             return callback
     raise AssertionError(f"missing {event}")
+
+
+def _hook_app(tmp_path: Path, toml: str | None = _TOML) -> _App:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "CITATION.cff").write_text(_CFF, encoding="utf-8")
+    if toml is not None:
+        (root / "meerkat.toml").write_text(toml, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    app = _App(out, root)
+    setup(app)
+    app.config.meerkat_repo_root = str(root)
+    return app
+
+
+def _render_page(app: _App, context: dict | None = None, pagename: str = "guide") -> dict:
+    ctx = context if context is not None else {
+        "title": "Guide",
+        "metatags": '<meta name="viewport" content="width=device-width" />\n',
+        "meta": {},
+    }
+    doctree = _Paragraphs(
+        ["This guide explains how to install the package from PyPI today."]
+    )
+    _callback(app, "html-page-context")(app, pagename, "page.html", ctx, doctree)
+    return ctx
 
 
 def test_clip_description_sentence_word_and_abbreviation() -> None:
@@ -415,13 +446,15 @@ def test_ecosystem_nav_and_robots() -> None:
     urls = [item["url"] for item in menu["children"]]
     assert urls[0] == "https://research.rgoswami.me/software/"
     assert "https://rsx.rgoswami.me/" in urls
-    assert len(menu["children"]) == 11
+    assert "https://rgconf.rgoswami.me/" in urls
+    assert "https://rgdesc.rgoswami.me/" in urls
+    assert len(menu["children"]) == 16
     dropped = ecosystem_nav_links(exclude={"https://rsx.rgoswami.me", "SciMap"})
     dropped_urls = [item["url"] for item in dropped["children"]]
     dropped_titles = [item["title"] for item in dropped["children"]]
     assert "https://rsx.rgoswami.me/" not in dropped_urls
     assert "SciMap" not in dropped_titles
-    assert len(dropped["children"]) == 9
+    assert len(dropped["children"]) == 14
 
     robots = robots_txt_content("https://demo.example/docs")
     assert "Content-Signal: search=yes, ai-input=yes, ai-train=yes" in robots
@@ -576,6 +609,9 @@ def test_extension_hooks_without_sphinx(tmp_path: Path) -> None:
     assert "FAQPage" in tags
     assert 'name="viewport"' in tags
     assert "<script>alert" not in tags
+    assert "antics.js" not in tags
+    assert "sembr.js" not in tags
+    assert context["meerkat_antics_share_url"] == ""
 
     (out / "sitemap.xml").write_text(
         """<?xml version="1.0" encoding="UTF-8"?>
@@ -667,6 +703,8 @@ Answers to common questions about DemoKit live on this page for readers.
         assert "What is it?" in faq
         assert UNIFIED_AUTHOR_ID in index or UNIFIED_AUTHOR_ID.replace("/", "\\u002f") in index
         assert "<script>alert" not in index
+        assert "antics.js" not in index
+        assert "sembr.js" not in index
         robots = (Path(app.outdir) / "robots.txt").read_text(encoding="utf-8")
         assert "Content-Signal: search=yes, ai-input=yes, ai-train=yes" in robots
         assert "Sitemap: https://demo.example/sitemap.xml" in robots
@@ -697,6 +735,228 @@ sitemap_excludes = ["search.html"]
     try:
         assert app.config.sitemap_url_scheme == "prefix/{link}"
         assert app.config.sitemap_excludes == ["search.html"]
+        assert app.config.meerkat_antics_enable is False
+        assert app.config.meerkat_antics_host == "https://antics-api.turtletech.us"
+        assert app.config.meerkat_antics_token == ""
+        assert app.config.meerkat_antics_errors is True
+        assert app.config.meerkat_antics_outbound is True
+        assert app.config.meerkat_snapper_enable is False
+        assert app.config.meerkat_snapper_src == "https://snapper.turtletech.us/sembr.js"
+        assert app.config.meerkat_snapper_default == ""
+        assert app.config.meerkat_snapper_engine == ""
+    finally:
+        app.cleanup()
+
+
+def test_antics_and_snapper_head_tags() -> None:
+    assert {
+        "antics_head_tags",
+        "antics_share_url_from_meerkat_toml",
+        "snapper_head_tags",
+    } <= set(discoverability.__all__)
+    tags = antics_head_tags()
+    assert 'defer src="https://antics-api.turtletech.us/antics.js"' in tags
+    assert 'data-errors="true"' in tags
+    assert "data-token" not in tags
+    assert tags.count("<script") == 2
+    assert (
+        "window.antics=window.antics||{event:function(){}};document.addEventListener('click',"
+        "function(e){var a=e.target.closest('a');if(a&&a.hostname&&a.hostname!==location.hostname)"
+        "antics.event('Outbound Link',{url:a.href});});"
+    ) in tags
+
+    quiet = antics_head_tags(
+        host="https://example.test/",
+        token='a"b',
+        errors=False,
+        outbound=False,
+    )
+    assert quiet == '<script defer src="https://example.test/antics.js" data-token="a&quot;b"></script>\n'
+    assert antics_head_tags(host="  ", token="   ", errors=False, outbound=False) == (
+        '<script defer src="https://antics-api.turtletech.us/antics.js"></script>\n'
+    )
+
+    snap = snapper_head_tags()
+    assert snap == '<script defer src="https://snapper.turtletech.us/sembr.js"></script>\n'
+    tuned = snapper_head_tags(src="https://cdn.example/sembr.js", default="OFF", engine="WASM")
+    assert tuned == (
+        '<script defer src="https://cdn.example/sembr.js" '
+        'data-sembr-default="off" data-sembr-engine="wasm"></script>\n'
+    )
+    plain = snapper_head_tags(default="maybe", engine="py")
+    assert "data-sembr" not in plain
+    assert snapper_head_tags(default="on", engine="js").count("data-sembr") == 2
+
+
+def test_antics_share_url_from_meerkat_toml(tmp_path: Path) -> None:
+    assert antics_share_url_from_meerkat_toml(tmp_path / "missing.toml") == ""
+    blank = tmp_path / "blank.toml"
+    blank.write_text("schema_version = 1\n", encoding="utf-8")
+    assert antics_share_url_from_meerkat_toml(blank) == ""
+    broken = tmp_path / "bad.toml"
+    broken.write_text("[antics\n", encoding="utf-8")
+    assert antics_share_url_from_meerkat_toml(broken) == ""
+    both = tmp_path / "both.toml"
+    both.write_text(
+        '[antics]\nshare_token = "abc"\ndashboard_url = "https://dash.example/d"\n',
+        encoding="utf-8",
+    )
+    assert antics_share_url_from_meerkat_toml(both) == "https://dash.example/d"
+    token = tmp_path / "token.toml"
+    token.write_text('[antics]\nshare_token = "a/b"\ndashboard_url = "  "\n', encoding="utf-8")
+    assert antics_share_url_from_meerkat_toml(token) == "https://antics.turtletech.us/share/a%2Fb"
+    empty = tmp_path / "empty.toml"
+    empty.write_text('[antics]\nshare_token = "  "\n', encoding="utf-8")
+    assert antics_share_url_from_meerkat_toml(empty) == ""
+
+
+def test_page_context_defaults_leave_existing_scripts(tmp_path: Path) -> None:
+    app = _hook_app(tmp_path)
+    assert app.config.meerkat_antics_enable is False
+    assert app.config.meerkat_snapper_enable is False
+    preexisting = (
+        '<meta name="viewport" content="width=device-width" />\n'
+        '<script defer src="https://antics-api.turtletech.us/antics.js" data-token="keep-me"></script>\n'
+        '<script defer src="https://snapper.turtletech.us/sembr.js"></script>\n'
+    )
+    ctx = _render_page(
+        app,
+        {"title": "Guide", "metatags": preexisting, "meta": {}},
+    )
+    tags = ctx["metatags"]
+    assert tags.count("antics.js") == 1
+    assert 'data-token="keep-me"' in tags
+    assert "data-errors" not in tags
+    assert "Outbound Link" not in tags
+    assert tags.count("sembr.js") == 1
+    assert ctx["meerkat_antics_share_url"] == ""
+    assert ctx["pageurl"] == "https://demo.example/guide.html"
+    _render_page(app, ctx)
+    assert ctx["metatags"] == tags
+
+    app.config.meerkat_antics_token = "   "
+    _render_page(app, ctx)
+    assert ctx["metatags"].count("antics.js") == 1
+    assert 'data-token="keep-me"' in ctx["metatags"]
+    assert "Outbound Link" not in ctx["metatags"]
+
+
+def test_page_context_injects_antics_and_snapper_once(tmp_path: Path) -> None:
+    app = _hook_app(
+        tmp_path,
+        _TOML + '\n[antics]\nshare_token = "tok/1"\ndashboard_url = "https://antics.turtletech.us/share/custom"\n',
+    )
+    app.builder.name = "dirhtml"
+    app.config.meerkat_antics_enable = False
+    app.config.meerkat_antics_token = "beacon"
+    app.config.meerkat_antics_host = "https://example.test/"
+    app.config.meerkat_snapper_enable = True
+    app.config.meerkat_snapper_default = "OFF"
+    app.config.meerkat_snapper_engine = "WASM"
+    ctx = _render_page(app)
+    tags = ctx["metatags"]
+    assert tags.count("antics.js") == 1
+    assert 'src="https://example.test/antics.js"' in tags
+    assert 'data-token="beacon"' in tags
+    assert 'data-errors="true"' in tags
+    assert tags.count("Outbound Link") == 1
+    assert tags.count("sembr.js") == 1
+    assert 'data-sembr-default="off"' in tags
+    assert 'data-sembr-engine="wasm"' in tags
+    assert tags.count('rel="canonical"') == 1
+    assert ctx["meerkat_antics_share_url"] == "https://antics.turtletech.us/share/custom"
+    _render_page(app, ctx)
+    assert ctx["metatags"].count("antics.js") == 1
+    assert ctx["metatags"].count("sembr.js") == 1
+    assert ctx["metatags"].count("Outbound Link") == 1
+    assert ctx["metatags"].count('rel="canonical"') == 1
+    assert ctx["metatags"] == tags
+
+
+def test_enable_flag_without_token_skips_optional_antics_attrs(tmp_path: Path) -> None:
+    app = _hook_app(tmp_path, _TOML + '\n[antics]\nshare_token = "plain"\n')
+    app.config.meerkat_antics_enable = True
+    app.config.meerkat_antics_errors = False
+    app.config.meerkat_antics_outbound = False
+    ctx = _render_page(app)
+    tags = ctx["metatags"]
+    assert "antics.js" in tags
+    assert "data-token" not in tags
+    assert "data-errors" not in tags
+    assert "Outbound Link" not in tags
+    assert "sembr.js" not in tags
+    assert ctx["meerkat_antics_share_url"] == "https://antics.turtletech.us/share/plain"
+
+
+def test_non_html_builder_skips_injection(tmp_path: Path) -> None:
+    app = _hook_app(tmp_path, _TOML + '\n[antics]\nshare_token = "plain"\n')
+    app.builder.name = "epub"
+    app.config.meerkat_antics_enable = True
+    app.config.meerkat_snapper_enable = True
+    raw = '<meta name="viewport" content="width=device-width" />\n'
+    ctx = {"title": "Guide", "metatags": raw, "meta": {}}
+    result = _callback(app, "html-page-context")(
+        app,
+        "guide",
+        "page.html",
+        ctx,
+        _Paragraphs(["This epub page should not receive HTML head tags."]),
+    )
+    assert result is None
+    assert ctx["metatags"] == raw
+    assert "pageurl" not in ctx
+    assert "meerkat_antics_share_url" not in ctx
+
+
+def test_sphinx_build_injects_antics_and_snapper(tmp_path: Path) -> None:
+    pytest.importorskip("sphinx")
+    from sphinx.testing.util import SphinxTestApp
+
+    src_root = _REPO / "src"
+    if str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "CITATION.cff").write_text(_CFF, encoding="utf-8")
+    (repo / "meerkat.toml").write_text(
+        _TOML + '\n[antics]\nshare_token = "sharetok"\n',
+        encoding="utf-8",
+    )
+    docs = repo / "docs"
+    docs.mkdir()
+    (docs / "conf.py").write_text(
+        f"""
+project = "DemoKit"
+html_baseurl = "https://demo.example/"
+extensions = ["meerkat.sphinx_discoverability"]
+meerkat_repo_root = {str(repo)!r}
+meerkat_antics_token = "abc123"
+meerkat_snapper_enable = True
+meerkat_snapper_default = "off"
+meerkat_snapper_engine = "wasm"
+""",
+        encoding="utf-8",
+    )
+    (docs / "index.rst").write_text(
+        "DemoKit\n=======\n\nThe index page introduces the demo kit and its citation tools.\n",
+        encoding="utf-8",
+    )
+    app = SphinxTestApp(srcdir=docs, freshenv=True)
+    try:
+        assert app.config.meerkat_antics_enable is False
+        assert app.config.meerkat_antics_token == "abc123"
+        app.build()
+        warnings = app.warning.getvalue()
+        assert "ERROR" not in warnings
+        index = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+        assert index.count("antics.js") == 1
+        assert 'data-token="abc123"' in index
+        assert 'data-errors="true"' in index
+        assert "Outbound Link" in index
+        assert index.count("sembr.js") == 1
+        assert 'data-sembr-default="off"' in index
+        assert 'data-sembr-engine="wasm"' in index
     finally:
         app.cleanup()
 
