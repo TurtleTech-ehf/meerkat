@@ -3,6 +3,12 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.6.0](https://github.com/TurtleTech-ehf/meerkat/compare/cb49a79507947fb6a3983b5b3de17855f439b73e..v0.6.0) - 2026-12-18
+#### Features
+- (**sphinx**) add Antics, Snapper, and expanded ecosystem discoverability - ([cb49a79](https://github.com/TurtleTech-ehf/meerkat/commit/cb49a79507947fb6a3983b5b3de17855f439b73e)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.5.0](https://github.com/TurtleTech-ehf/meerkat/compare/6c42b8f833bedfc86825c36135bbb10c1cbadae2..v0.5.0) - 2026-12-17
 #### Features
 - (**sphinx**) add reusable sphinx_discoverability extension and test suite - ([0963623](https://github.com/TurtleTech-ehf/meerkat/commit/0963623e8f2371829f1fff3cfbe81ea313786e5d)) - [@HaoZeke](https://github.com/HaoZeke)
