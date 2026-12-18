@@ -6,6 +6,7 @@ Schema.org tags through Sphinx's ``metatags`` context, so any theme can
 pick them up. On ``build-finished`` it writes ``robots.txt`` and stamps
 ``sitemap.xml`` ``<lastmod>`` values from git.
 
+Antics and Snapper snippets stay out of ``metatags`` unless configured.
 Canonical URLs and sitemap ``<loc>`` values share :func:`canonical_url`.
 """
 
@@ -19,10 +20,12 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Mapping, Sequence
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 __all__ = [
     "UNIFIED_AUTHOR_ID",
+    "antics_head_tags",
+    "antics_share_url_from_meerkat_toml",
     "build_jsonld_graph",
     "canonical_url",
     "clip_description",
@@ -32,6 +35,7 @@ __all__ = [
     "registry_same_as_from_meerkat_toml",
     "robots_txt_content",
     "setup",
+    "snapper_head_tags",
     "stamp_sitemap_lastmod",
 ]
 
@@ -67,6 +71,27 @@ _OWNED_HEAD = re.compile(
 _JSONLD_SCRIPT = re.compile(
     r"""<script\b[^>]*type=["']application/ld\+json["'][^>]*>.*?</script>\s*""",
     re.IGNORECASE | re.DOTALL,
+)
+_ANTICS_TRACKER = re.compile(
+    r"""<script\b(?=[^>]*\bsrc\s*=\s*["'][^"']*antics\.js)[^>]*>\s*</script>\s*""",
+    re.IGNORECASE,
+)
+_ANTICS_OUTBOUND = re.compile(
+    r"""<script\b[^>]*>[^<]*window\.antics\s*=\s*window\.antics[^<]*</script>\s*""",
+    re.IGNORECASE,
+)
+_SNAPPER_TRACKER = re.compile(
+    r"""<script\b(?=[^>]*\bsrc\s*=\s*["'][^"']*sembr\.js)[^>]*>\s*</script>\s*""",
+    re.IGNORECASE,
+)
+_ANTICS_HOST = "https://antics-api.turtletech.us"
+_ANTICS_SHARE_ORIGIN = "https://antics.turtletech.us"
+_SNAPPER_SRC = "https://snapper.turtletech.us/sembr.js"
+_ANTICS_OUTBOUND_JS = (
+    "window.antics=window.antics||{event:function(){}};"
+    "document.addEventListener('click',function(e){var a=e.target.closest('a');"
+    "if(a&&a.hostname&&a.hostname!==location.hostname)"
+    "antics.event('Outbound Link',{url:a.href});});"
 )
 _ABBREV = {
     "al",
@@ -122,6 +147,31 @@ _ECOSYSTEM: tuple[tuple[str, str, str], ...] = (
         "rgpot",
         "https://rgpot.rgoswami.me/",
         "Universal RPC potential interface",
+    ),
+    (
+        "rgconf",
+        "https://rgconf.rgoswami.me/",
+        "Cap'n Proto configuration schema, 8-layer resolver, and RFC 9162 provenance",
+    ),
+    (
+        "rgdesc",
+        "https://rgdesc.rgoswami.me/",
+        "Differentiable atomistic structural descriptors and pullback geometry",
+    ),
+    (
+        "rgmin",
+        "https://rgmin.rgoswami.me/",
+        "Local first-order minimization over eindir objectives",
+    ),
+    (
+        "rgsaddle",
+        "https://rgsaddle.rgoswami.me/",
+        "Saddle-point band, minimum-mode, and IRC sessions over rgmin",
+    ),
+    (
+        "cpmdc",
+        "https://cpmdc.rgoswami.me/",
+        "Stable C ABI and Cap'n Proto interface for embedding OpenCPMD",
     ),
     (
         "rgsafemath",
@@ -390,6 +440,80 @@ def robots_txt_content(
     return "\n".join(lines) + "\n"
 
 
+def antics_head_tags(
+    *,
+    host: str = _ANTICS_HOST,
+    token: str = "",
+    errors: bool = True,
+    outbound: bool = True,
+) -> str:
+    """Antics tracker ``<script>`` tags for an HTML ``<head>``.
+
+    ``data-token`` is omitted when ``token`` is blank. ``data-errors="true"``
+    is omitted when ``errors`` is false. The outbound-click listener is the
+    shared Antics snippet and is omitted when ``outbound`` is false.
+    """
+    src = _joined_script(host, "antics.js", _ANTICS_HOST)
+    parts = ["<script defer", f'src="{_attr(src)}"']
+    token_text = str(token or "").strip()
+    if token_text:
+        parts.append(f'data-token="{_attr(token_text)}"')
+    if errors:
+        parts.append('data-errors="true"')
+    tags = [" ".join(parts) + "></script>"]
+    if outbound:
+        tags.append(f"<script>{_ANTICS_OUTBOUND_JS}</script>")
+    return "\n".join(tags) + "\n"
+
+
+def snapper_head_tags(
+    *,
+    src: str = _SNAPPER_SRC,
+    default: str = "",
+    engine: str = "",
+) -> str:
+    """Snapper semantic-line-break ``<script>`` tag.
+
+    ``default`` accepts ``on`` or ``off``. ``engine`` accepts ``wasm`` or
+    ``js``. Any other value is left off the tag.
+    """
+    href = str(src or "").strip() or _SNAPPER_SRC
+    parts = ["<script defer", f'src="{_attr(href)}"']
+    choice = str(default or "").strip().lower()
+    if choice in {"on", "off"}:
+        parts.append(f'data-sembr-default="{choice}"')
+    kind = str(engine or "").strip().lower()
+    if kind in {"wasm", "js"}:
+        parts.append(f'data-sembr-engine="{kind}"')
+    return " ".join(parts) + "></script>\n"
+
+
+def antics_share_url_from_meerkat_toml(path: Path) -> str:
+    """Public Antics URL named by a ``meerkat.toml`` ``[antics]`` table.
+
+    Uses ``dashboard_url`` when it is set. Otherwise builds
+    ``https://antics.turtletech.us/share/{share_token}`` when ``share_token``
+    is set. A missing file, a missing table, or invalid TOML yields ``""``.
+    """
+    file = Path(path)
+    if not file.is_file():
+        return ""
+    try:
+        raw = tomllib.loads(file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return ""
+    antics = raw.get("antics")
+    if not isinstance(antics, dict):
+        return ""
+    dashboard = str(antics.get("dashboard_url") or "").strip()
+    if dashboard:
+        return dashboard
+    token = str(antics.get("share_token") or "").strip()
+    if not token:
+        return ""
+    return f"{_ANTICS_SHARE_ORIGIN}/share/{quote(token, safe='')}"
+
+
 def stamp_sitemap_lastmod(
     sitemap_path: Path,
     repo_root: Path,
@@ -458,6 +582,15 @@ def setup(app: Any) -> dict[str, Any]:
     app.add_config_value("meerkat_author_id", UNIFIED_AUTHOR_ID, "html")
     app.add_config_value("meerkat_extra_same_as", [], "html")
     app.add_config_value("meerkat_citation", None, "html")
+    app.add_config_value("meerkat_antics_enable", False, "html")
+    app.add_config_value("meerkat_antics_host", _ANTICS_HOST, "html")
+    app.add_config_value("meerkat_antics_token", "", "html")
+    app.add_config_value("meerkat_antics_errors", True, "html")
+    app.add_config_value("meerkat_antics_outbound", True, "html")
+    app.add_config_value("meerkat_snapper_enable", False, "html")
+    app.add_config_value("meerkat_snapper_src", _SNAPPER_SRC, "html")
+    app.add_config_value("meerkat_snapper_default", "", "html")
+    app.add_config_value("meerkat_snapper_engine", "", "html")
     app.connect("config-inited", _on_config_inited)
     app.connect("html-page-context", _on_html_page_context, priority=600)
     app.connect("build-finished", _on_build_finished)
@@ -552,7 +685,14 @@ def _on_html_page_context(
         faq_pages=getattr(config, "meerkat_faq_pages", None) or None,
         clean_urls=clean,
     )
-    previous = _JSONLD_SCRIPT.sub("", _OWNED_HEAD.sub("", str(context.get("metatags") or "")))
+    antics_on = _antics_enabled(config)
+    snapper_on = bool(getattr(config, "meerkat_snapper_enable", False))
+    raw_meta = str(context.get("metatags") or "")
+    if antics_on:
+        raw_meta = _ANTICS_OUTBOUND.sub("", _ANTICS_TRACKER.sub("", raw_meta))
+    if snapper_on:
+        raw_meta = _SNAPPER_TRACKER.sub("", raw_meta)
+    previous = _JSONLD_SCRIPT.sub("", _OWNED_HEAD.sub("", raw_meta))
     block = _head_tags(
         description=description,
         canonical=page_url,
@@ -563,6 +703,20 @@ def _on_html_page_context(
         jsonld=jsonld,
     )
     context["metatags"] = previous + block
+    if antics_on:
+        context["metatags"] += antics_head_tags(
+            host=str(getattr(config, "meerkat_antics_host", "") or _ANTICS_HOST),
+            token=str(getattr(config, "meerkat_antics_token", "") or ""),
+            errors=bool(getattr(config, "meerkat_antics_errors", True)),
+            outbound=bool(getattr(config, "meerkat_antics_outbound", True)),
+        )
+    if snapper_on:
+        context["metatags"] += snapper_head_tags(
+            src=str(getattr(config, "meerkat_snapper_src", "") or _SNAPPER_SRC),
+            default=str(getattr(config, "meerkat_snapper_default", "") or ""),
+            engine=str(getattr(config, "meerkat_snapper_engine", "") or ""),
+        )
+    context["meerkat_antics_share_url"] = antics_share_url_from_meerkat_toml(facts[0] / "meerkat.toml")
     return None
 
 
@@ -642,6 +796,19 @@ def _merge_same_as(
         if text:
             _append_unique(urls, text)
     return urls
+
+
+def _antics_enabled(config: Any) -> bool:
+    if bool(getattr(config, "meerkat_antics_enable", False)):
+        return True
+    return bool(str(getattr(config, "meerkat_antics_token", "") or "").strip())
+
+
+def _joined_script(host: str, name: str, fallback_host: str) -> str:
+    base = str(host or "").strip().rstrip("/")
+    if not base:
+        base = fallback_host
+    return f"{base}/{name}"
 
 
 def _attr(value: str) -> str:
