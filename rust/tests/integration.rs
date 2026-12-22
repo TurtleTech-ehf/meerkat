@@ -340,6 +340,7 @@ fn capnp_rollup_roundtrip() {
             all_downloads: 22_000,
             stars: 87,
             citations: 18,
+            citations_by_doi: BTreeMap::from([("10.1021/acs.jctc.5c00866".into(), 18)]),
             antics_visitor_days: 420,
             antics_pageviews: 1_337,
             antics_dashboard_url: "https://antics.turtletech.us/d/tok123".into(),
@@ -558,6 +559,147 @@ stats_capnp_url = "https://example.org/b/stats.capnp.bin"
     assert_eq!(rollup.totals.total_code, 9_700);
     assert!(root.join("rollup.capnp.bin").exists());
     assert!(root.join("rollup.md").exists());
+}
+
+#[test]
+fn rollup_keeps_the_last_report_of_a_project_that_does_not_answer() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("rollup.toml"),
+        r#"
+[rollup]
+title = "Shared Paper Portfolio"
+scope = "test-lab"
+
+[output]
+format = "myst"
+json = "rollup.json"
+capnp = "rollup.capnp.bin"
+svg = "rollup.svg"
+page = "rollup.md"
+
+[[projects]]
+name = "Meerkat"
+slug = "meerkat"
+stats_json_url = "https://example.org/a/stats.json"
+stats_capnp_url = "https://example.org/a/stats.capnp.bin"
+
+[[projects]]
+name = "SiblingTool"
+slug = "sibling"
+stats_json_url = "https://example.org/b/stats.json"
+
+[[projects]]
+name = "Silent"
+slug = "silent"
+stats_json_url = "https://example.org/c/stats.json"
+docs_url = "https://example.org/c/"
+"#,
+    )
+    .unwrap();
+    let cfg = load_rollup_config(&root.join("rollup.toml")).unwrap();
+    let report = |citations: u64| {
+        let mut snap = sample_snapshot();
+        snap.scholarly.works[0].citations = citations;
+        snap
+    };
+    let meerkat = |citations: u64| {
+        MockFetcher::new().with_bytes(
+            "example.org/a/stats.capnp.bin",
+            encode_snapshot_packed(&report(citations)).unwrap(),
+        )
+    };
+    let run =
+        |fetcher: &MockFetcher, now: &str| run_rollup(&cfg, fetcher, Some(now), None).unwrap();
+    let statuses = |rollup: &PortfolioRollup| -> Vec<&'static str> {
+        let rows = rollup.projects.iter();
+        rows.map(|row| row.status.as_str()).collect()
+    };
+    let kept = |row: &RollupProject| RollupProject {
+        status: CollectorStatus::Cached,
+        ..row.clone()
+    };
+
+    let both = meerkat(20).with_json(
+        "example.org/b/stats.json",
+        serde_json::to_value(report(25)).unwrap(),
+    );
+    let first = run(&both, "2026-12-14T06:00:00Z");
+    let first_capnp = fs::read(root.join("rollup.capnp.bin")).unwrap();
+    assert_eq!(statuses(&first), ["ok", "ok", "error"]);
+    assert_eq!((first.totals.ok_count, first.totals.citations), (2, 25));
+
+    // The sibling publishes an empty document: its figures stay and a shared DOI counts once
+    let one = meerkat(30).with_json("example.org/b/stats.json", json!({}));
+    let second = run(&one, "2026-12-21T06:00:00Z");
+    assert_eq!(statuses(&second), ["ok", "cached", "error"]);
+    assert_eq!(second.projects[1], kept(&first.projects[1]));
+    assert_eq!((second.totals.ok_count, second.totals.citations), (1, 30));
+    assert_eq!(second.totals.unique_doi_count, 1);
+    assert_eq!(second.totals.all_downloads, 44_000);
+    let packed = fs::read(root.join("rollup.capnp.bin")).unwrap();
+    assert_eq!(decode_rollup_packed(&packed).unwrap(), second);
+
+    let page = fs::read_to_string(root.join("rollup.md")).unwrap();
+    assert!(
+        page.contains(
+            "1 of 3 projects reporting on 2026-12-21 UTC, 1 more from an earlier report."
+        )
+    );
+    assert!(page.contains("Figures kept from the report of 2026-12-13 UTC."));
+    let (_, unavailable) = page.split_once("Report unavailable").unwrap();
+    assert!(unavailable.contains("Silent") && !unavailable.contains("SiblingTool"));
+    let chart = fs::read_to_string(root.join("rollup.svg")).unwrap();
+    assert!(chart.contains("1 of 3 projects reporting, 1 more from an earlier report"));
+
+    // Nobody answers, and an older Cap'n Proto copy does not bring its figures back
+    fs::write(root.join("rollup.capnp.bin"), first_capnp).unwrap();
+    let third = run(&MockFetcher::new(), "2026-12-28T06:00:00Z");
+    assert_eq!(statuses(&third), ["cached", "cached", "error"]);
+    assert_eq!(third.projects[0], kept(&second.projects[0]));
+    assert_eq!(third.projects[1], second.projects[1]);
+    assert_eq!((third.totals.ok_count, third.totals.citations), (0, 30));
+}
+
+#[test]
+fn rollup_takes_only_reports_with_figures() {
+    let dir = TempDir::new().unwrap();
+    let replies = [
+        ("empty", json!({})),
+        ("refused", json!({ "error": "not found" })),
+        ("garbled", json!({ "totals": { "all_downloads": "many" } })),
+        ("zero", json!({ "totals": { "all_downloads": 0 } })),
+    ];
+    let mut manifest = String::from(
+        "[rollup]\ntitle = \"Portfolio\"\n[output]\nformat = \"json\"\njson = \"rollup.json\"\ncapnp = false\n",
+    );
+    let mut fetcher = MockFetcher::new().with_bytes(
+        "example.org/blank.capnp.bin",
+        encode_snapshot_packed(&StatsSnapshot::default()).unwrap(),
+    );
+    for (name, reply) in replies {
+        manifest.push_str(&format!(
+            "[[projects]]\nname = \"{name}\"\nstats_json_url = \"https://example.org/{name}.json\"\n"
+        ));
+        fetcher = fetcher.with_json(&format!("example.org/{name}.json"), reply);
+    }
+    manifest.push_str(
+        "[[projects]]\nname = \"blank\"\nstats_json_url = \"https://example.org/blank.json\"\nstats_capnp_url = \"https://example.org/blank.capnp.bin\"\n",
+    );
+    let path = dir.path().join("rollup.toml");
+    fs::write(&path, manifest).unwrap();
+
+    let cfg = load_rollup_config(&path).unwrap();
+    let rollup = run_rollup(&cfg, &fetcher, Some("2026-12-21T06:00:00Z"), None).unwrap();
+    let reported: Vec<&str> = rollup
+        .projects
+        .iter()
+        .filter(|row| row.status == CollectorStatus::Ok)
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(reported, ["zero"]);
+    assert_eq!(rollup.totals.ok_count, 1);
 }
 
 #[test]
@@ -1788,6 +1930,7 @@ repo_url = "https://github.com/TheochemUI/eOn"
     let rollup = run_rollup(&cfg, &mock, Some("2026-12-14T00:00:00Z"), None).unwrap();
 
     assert_eq!(rollup.totals.maintainer_count, 2);
+    assert_eq!(rollup.totals.citations, 170, "neither report names a DOI");
     assert_eq!(rollup.projects[0].role, "creator & maintainer");
     assert_eq!(rollup.projects[0].area, "C++ / Lua / Python");
     assert_eq!(rollup.projects[0].since, "2019");

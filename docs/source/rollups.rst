@@ -12,15 +12,22 @@ Meerkat fetches each project's live ``stats.json``, extracts every ``own = true`
 DOI, deduplicates by normalized lowercase DOI across the entire portfolio, and
 renders a combined JSON snapshot, horizontal bar SVG, and Hugo/Org/MyST page.
 
-The chart ranks reporting projects by downloads. A project with a measured
-zero keeps its row. A missing or empty report appears separately with its
-documentation and repository links. Use the project's ``status`` field when
-reading the JSON. Only ``ok`` rows contribute to the comparison.
+The chart ranks projects by downloads. A project with a measured zero keeps
+its row. When a report is missing, empty, or unreadable, the project keeps the
+figures of its last report and the page names the date of that report. A
+project that never reported appears separately with its documentation and
+repository links.
+
+Use the project's ``status`` field when reading the JSON: ``ok`` is a report
+from this run, ``cached`` holds the figures of an earlier one, and ``error``
+has none. The totals add up ``ok`` and ``cached`` rows, while ``ok_count``
+counts the reports of this run.
 
 When projects share a paper, the portfolio uses the largest citation count
 reported for its DOI once. The sum of the project counts can therefore
-exceed the portfolio total. Registry counts include repeat downloads and
-can span different periods.
+exceed the portfolio total. ``citations_by_doi`` lists the counts behind
+that; a project that names no DOI adds its citation total as it is. Registry
+counts include repeat downloads and can span different periods.
 
 For a custom site layout, set ``format = "json"`` in ``[output]`` and keep
 the ``json`` and ``svg`` paths. This leaves page authorship with the site.

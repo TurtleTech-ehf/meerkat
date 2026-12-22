@@ -4,22 +4,42 @@
 use anyhow::Result;
 use chrono::Utc;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{RollupConfig, RollupProjectRef};
 use crate::contributions::collect_contributions_batch;
 use crate::cv::{contributions_from_rollup, write_cv_outputs};
-use crate::fetch::atomic_write;
+use crate::fetch::{atomic_write, read_copies};
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, PortfolioRollup, RollupMeta, RollupProject, RollupTotals, StatsSnapshot,
-    UpstreamContribution, saturating_sum,
+    saturating_sum,
 };
 use crate::render::render_rollup_page;
 use crate::svg::{render_contributions_svg, render_rollup_svg};
 use crate::wire::{decode_rollup_packed, decode_snapshot_packed, encode_rollup_packed};
+
+/// An error page or a stub can be valid JSON too, so a report has to carry a figure section.
+fn report_from_json(value: Value) -> Option<StatsSnapshot> {
+    let has_figures = ["totals", "github", "scholarly", "antics"]
+        .iter()
+        .filter_map(|section| value.get(section)?.as_object())
+        .any(|fields| !fields.is_empty());
+    if !has_figures {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+/// Cap'n Proto reads an empty or foreign message as zeros, so a report has to name itself.
+fn report_from_capnp(bytes: &[u8]) -> Option<StatsSnapshot> {
+    decode_snapshot_packed(bytes)
+        .ok()
+        .filter(|report| !report.project.slug.is_empty() && !report.updated_utc.is_empty())
+}
 
 fn fetch_project_snapshot(
     pref: &RollupProjectRef,
@@ -29,135 +49,149 @@ fn fetch_project_snapshot(
     // Prefer Cap'n Proto packed binary when configured, falling back to JSON
     if !pref.stats_capnp_url.is_empty()
         && let Some(bytes) = fetcher.get_bytes(&pref.stats_capnp_url, None)
-        && let Ok(snap) = decode_snapshot_packed(&bytes)
+        && let Some(report) = report_from_capnp(&bytes)
     {
-        return Some(snap);
+        return Some(report);
     }
-    if let Some(val) = fetcher.get_json(&pref.stats_json_url, None)
-        && let Ok(snap) = serde_json::from_value::<StatsSnapshot>(val)
+    if let Some(value) = fetcher.get_json(&pref.stats_json_url, None)
+        && let Some(report) = report_from_json(value)
     {
-        return Some(snap);
+        return Some(report);
     }
-    if let Some(lm) = local_map
-        && let Some(lp) = lm.get(&pref.slug)
-        && let Ok(bytes) = fs::read(lp)
-    {
-        if let Ok(snap) = decode_snapshot_packed(&bytes) {
-            return Some(snap);
-        }
-        if let Ok(snap) = serde_json::from_slice::<StatsSnapshot>(&bytes) {
-            return Some(snap);
-        }
-    }
-    None
+    let bytes = fs::read(local_map?.get(&pref.slug)?).ok()?;
+    report_from_capnp(&bytes).or_else(|| report_from_json(serde_json::from_slice(&bytes).ok()?))
 }
 
-fn summarize_project(
-    pref: &RollupProjectRef,
-    snap: Option<StatsSnapshot>,
-) -> (RollupProject, HashMap<String, u64>) {
-    let mut own_cites: HashMap<String, u64> = HashMap::new();
-    let Some(s) = snap else {
-        return (
-            RollupProject {
-                name: pref.name.clone(),
-                slug: pref.slug.clone(),
-                category: pref.category.clone(),
-                status: CollectorStatus::Error,
-                stats_json_url: pref.stats_json_url.clone(),
-                stats_capnp_url: pref.stats_capnp_url.clone(),
-                docs_url: pref.docs_url.clone(),
-                repo_url: pref.repo_url.clone(),
-                role: pref.role.clone(),
-                area: pref.area.clone(),
-                since: pref.since.clone(),
-                note: pref.note.clone(),
-                ..Default::default()
-            },
-            own_cites,
-        );
-    };
-
-    for w in &s.scholarly.works {
-        if w.own && !w.doi.is_empty() {
-            let doi = w.doi.trim().to_lowercase();
-            let cites = w
-                .citations
-                .max(w.crossref_citations.max(w.openalex_citations));
-            let entry = own_cites.entry(doi).or_insert(0);
-            *entry = (*entry).max(cites);
+/// The columns of a portfolio row that come from the project's own report.
+fn reported_figures(report: StatsSnapshot) -> RollupProject {
+    let mut citations_by_doi: BTreeMap<String, u64> = BTreeMap::new();
+    for work in report.scholarly.works.iter().filter(|work| work.own) {
+        let doi = work.doi.trim().to_lowercase();
+        if doi.is_empty() {
+            continue;
         }
+        let citations = work
+            .citations
+            .max(work.crossref_citations.max(work.openalex_citations));
+        let highest = citations_by_doi.entry(doi).or_default();
+        *highest = citations.max(*highest);
     }
-    let proj_cites = if !own_cites.is_empty() {
-        saturating_sum(own_cites.values().copied())
+    let citations = if citations_by_doi.is_empty() {
+        report.totals.citations
     } else {
-        s.totals.citations
+        saturating_sum(citations_by_doi.values().copied())
     };
 
-    let docs_url = if !pref.docs_url.is_empty() {
-        pref.docs_url.clone()
-    } else {
-        s.project.docs_url.clone()
-    };
-    let repo_url = if !pref.repo_url.is_empty() {
-        pref.repo_url.clone()
-    } else {
-        s.github.as_ref().map(|g| g.url.clone()).unwrap_or_default()
-    };
-    let (total_code, total_files, primary_language) = s
-        .codebase
-        .as_ref()
-        .map(|cb| {
-            let primary = cb
-                .languages
-                .first()
-                .map(|l| l.name.clone())
-                .unwrap_or_default();
-            (cb.total_code, cb.total_files, primary)
-        })
-        .unwrap_or((0, 0, String::new()));
+    let github = report.github.unwrap_or_default();
+    let antics = report.antics.unwrap_or_default();
+    let codebase = report.codebase.unwrap_or_default();
+    let sustainability = report.sustainability.unwrap_or_default();
+    let fairness = report.fairness.unwrap_or_default();
+    RollupProject {
+        status: CollectorStatus::Ok,
+        docs_url: report.project.docs_url,
+        repo_url: github.url,
+        all_downloads: report.totals.all_downloads,
+        stars: github.stars,
+        citations,
+        citations_by_doi,
+        antics_visitor_days: antics.visitor_days,
+        antics_pageviews: antics.pageviews,
+        antics_dashboard_url: antics.dashboard_url,
+        updated_utc: report.updated_utc,
+        total_code: codebase.total_code,
+        total_files: codebase.total_files,
+        primary_language: codebase
+            .languages
+            .into_iter()
+            .next()
+            .map(|language| language.name)
+            .unwrap_or_default(),
+        dependent_packages: report.totals.dependent_packages,
+        dependent_repos: report.totals.dependent_repos,
+        bus_factor: sustainability.bus_factor,
+        openssf_score: sustainability.openssf_score,
+        fair_passed: fairness.passed_count,
+        fair_total: fairness.total_count,
+        ..Default::default()
+    }
+}
 
-    (
-        RollupProject {
-            name: pref.name.clone(),
-            slug: pref.slug.clone(),
-            category: pref.category.clone(),
-            status: CollectorStatus::Ok,
-            stats_json_url: pref.stats_json_url.clone(),
-            stats_capnp_url: pref.stats_capnp_url.clone(),
-            docs_url,
-            repo_url,
-            all_downloads: s.totals.all_downloads,
-            stars: s.github.as_ref().map(|g| g.stars).unwrap_or(0),
-            citations: proj_cites,
-            antics_visitor_days: s.antics.as_ref().map(|a| a.visitor_days).unwrap_or(0),
-            antics_pageviews: s.antics.as_ref().map(|a| a.pageviews).unwrap_or(0),
-            antics_dashboard_url: s
-                .antics
-                .as_ref()
-                .map(|a| a.dashboard_url.clone())
-                .unwrap_or_default(),
-            updated_utc: s.updated_utc,
-            total_code,
-            total_files,
-            primary_language,
-            dependent_packages: s.totals.dependent_packages,
-            dependent_repos: s.totals.dependent_repos,
-            bus_factor: s.sustainability.as_ref().map(|x| x.bus_factor).unwrap_or(0),
-            openssf_score: s
-                .sustainability
-                .as_ref()
-                .map(|x| x.openssf_score)
-                .unwrap_or(-1.0),
-            fair_passed: s.fairness.as_ref().map(|f| f.passed_count).unwrap_or(0),
-            fair_total: s.fairness.as_ref().map(|f| f.total_count).unwrap_or(0),
-            role: pref.role.clone(),
-            area: pref.area.clone(),
-            since: pref.since.clone(),
-            note: pref.note.clone(),
+/// One row per configured project: this run's report, or the figures of its last one.
+///
+/// `updated_utc` keeps naming the report that the figures come from.
+fn project_row(
+    pref: &RollupProjectRef,
+    report: Option<StatsSnapshot>,
+    last_row: Option<&RollupProject>,
+) -> RollupProject {
+    let figures = match (report, last_row) {
+        (Some(report), _) => reported_figures(report),
+        (None, Some(last)) if last.has_figures() => RollupProject {
+            status: CollectorStatus::Cached,
+            ..last.clone()
         },
-        own_cites,
-    )
+        _ => RollupProject {
+            status: CollectorStatus::Error,
+            ..Default::default()
+        },
+    };
+    let configured_or = |configured: &str, reported: String| {
+        if configured.is_empty() {
+            reported
+        } else {
+            configured.to_string()
+        }
+    };
+    RollupProject {
+        name: pref.name.clone(),
+        slug: pref.slug.clone(),
+        category: pref.category.clone(),
+        stats_json_url: pref.stats_json_url.clone(),
+        stats_capnp_url: pref.stats_capnp_url.clone(),
+        docs_url: configured_or(&pref.docs_url, figures.docs_url),
+        repo_url: configured_or(&pref.repo_url, figures.repo_url),
+        role: pref.role.clone(),
+        area: pref.area.clone(),
+        since: pref.since.clone(),
+        note: pref.note.clone(),
+        ..figures
+    }
+}
+
+fn rollup_totals(rows: &[RollupProject]) -> RollupTotals {
+    let mut by_doi: HashMap<&str, u64> = HashMap::new();
+    for (doi, &citations) in rows.iter().flat_map(|row| &row.citations_by_doi) {
+        let highest = by_doi.entry(doi).or_default();
+        *highest = citations.max(*highest);
+    }
+    // A project that names no DOI has nothing to share, so its own total counts as it is.
+    let without_doi = rows
+        .iter()
+        .filter(|row| row.citations_by_doi.is_empty())
+        .map(|row| row.citations);
+
+    RollupTotals {
+        project_count: rows.len() as u32,
+        ok_count: rows
+            .iter()
+            .filter(|r| r.status == CollectorStatus::Ok)
+            .count() as u32,
+        all_downloads: saturating_sum(rows.iter().map(|r| r.all_downloads)),
+        stars: saturating_sum(rows.iter().map(|r| r.stars)),
+        unique_doi_count: by_doi.len() as u32,
+        citations: saturating_sum(by_doi.values().copied().chain(without_doi)),
+        antics_visitor_days: saturating_sum(rows.iter().map(|r| r.antics_visitor_days)),
+        antics_pageviews: saturating_sum(rows.iter().map(|r| r.antics_pageviews)),
+        total_code: saturating_sum(rows.iter().map(|r| r.total_code)),
+        total_files: rows
+            .iter()
+            .map(|r| r.total_files)
+            .fold(0, u32::saturating_add),
+        dependent_packages: saturating_sum(rows.iter().map(|r| r.dependent_packages)),
+        dependent_repos: saturating_sum(rows.iter().map(|r| r.dependent_repos)),
+        maintainer_count: rows.iter().filter(|r| r.is_maintainer_role()).count() as u32,
+    }
 }
 
 pub fn run_rollup(
@@ -170,63 +204,32 @@ pub fn run_rollup(
         .map(str::to_string)
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
 
-    let results: Vec<(RollupProject, HashMap<String, u64>)> = cfg
-        .projects
-        .par_iter()
-        .map(|pref| {
-            let snap = fetch_project_snapshot(pref, fetcher, local_map);
-            summarize_project(pref, snap)
-        })
-        .collect();
-
-    let mut rows = Vec::with_capacity(results.len());
-    let mut dedup_dois: HashMap<String, u64> = HashMap::new();
-    for (row, cites) in results {
-        rows.push(row);
-        for (doi, count) in cites {
-            let e = dedup_dois.entry(doi).or_insert(0);
-            *e = (*e).max(count);
-        }
-    }
-
-    let totals = RollupTotals {
-        project_count: rows.len() as u32,
-        ok_count: rows
-            .iter()
-            .filter(|r| r.status == CollectorStatus::Ok)
-            .count() as u32,
-        all_downloads: saturating_sum(rows.iter().map(|r| r.all_downloads)),
-        stars: saturating_sum(rows.iter().map(|r| r.stars)),
-        unique_doi_count: dedup_dois.len() as u32,
-        citations: saturating_sum(dedup_dois.values().copied()),
-        antics_visitor_days: saturating_sum(rows.iter().map(|r| r.antics_visitor_days)),
-        antics_pageviews: saturating_sum(rows.iter().map(|r| r.antics_pageviews)),
-        total_code: saturating_sum(rows.iter().map(|r| r.total_code)),
-        total_files: rows
-            .iter()
-            .map(|r| r.total_files)
-            .fold(0, u32::saturating_add),
-        dependent_packages: saturating_sum(rows.iter().map(|r| r.dependent_packages)),
-        dependent_repos: saturating_sum(rows.iter().map(|r| r.dependent_repos)),
-        maintainer_count: rows.iter().filter(|r| r.is_maintainer_role()).count() as u32,
-    };
-
     let json_abs = cfg.root_dir.join(&cfg.json_path);
     let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
 
-    // Load previous upstream contributions for graceful cached fallback on rate limits
-    let prev_contribs: Vec<UpstreamContribution> = capnp_abs
-        .as_deref()
-        .and_then(|p| fs::read(p).ok())
-        .and_then(|b| decode_rollup_packed(&b).ok())
-        .map(|r| r.contributions)
-        .or_else(|| {
-            fs::read_to_string(&json_abs)
-                .ok()
-                .and_then(|s| serde_json::from_str::<PortfolioRollup>(&s).ok())
-                .map(|r| r.contributions)
+    // Projects and contributions that do not answer in this run keep their last figures
+    let (previous, _) = read_copies(
+        &json_abs,
+        capnp_abs.as_deref(),
+        decode_rollup_packed,
+        |rollup| rollup.updated_utc.as_str(),
+    );
+    let previous = previous.unwrap_or_default();
+    let last_rows: HashMap<&str, &RollupProject> = previous
+        .projects
+        .iter()
+        .map(|row| (row.slug.as_str(), row))
+        .collect();
+
+    let rows: Vec<RollupProject> = cfg
+        .projects
+        .par_iter()
+        .map(|pref| {
+            let report = fetch_project_snapshot(pref, fetcher, local_map);
+            project_row(pref, report, last_rows.get(pref.slug.as_str()).copied())
         })
-        .unwrap_or_default();
+        .collect();
+    let totals = rollup_totals(&rows);
 
     let (contributor, contributions, contributions_totals) = if let Some(ref prof) = cfg.contributor
     {
@@ -235,7 +238,7 @@ pub fn run_rollup(
                 prof,
                 &cfg.contributions,
                 &cfg.discovery,
-                &prev_contribs,
+                &previous.contributions,
                 &now,
                 fetcher,
             );

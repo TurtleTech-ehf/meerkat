@@ -457,6 +457,9 @@ pub struct RollupProject {
     pub stars: u64,
     #[serde(default)]
     pub citations: u64,
+    /// Citations of the project's own DOIs, so that the portfolio counts a shared one once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub citations_by_doi: BTreeMap<String, u64>,
     #[serde(default)]
     pub antics_visitor_days: u64,
     #[serde(default)]
@@ -494,6 +497,11 @@ pub struct RollupProject {
 }
 
 impl RollupProject {
+    /// Whether the row shows the figures of a report, from this run or an earlier one.
+    pub fn has_figures(&self) -> bool {
+        matches!(self.status, CollectorStatus::Ok | CollectorStatus::Cached)
+    }
+
     pub fn is_maintainer_role(&self) -> bool {
         let r = self.role.to_lowercase();
         r.contains("creator")
@@ -533,6 +541,7 @@ impl Default for RollupProject {
             all_downloads: 0,
             stars: 0,
             citations: 0,
+            citations_by_doi: BTreeMap::new(),
             antics_visitor_days: 0,
             antics_pageviews: 0,
             antics_dashboard_url: String::new(),

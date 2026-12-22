@@ -972,6 +972,12 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
                 b.set_area(&p.area);
                 b.set_since(&p.since);
                 b.set_note(&p.note);
+                let mut by_doi = b.init_citations_by_doi(p.citations_by_doi.len() as u32);
+                for (j, (doi, &citations)) in p.citations_by_doi.iter().enumerate() {
+                    let mut entry = by_doi.reborrow().get(j as u32);
+                    entry.set_doi(doi);
+                    entry.set_citations(citations);
+                }
             }
         }
         {
@@ -1030,6 +1036,11 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             all_downloads: p.get_all_downloads(),
             stars: p.get_stars(),
             citations: p.get_citations(),
+            citations_by_doi: p
+                .get_citations_by_doi()?
+                .iter()
+                .map(|entry| Ok((text_or_empty(entry.get_doi())?, entry.get_citations())))
+                .collect::<Result<_>>()?,
             antics_visitor_days: p.get_antics_visitor_days(),
             antics_pageviews: p.get_antics_pageviews(),
             antics_dashboard_url: text_or_empty(p.get_antics_dashboard_url())?,

@@ -170,12 +170,30 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
     )
 }
 
+/// How a portfolio names the projects that did not report but still have figures.
+pub(crate) fn kept_note(rollup: &PortfolioRollup) -> String {
+    let kept = rollup
+        .projects
+        .iter()
+        .filter(|p| p.status == CollectorStatus::Cached)
+        .count();
+    match kept {
+        0 => String::new(),
+        kept => format!(", {kept} more from an earlier report"),
+    }
+}
+
 pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
     let title = &rollup.rollup.title;
-    let mut rows: Vec<(String, u64, &str)> = rollup
+    let reported = rollup
         .projects
         .iter()
         .filter(|p| p.status == CollectorStatus::Ok)
+        .count();
+    let mut rows: Vec<(String, u64, &str)> = rollup
+        .projects
+        .iter()
+        .filter(|p| p.has_figures())
         .map(|p| (p.name.clone(), p.all_downloads, "#5eead4"))
         .collect();
     rows.sort_by_key(|a| std::cmp::Reverse(a.1));
@@ -183,9 +201,9 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
     let updated = rollup.updated_utc.get(..10).unwrap_or(&rollup.updated_utc);
     let total_dl = rollup.totals.all_downloads;
     let coverage = format!(
-        "{} of {} projects reporting",
-        rows.len(),
-        rollup.projects.len()
+        "{reported} of {} projects reporting{}",
+        rollup.projects.len(),
+        kept_note(rollup)
     );
     let summary = if rows.is_empty() {
         "No reports available".to_string()

@@ -8,7 +8,7 @@ use crate::model::{
     AnticsMetrics, CitationManifest, CodebaseMetrics, CollectorStatus, ContributionsSnapshot,
     FairnessReport, GitHealthMetrics, PortfolioRollup, StatsSnapshot, SustainabilityMetrics,
 };
-use crate::svg::format_commas;
+use crate::svg::{format_commas, kept_note};
 
 struct ChannelRow {
     channel: String,
@@ -973,21 +973,17 @@ pub fn render_project_page(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String
 pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> String {
     let tot = &rollup.totals;
     let updated = &rollup.updated_utc;
-    let mut reporting: Vec<_> = rollup
-        .projects
-        .iter()
-        .filter(|r| r.status == CollectorStatus::Ok)
-        .collect();
-    reporting.sort_by(|a, b| {
+    let (mut ranked, missing): (Vec<_>, Vec<_>) =
+        rollup.projects.iter().partition(|r| r.has_figures());
+    ranked.sort_by(|a, b| {
         b.all_downloads
             .cmp(&a.all_downloads)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    let missing: Vec<_> = rollup
-        .projects
+    let reported = ranked
         .iter()
-        .filter(|r| r.status != CollectorStatus::Ok)
-        .collect();
+        .filter(|r| r.status == CollectorStatus::Ok)
+        .count();
 
     let org = cfg.format == "org";
     let (heading, subheading, bold) = if org {
@@ -1042,14 +1038,14 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
     let date_only = updated.get(..10).unwrap_or(updated);
     lines.extend([
         format!(
-            "{} of {} projects reporting on {date_only} UTC.",
-            reporting.len(),
-            rollup.projects.len()
+            "{reported} of {} projects reporting on {date_only} UTC{}.",
+            rollup.projects.len(),
+            kept_note(rollup)
         ),
         String::new(),
     ]);
 
-    if !reporting.is_empty() {
+    if !ranked.is_empty() {
         if tot.antics_pageviews > 0 {
             lines.extend([
                 format!(
@@ -1069,13 +1065,20 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
         } else {
             String::new()
         };
+        let doi_part = if tot.unique_doi_count > 0 {
+            format!(
+                " across {} distinct DOIs",
+                format_commas(tot.unique_doi_count as u64)
+            )
+        } else {
+            String::new()
+        };
         lines.extend([
             format!(
-                "{bold}{} downloads{bold}, {} GitHub stars and {} citations across {} distinct DOIs{sloc_part}.",
+                "{bold}{} downloads{bold}, {} GitHub stars and {} citations{doi_part}{sloc_part}.",
                 format_commas(tot.all_downloads),
                 format_commas(tot.stars),
-                format_commas(tot.citations),
-                format_commas(tot.unique_doi_count as u64)
+                format_commas(tot.citations)
             ),
             String::new(),
             "Projects can share a paper. The portfolio counts the highest reported citation count for each DOI once. Downloads can include repeat installations.".into(),
@@ -1084,7 +1087,7 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
             String::new(),
         ]);
 
-        for row in &reporting {
+        for row in &ranked {
             let mut counts = format!(
                 "{} downloads / {} citations / {} GitHub stars",
                 format_commas(row.all_downloads),
@@ -1119,6 +1122,13 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
                 lines.push(String::new());
             }
             lines.extend([counts, String::new()]);
+            if row.status == CollectorStatus::Cached {
+                let report = match row.updated_utc.get(..10) {
+                    Some(date) => format!("the report of {date} UTC"),
+                    None => "an earlier report".into(),
+                };
+                lines.extend([format!("Figures kept from {report}."), String::new()]);
+            }
 
             let mut targets = Vec::new();
             if !row.docs_url.is_empty() {
