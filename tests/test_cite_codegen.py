@@ -180,6 +180,14 @@ int main(int /*argc*/, char** argv) {
     assert "@article{liu1989lbfgs" in bib
 
 
+def test_cpp_mask_covers_the_first_64_entries_only(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    entries = tuple(
+        replace(cfg.entries[0], key=f"work_{idx}", always=idx in (0, 64)) for idx in range(65)
+    )
+    assert "kAlwaysMask = 1ULL;" in generate_cpp_header(replace(cfg, entries=entries))
+
+
 @pytest.mark.skipif(shutil.which("rustc") is None, reason="rustc not installed")
 def test_rust_codegen_compiles_and_passes_unit_tests(tmp_path: Path) -> None:
     cfg = _load_sample(tmp_path)

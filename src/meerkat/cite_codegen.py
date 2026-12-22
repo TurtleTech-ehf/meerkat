@@ -64,7 +64,7 @@ def generate_cpp_header(cfg: CitationsConfig, namespace: str | None = None) -> s
     _require_plain_bibtex_filename(cfg)
     always_bits = 0
     for idx, e in enumerate(cfg.entries):
-        if e.always:
+        if e.always and idx < 64:
             always_bits |= 1 << idx
 
     enum_lines = [f"    {name} = {idx}," for idx, name in enumerate(enum_names)]
