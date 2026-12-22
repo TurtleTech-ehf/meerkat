@@ -562,6 +562,69 @@ def test_a_graphql_reply_counts_only_when_every_part_arrived() -> None:
         assert numbers(reply) == ("error", 0, 0, 0), reply
 
 
+def test_a_renamed_repository_is_counted_under_its_current_name() -> None:
+    found_nothing = {
+        "r0": {"nameWithOwner": "gadgets/widgets", "stargazerCount": 31, "forkCount": 2},
+        "m0": {"issueCount": 0},
+        "v0": {"issueCount": 0},
+    }
+    batch = ("r0: repository", {"data": found_nothing})
+    rest = (
+        ("q=repo%3Agadgets%2Fwidgets+is%3Apr+is%3Amerged", {"total_count": 10}),
+        ("q=repo%3Agadgets%2Fwidgets+is%3Apr+reviewed-by", {"total_count": 5}),
+        ("/repos/acme/widgets/contributors", []),
+        ("/repos/acme/widgets", {"full_name": "gadgets/widgets", "stargazers_count": 31}),
+    )
+
+    def numbers(*routes: tuple[str, Any]) -> tuple[Any, ...]:
+        (row,) = _collect(Replies(*routes), _published("acme/widgets"))
+        return _pick(row, "repo", "status", "merged_prs", "reviewed_prs", "stars")
+
+    assert numbers(batch, *rest) == ("acme/widgets", "ok", 10, 5, 31)
+    assert numbers(*rest) == ("acme/widgets", "ok", 10, 5, 31)
+    assert numbers(batch) == ("acme/widgets", "cached", 9, 4, 30)
+
+
+def test_a_renamed_project_is_listed_once() -> None:
+    discovery = DiscoveryConfig(enabled=True, since_year=2026)
+
+    def listed(repo: str | None, *routes: tuple[str, Any]) -> list[tuple[Any, ...]]:
+        specs = (replace(WIDGETS, repo=repo),) if repo else ()
+        before = _published("acme/widgets")
+        rows = _collect(Replies(*routes), before, specs=specs, discovery=discovery)
+        return [_pick(row, "repo", "merged_prs") for row in rows]
+
+    # The error leaves the discovery incomplete, so published projects are kept.
+    kinds = {
+        "pullRequestContributionsByRepository": [
+            {"repository": {"nameWithOwner": "gadgets/widgets", "isPrivate": False}},
+        ],
+        "pullRequestReviewContributionsByRepository": [],
+    }
+    discovered = {
+        "data": {"user": {"contributionsCollection": kinds}},
+        "errors": [{"message": "resource limits exceeded"}],
+    }
+    current = {"nameWithOwner": "gadgets/widgets", "stargazerCount": 31, "forkCount": 2}
+    totals = {"m0": {"issueCount": 10}, "v0": {"issueCount": 5}}
+    totals |= {"m1": {"issueCount": 10}, "v1": {"issueCount": 5}}
+    graphql = (
+        ("contributionsCollection", discovered),
+        ("r0: repository", {"data": {"r0": current, "r1": current} | totals}),
+    )
+    assert listed("acme/widgets", *graphql) == [("acme/widgets", 9)]
+    assert listed("gadgets/widgets", *graphql) == [("gadgets/widgets", 10)]
+    assert listed(None, *graphql) == [("gadgets/widgets", 10)]
+
+    found = {"repository_url": "https://api.github.com/repos/gadgets/widgets"}
+    rest = (
+        ("-user%3Aoctocat", {"total_count": 1, "items": [found]}),
+        ("q=repo%3Agadgets%2Fwidgets+is%3Apr+is%3Amerged", {"total_count": 10}),
+        ("/repos/acme/widgets", {"full_name": "gadgets/widgets", "stargazers_count": 31}),
+    )
+    assert listed("acme/widgets", *rest) == [("acme/widgets", 10)]
+
+
 def test_a_search_that_gave_up_early_does_not_lower_a_count() -> None:
     def collect(merged: dict[str, Any]) -> dict[str, Any]:
         replies = Replies(

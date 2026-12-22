@@ -393,18 +393,28 @@ def _out_of_sight(
     return kept
 
 
+class _Batch(NamedTuple):
+    """What one lookup says about many repositories.
+
+    The keys are the names that were asked for, and every name is in lowercase.
+    """
+
+    numbers: dict[str, dict[str, Any]]
+    # The current names of the repositories that were renamed or transferred.
+    moved: dict[str, str]
+
+
 def _batch_fetch_github_graphql(
     repos: list[str],
     handle: str,
     headers: dict[str, str],
     poster: JsonPoster,
-) -> dict[str, dict[str, Any]]:
+) -> _Batch:
     """Look up many repositories at once.
 
-    A repository is left out unless all of its numbers arrived, so the REST lookup can answer
-    for it.
+    A repository has no numbers unless all of them arrived, so the REST lookup can answer for it.
     """
-    out: dict[str, dict[str, Any]] = {}
+    out = _Batch({}, {})
     if not repos or not handle:
         return out
 
@@ -422,6 +432,7 @@ def _batch_fetch_github_graphql(
             q_rev = json.dumps(f"repo:{slug} is:pr reviewed-by:{handle} -author:{handle}")
             parts.append(
                 f"  r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n"
+                "    nameWithOwner\n"
                 "    url\n"
                 "    stargazerCount\n"
                 "    forkCount\n"
@@ -459,6 +470,11 @@ def _batch_fetch_github_graphql(
         for i, slug in valid:
             aliases = (f"r{i}", f"m{i}", f"v{i}")
             repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
+            current = str(repo.get("nameWithOwner") or "").lower()
+            if is_github_slug(current) and current != slug.lower():
+                # A search finds nothing under a former name, unlike the lookup of a repository.
+                out.moved[slug.lower()] = current
+                continue
             numbers = {
                 "stars": _count(repo.get("stargazerCount")),
                 "forks": _count(repo.get("forkCount")),
@@ -468,7 +484,7 @@ def _batch_fetch_github_graphql(
             if None in numbers.values() or not failed.isdisjoint(aliases):
                 continue
             latest = next(iter(_tables(merged.get("nodes"))), {})
-            out[slug.lower()] = numbers | {
+            out.numbers[slug.lower()] = numbers | {
                 "repo_url": str(repo.get("url") or f"https://github.com/{slug}"),
                 "primary_language": str(_table(repo.get("primaryLanguage")).get("name") or ""),
                 "latest_merged_utc": str(latest.get("mergedAt") or latest.get("updatedAt") or ""),
@@ -531,22 +547,29 @@ def _read_github(
     handle: str,
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> bool:
-    """Read the numbers of a repository through the REST API. ``True`` when all of them arrived."""
-    if not is_github_slug(row["repo"]):
+) -> tuple[bool, str]:
+    """Read the numbers of a repository through the REST API.
+
+    Returns whether all of them arrived, and the name GitHub has for the repository now.
+    """
+    current = row["repo"]
+    if not is_github_slug(current):
         print(
-            f"[warn] GitHub is not queried: {row['repo']!r} is not an owner/name repository",
+            f"[warn] GitHub is not queried: {current!r} is not an owner/name repository",
             file=sys.stderr,
         )
-        return False
+        return False, current
 
-    repo = _table(fetcher(f"https://api.github.com/repos/{row['repo']}", headers, 20))
+    repo = _table(fetcher(f"https://api.github.com/repos/{current}", headers, 20))
     has_repo = _update(row, "stars", repo.get("stargazers_count"))
     if has_repo:
+        # GitHub answers for a former name too, but the searches below do not.
+        full_name = str(repo.get("full_name") or "")
+        current = full_name if is_github_slug(full_name) else current
         _update(row, "forks", repo.get("forks_count"))
         row["primary_language"] = str(repo.get("language") or row["primary_language"])
 
-    q_merged = quote_plus(f"repo:{row['repo']} is:pr is:merged author:{handle}")
+    q_merged = quote_plus(f"repo:{current} is:pr is:merged author:{handle}")
     merged = _table(
         fetcher(
             f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
@@ -561,12 +584,13 @@ def _read_github(
             latest.get("closed_at") or latest.get("updated_at") or row["latest_merged_utc"]
         )
 
-    q_rev = quote_plus(f"repo:{row['repo']} is:pr reviewed-by:{handle} -author:{handle}")
+    q_rev = quote_plus(f"repo:{current} is:pr reviewed-by:{handle} -author:{handle}")
     reviewed = _table(
         fetcher(f"https://api.github.com/search/issues?q={q_rev}&per_page=1", headers, 20)
     )
     has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
-    return has_repo and has_merged and has_reviewed
+    measured = has_repo and has_merged and has_reviewed
+    return measured, current
 
 
 def _collect_single_rest(
@@ -576,13 +600,18 @@ def _collect_single_rest(
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
-) -> dict[str, Any]:
-    """Collect one row. The rows of other forges follow their packages."""
+) -> tuple[dict[str, Any], str]:
+    """The row of a project, and the name its forge has for the repository now.
+
+    The rows of other forges follow their packages.
+    """
     row = _row_from_spec(spec, handle, prev)
     on_github = spec.forge == "github"
-    measured = on_github and _read_github(row, handle, headers, fetcher)
+    measured, current = (
+        _read_github(row, handle, headers, fetcher) if on_github else (False, spec.repo)
+    )
     answered = _update_packages(row, spec, prev, now, fetcher)
-    return _ok(row, now, measured if on_github else answered, prev)
+    return _ok(row, now, measured if on_github else answered, prev), current
 
 
 def _row_from_graphql(
@@ -651,34 +680,49 @@ def collect_upstream_contributions(
         discovered, kept = discovered[: len(seen.repos)], discovered[len(seen.repos) :]
 
     all_gh_repos = [
-        s.repo for s in (*specs, *discovered) if s.forge == "github" and s.repo
+        s.repo for s in (*specs, *discovered, *kept) if s.forge == "github" and s.repo
     ]
-    gql_map = (
+    batch = (
         _batch_fetch_github_graphql(all_gh_repos, handle, headers, effective_poster)
         if effective_poster is not None
-        else {}
+        else _Batch({}, {})
     )
+
+    # The former and current names of the projects below. A project under both has one row.
+    listed = set(curated_repos)
 
     curated_rows: list[dict[str, Any]] = []
     for spec in specs:
-        gql = gql_map.get(spec.repo.lower()) if spec.forge == "github" else None
+        repo = spec.repo.lower()
+        gql = batch.numbers.get(repo) if spec.forge == "github" else None
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+            row, current = _collect_single_rest(
+                spec, handle, headers, published(spec), now, fetcher
+            )
+            listed |= {current.lower(), batch.moved.get(repo, repo)}
         if spec.forge == "github" and spec.track_rank:
             _update_contributor_rank(row, handle, headers, fetcher)
         curated_rows.append(row)
 
     discovered_rows: list[dict[str, Any]] = []
     for spec in discovered:
-        gql = gql_map.get(spec.repo.lower())
+        repo = spec.repo.lower()
+        if repo in listed:
+            continue
+        listed.add(repo)
+        gql = batch.numbers.get(repo)
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+            row, _ = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
         discovered_rows.append(row)
     for spec in kept:
+        repo = batch.moved.get(spec.repo.lower(), spec.repo.lower())
+        if repo in listed:
+            continue
+        listed.add(repo)
         row = _row_from_spec(spec, handle, published(spec))
         discovered_rows.append(_ok(row, now, False, published(spec)))
 
