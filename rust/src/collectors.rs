@@ -374,6 +374,27 @@ pub fn collect_cran(
     out
 }
 
+/// GitHub lists 100 releases per page, newest first. A run reads at most this many pages.
+const RELEASE_PAGES: u32 = 10;
+
+/// The releases of a repository, newest first, and whether the list was read to its end. `None`
+/// when not even the first page arrived.
+fn read_releases(fetch: &dyn Fn(&str) -> Option<Value>) -> Option<(Vec<Value>, bool)> {
+    let mut releases = Vec::new();
+    for page in 1..=RELEASE_PAGES {
+        let reply = fetch(&format!("/releases?per_page=100&page={page}"));
+        let Some(Value::Array(rows)) = reply else {
+            return (page > 1).then_some((releases, false));
+        };
+        let last = rows.len() < 100;
+        releases.extend(rows);
+        if last {
+            return Some((releases, true));
+        }
+    }
+    Some((releases, false))
+}
+
 pub fn collect_github(
     repo: &str,
     prev: Option<&GitHubMetrics>,
@@ -396,7 +417,7 @@ pub fn collect_github(
         || fetch(""),
         || {
             rayon::join(
-                || fetch("/releases?per_page=100"),
+                || read_releases(&fetch),
                 || fetch("/contributors?per_page=100"),
             )
         },
@@ -417,19 +438,25 @@ pub fn collect_github(
             out.open_issues = u32::try_from(open_issues).unwrap_or(u32::MAX);
         }
     }
-    if let Some(rels) = releases.as_ref().and_then(|r| r.as_array()) {
+    if let Some((rels, complete)) = releases {
         any_ok = true;
-        out.release_count = rels.len() as u32;
+        // A list that was not read to its end can raise the last numbers, never lower them
+        let (least, least_downloads) = if complete {
+            (0, 0)
+        } else {
+            (out.release_count, out.release_downloads)
+        };
+        out.release_count = least.max(rels.len() as u32);
         out.latest_tag = rels
             .first()
             .and_then(|r| val_str(r.get("tag_name")))
             .unwrap_or_else(|| "n/a".into());
-        out.release_downloads = saturating_sum(
+        out.release_downloads = least_downloads.max(saturating_sum(
             rels.iter()
                 .filter_map(|r| r.get("assets").and_then(|a| a.as_array()))
                 .flatten()
                 .map(|a| val_u64(a.get("download_count"))),
-        );
+        ));
     }
     if let Some(contribs) = contributors.as_ref().and_then(|c| c.as_array()) {
         any_ok = true;
@@ -929,6 +956,47 @@ mod tests {
             ..measured
         };
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn releases_past_the_first_page_count() {
+        let releases = |tag: &str, count: usize| {
+            json!(vec![
+                json!({"tag_name": tag, "assets": [{"download_count": 3}]});
+                count
+            ])
+        };
+        let collect = |prev: Option<&GitHubMetrics>, second: Value| {
+            let replies = Replies::new(&[
+                ("/releases?per_page=100&page=1", releases("v2.0.0", 100)),
+                ("/releases?per_page=100&page=2", second),
+            ]);
+            collect_github("acme/widgets", prev, NOW, &replies)
+        };
+        let numbers = |row: &GitHubMetrics| (row.release_count, row.release_downloads);
+
+        let all = collect(None, releases("v1.0.0", 40));
+        assert_eq!(numbers(&all), (140, 420));
+        assert_eq!(all.latest_tag, "v2.0.0");
+
+        let cut_short = collect(Some(&all), json!({"message": "unavailable"}));
+        assert_eq!(numbers(&cut_short), (140, 420));
+        let fewer = collect(Some(&all), json!([]));
+        assert_eq!(numbers(&fewer), (100, 300));
+    }
+
+    #[test]
+    fn a_very_long_release_list_never_lowers_the_numbers() {
+        let page = json!(vec![json!({"assets": [{"download_count": 1}]}); 100]);
+        let replies = Replies::new(&[("/releases", page)]);
+        let published = GitHubMetrics {
+            release_count: 1000,
+            release_downloads: 5000,
+            ..Default::default()
+        };
+        let out = collect_github("acme/widgets", Some(&published), NOW, &replies);
+        assert_eq!((out.release_count, out.release_downloads), (1000, 5000));
+        assert_eq!(replies.asked.lock().unwrap().len(), 12);
     }
 
     #[test]
