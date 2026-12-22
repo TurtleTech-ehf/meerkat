@@ -14,4 +14,5 @@ Meerkat enforces two strict load-safety rules:
    every 15 seconds and blocks framing with ``X-Frame-Options: DENY``. Meerkat
    rejects ``embed = true`` unless configured strictly for Antics's zero-JS,
    non-polling, rollup-only ``/d/{token}/widget`` endpoint (available on Antics
-   paid plans).
+   paid plans). ``widget_url`` has to be that page on ``api_base`` or
+   ``dashboard_base``, over HTTPS.

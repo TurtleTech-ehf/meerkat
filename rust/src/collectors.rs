@@ -755,17 +755,15 @@ pub fn collect_antics(
     if !cfg.domain.is_empty() {
         out.domain = cfg.domain.clone();
     }
-    if !cfg.widget_url.is_empty() {
-        out.widget_url = cfg.widget_url.clone();
+    // Only the manifest names a widget, so removing it there withdraws its address
+    out.widget_url = cfg.widget_url.clone();
+    if !cfg.dashboard_url.is_empty() {
+        out.dashboard_url = cfg.dashboard_url.clone();
     }
 
     if cfg.share_token.is_empty() {
         if out.dashboard_url.is_empty() {
-            out.dashboard_url = if !cfg.dashboard_url.is_empty() {
-                cfg.dashboard_url.clone()
-            } else {
-                cfg.dashboard_base.clone()
-            };
+            out.dashboard_url = cfg.dashboard_base.clone();
         }
         out.status = if out.visitor_days > 0 || out.pageviews > 0 {
             CollectorStatus::Cached
@@ -782,9 +780,7 @@ pub fn collect_antics(
     if api_url.is_none() {
         eprintln!("[warn] Antics is not queried: api_base or share_token is not usable in a URL");
     }
-    if !cfg.dashboard_url.is_empty() {
-        out.dashboard_url = cfg.dashboard_url.clone();
-    } else if api_url.is_some() {
+    if cfg.dashboard_url.is_empty() && api_url.is_some() {
         out.dashboard_url = if cfg.mode == "dashboard" {
             format!("{}/d/{}", cfg.api_base, cfg.share_token)
         } else {
@@ -1099,5 +1095,24 @@ mod tests {
         assert_eq!(refused.status, CollectorStatus::Error);
         let unconfigured = collect_antics(&antics(""), None, NOW, &busy());
         assert_eq!(unconfigured.status, CollectorStatus::Skipped);
+    }
+
+    #[test]
+    fn addresses_follow_the_manifest_not_the_last_snapshot() {
+        let published = AnticsMetrics {
+            widget_url: "https://antics.turtletech.us/d/old/widget?sig=1".into(),
+            dashboard_url: "https://antics.turtletech.us/share/old".into(),
+            pageviews: 890,
+            ..Default::default()
+        };
+        for token in ["", "tok-1"] {
+            let cfg = AnticsConfig {
+                dashboard_url: "https://antics.turtletech.us/share/new".into(),
+                ..antics(token)
+            };
+            let out = collect_antics(&cfg, Some(&published), NOW, &busy());
+            assert_eq!(out.widget_url, "");
+            assert_eq!(out.dashboard_url, cfg.dashboard_url);
+        }
     }
 }

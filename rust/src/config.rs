@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::http::{is_path_segment, validate_remote_url};
 use crate::model::{CitationEntry, CitationManifest, ContributorProfile, EcosystemNote};
 use crate::paths::inside;
 
@@ -386,6 +387,24 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     })
 }
 
+/// Whether `url` is the widget page of one dashboard below one of the configured bases.
+///
+/// A share page is not: it polls, and its address gives access to the live figures.
+fn is_widget_url(url: &str, bases: [&str; 2]) -> bool {
+    let address = url
+        .split_once(['?', '#'])
+        .map_or(url, |(address, _)| address);
+    let token = bases.into_iter().find_map(|base| {
+        address
+            .strip_prefix(base)?
+            .strip_prefix("/d/")?
+            .strip_suffix("/widget")
+    });
+    url.starts_with("https://")
+        && validate_remote_url(url).is_ok()
+        && token.is_some_and(is_path_segment)
+}
+
 /// Refuse a manifest that would write outside its own directory.
 fn check_outputs<'a>(
     manifest: &Path,
@@ -593,13 +612,13 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
         }
         let embed = bool_field(tbl, "embed", false);
         let widget_url = str_field(tbl, "widget_url");
-        if embed && mode != "dashboard" && widget_url.is_empty() {
+        if embed && (mode != "dashboard" || widget_url.is_empty()) {
             bail!(
-                "{}: [antics].embed=true requires mode='dashboard' with a signed widget_url",
+                "{}: [antics].embed=true requires mode='dashboard' with a signed widget_url (never iframe /share/{{token}})",
                 path.display()
             );
         }
-        let api_base = {
+        let api_base: String = {
             let s = str_field(tbl, "api_base");
             if s.is_empty() {
                 "https://antics-api.turtletech.us".into()
@@ -607,7 +626,7 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
                 s.trim_end_matches('/').to_string()
             }
         };
-        let dashboard_base = {
+        let dashboard_base: String = {
             let s = str_field(tbl, "dashboard_base");
             if s.is_empty() {
                 "https://antics.turtletech.us".into()
@@ -615,6 +634,12 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
                 s.trim_end_matches('/').to_string()
             }
         };
+        if !widget_url.is_empty() && !is_widget_url(&widget_url, [&api_base, &dashboard_base]) {
+            bail!(
+                "{}: [antics].widget_url must be {api_base}/d/{{token}}/widget over https (never iframe /share/{{token}})",
+                path.display()
+            );
+        }
         let period = {
             let s = str_field(tbl, "period");
             if s.is_empty() { "30d".into() } else { s }
@@ -1290,6 +1315,56 @@ mod tests {
         let path = dir.join("manifest.toml");
         fs::write(&path, text).unwrap();
         path
+    }
+
+    fn with_antics(dir: &Path, antics: &str) -> Result<ProjectConfig> {
+        let text = format!("[project]\nname = \"Demo\"\n[antics]\n{antics}\n");
+        load_project_config(&manifest(dir, &text))
+    }
+
+    #[test]
+    fn a_widget_url_is_the_widget_page_of_a_configured_host() {
+        let dir = TempDir::new().unwrap();
+        for url in [
+            "https://antics-api.turtletech.us/d/tok/widget?sig=abc",
+            "https://antics.turtletech.us/d/4fe1.9c02/widget",
+        ] {
+            let antics = format!("embed = true\nwidget_url = \"{url}\"");
+            let cfg = with_antics(dir.path(), &antics).unwrap();
+            assert_eq!(cfg.antics.unwrap().widget_url, url);
+        }
+        let own_host = "dashboard_base = \"https://stats.example.org/antics/\"\n\
+                        widget_url = \"https://stats.example.org/antics/d/tok/widget\"";
+        assert!(with_antics(dir.path(), own_host).is_ok());
+
+        for url in [
+            "https://antics.turtletech.us/share/tok",
+            "https://antics.turtletech.us/%73hare/tok/widget",
+            "https://antics.turtletech.us/d/../share/tok/widget",
+            "https://antics.turtletech.us.example.org/d/tok/widget",
+            "https://antics.turtletech.us@example.org/d/tok/widget",
+            "https://example.org/d/tok/widget",
+            "http://antics.turtletech.us/d/tok/widget",
+            "javascript:alert(1)",
+        ] {
+            let antics = format!("widget_url = \"{url}\"");
+            let err = with_antics(dir.path(), &antics).unwrap_err().to_string();
+            assert!(err.contains("over https (never iframe /share/"), "{err}");
+        }
+    }
+
+    #[test]
+    fn embedding_needs_the_widget_of_a_dashboard() {
+        let dir = TempDir::new().unwrap();
+        for antics in [
+            "embed = true",
+            "embed = true\nmode = \"share\"",
+            "embed = true\nmode = \"share\"\n\
+             widget_url = \"https://antics.turtletech.us/d/tok/widget\"",
+        ] {
+            let err = with_antics(dir.path(), antics).unwrap_err().to_string();
+            assert!(err.contains("requires mode='dashboard'"), "{antics}: {err}");
+        }
     }
 
     #[test]
