@@ -316,6 +316,7 @@ def collect_scholarly(
         openalex = _table(
             fetcher(f"https://api.openalex.org/works/https://doi.org/{doi}", None, 20)
         )
+        datacite = _table(fetcher(f"https://api.datacite.org/dois/{doi}", None, 20))
         entry = {
             "doi": spec.doi,
             "label": spec.label,
@@ -323,11 +324,16 @@ def collect_scholarly(
             "own": spec.own,
             "crossref_citations": _count(p.get("crossref_citations")) or 0,
             "openalex_citations": _count(p.get("openalex_citations")) or 0,
+            "datacite_citations": _count(p.get("datacite_citations")) or 0,
         }
         referenced = _table(crossref.get("message")).get("is-referenced-by-count")
         w_ok = _update(entry, "crossref_citations", referenced)
         w_ok |= _update(entry, "openalex_citations", openalex.get("cited_by_count"))
-        entry["citations"] = max(entry["crossref_citations"], entry["openalex_citations"])
+        attributes = _table(_table(datacite.get("data")).get("attributes"))
+        w_ok |= _update(entry, "datacite_citations", attributes.get("citationCount"))
+        entry["citations"] = max(
+            entry["crossref_citations"], entry["openalex_citations"], entry["datacite_citations"]
+        )
         works.append(_ok(entry, now, w_ok, p))
 
     zenodo_rows: list[dict[str, Any]] = []
@@ -349,18 +355,17 @@ def collect_scholarly(
 
     statuses = {row["status"] for row in [*works, *zenodo_rows]}
     kept = prev | {"status": "cached"} if "cached" in statuses else {}
-    return _ok(
-        {
-            "works": works,
-            "zenodo": zenodo_rows,
-            "total_citations": sum(w["citations"] for w in works if w["own"]),
-            "zenodo_downloads": sum(z["unique_downloads"] for z in zenodo_rows),
-            "zenodo_views": sum(z["unique_views"] for z in zenodo_rows),
-        },
-        now,
-        not statuses or "ok" in statuses,
-        kept,
-    )
+    out = {
+        "works": works,
+        "zenodo": zenodo_rows,
+        "total_citations": sum(w["citations"] for w in works if w["own"]),
+        "zenodo_downloads": sum(z["unique_downloads"] for z in zenodo_rows),
+        "zenodo_views": sum(z["unique_views"] for z in zenodo_rows),
+    }
+    # Only the Rust client asks which fields of science cite a project
+    if citing_fields := _tables(prev.get("citing_fields")):
+        out["citing_fields"] = citing_fields
+    return _ok(out, now, not statuses or "ok" in statuses, kept)
 
 
 def _normalize_breakdown(rows: Any, limit: int = 5) -> list[dict[str, Any]]:

@@ -401,6 +401,23 @@ def test_scholarly_status_follows_its_rows() -> None:
     assert (kept["zenodo_downloads"], kept["zenodo_views"]) == (30, 50)
 
 
+def test_a_snapshot_of_the_rust_client_keeps_its_datacite_count_and_fields() -> None:
+    dois = (DoiSpec(doi="10.5281/zenodo.42", label="Widgets"),)
+    written: dict[str, Any] = {
+        "works": [{"doi": "10.5281/zenodo.42", "datacite_citations": 18, "status": "ok"}],
+        "citing_fields": [{"field": "Chemistry", "count": 6}],
+    }
+    crossref = ("crossref", {"message": {"is-referenced-by-count": 11}})
+    kept = collect_scholarly(dois, (), written, NOW, Replies(crossref))
+    assert kept["works"][0]["datacite_citations"] == 18
+    assert kept["total_citations"] == 18
+    assert kept["citing_fields"] == written["citing_fields"]
+
+    datacite = ("datacite", {"data": {"attributes": {"citationCount": 21}}})
+    fresh = collect_scholarly(dois, (), written, NOW, Replies(crossref, datacite))
+    assert fresh["total_citations"] == 21
+
+
 def test_a_doi_with_reserved_characters_stays_in_the_path() -> None:
     doi = "10.1002/(SICI)1097-461X(1999)75:4<815::AID-QUA43>3.0.CO;2-#"
     replies = Replies()
@@ -409,6 +426,7 @@ def test_a_doi_with_reserved_characters_stays_in_the_path() -> None:
     assert replies.asked == [
         f"https://api.crossref.org/works/{path}",
         f"https://api.openalex.org/works/https://doi.org/{path}",
+        f"https://api.datacite.org/dois/{path}",
     ]
 
 
