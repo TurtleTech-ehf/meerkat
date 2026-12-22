@@ -696,8 +696,8 @@ fn antics_api_url(cfg: &AnticsConfig) -> Option<String> {
     })
 }
 
-/// Read the traffic numbers of a shared dashboard. Titles, dates and panels belong to the
-/// numbers next to them, so a reply without traffic (a locked dashboard) changes nothing.
+/// Read the parts of a dashboard that its owner shares. A part the reply leaves out is no longer
+/// shared and leaves the snapshot. A reply without any part is no measurement and changes nothing.
 fn read_antics_reply(mode: &str, data: &Value, out: &mut AnticsMetrics) -> bool {
     let overview = data.get("overview");
     let (visitors, pageviews, panels) = if mode == "dashboard" {
@@ -720,10 +720,13 @@ fn read_antics_reply(mode: &str, data: &Value, out: &mut AnticsMetrics) -> bool 
                 .map(|panel| overview.and_then(|o| o.get(panel))),
         )
     };
-    let mut fresh = update(&mut out.visitor_days, visitors);
-    fresh |= update(&mut out.pageviews, pageviews);
-    if !fresh {
-        return false;
+    let mut measured = update(&mut out.visitor_days, visitors);
+    measured |= update(&mut out.pageviews, pageviews);
+    if !measured {
+        if !panels.iter().flatten().any(|panel| panel.is_array()) {
+            return false;
+        }
+        (out.visitor_days, out.pageviews) = (0, 0);
     }
 
     if let Some(title) = val_str(data.get("title")) {
@@ -1067,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dashboard_reply_without_traffic_keeps_the_published_numbers() {
+    fn a_dashboard_reply_without_any_part_keeps_the_published_numbers() {
         let answered = Replies::new(&[(
             "/api/d/tok-1",
             json!({
@@ -1095,6 +1098,41 @@ mod tests {
         assert_eq!(refused.status, CollectorStatus::Error);
         let unconfigured = collect_antics(&antics(""), None, NOW, &busy());
         assert_eq!(unconfigured.status, CollectorStatus::Skipped);
+    }
+
+    #[test]
+    fn a_dashboard_shared_without_its_traffic_shows_the_other_panels() {
+        let shared = Replies::new(&[(
+            "/api/d/tok-1",
+            json!({
+                "title": "Widgets",
+                "start": "2026-11-15",
+                "end": "2026-12-15",
+                "pages": [{"label": "/new", "visitors": 5, "pageviews": 9}]
+            }),
+        )]);
+        let row = |label: &str| AnticsBreakdownRow {
+            label: label.into(),
+            visitors: 5,
+            pageviews: 9,
+        };
+        let published = AnticsMetrics {
+            visitor_days: 310,
+            pageviews: 890,
+            top_pages: vec![row("/old")],
+            top_sources: vec![row("github.com")],
+            status: CollectorStatus::Ok,
+            fetched_at: BEFORE.into(),
+            ..Default::default()
+        };
+        for prev in [None, Some(&published)] {
+            let out = collect_antics(&antics("tok-1"), prev, NOW, &shared);
+            assert_eq!(out.status, CollectorStatus::Ok);
+            assert_eq!(out.fetched_at, NOW);
+            assert_eq!(out.top_pages, [row("/new")]);
+            assert!(out.top_sources.is_empty());
+            assert_eq!((out.visitor_days, out.pageviews), (0, 0));
+        }
     }
 
     #[test]
