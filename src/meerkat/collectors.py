@@ -383,10 +383,10 @@ def _antics_api_url(cfg: AnticsConfig) -> str | None:
 
 
 def _read_antics_reply(mode: str, data: dict[str, Any], out: dict[str, Any]) -> bool:
-    """Read the traffic numbers of a shared dashboard.
+    """Read the parts of a dashboard that its owner shares.
 
-    Titles, dates and panels belong to the numbers next to them, so a reply without traffic
-    (a locked dashboard) changes nothing.
+    A part the reply leaves out is no longer shared and leaves the snapshot. A reply without
+    any part is no measurement and changes nothing.
     """
     if mode == "dashboard":
         traffic = _table(data.get("traffic"))
@@ -399,10 +399,12 @@ def _read_antics_reply(mode: str, data: dict[str, Any], out: dict[str, Any]) -> 
         visitors = summary.get("visitor_days", summary.get("unique_visitors"))
         pageviews = summary.get("total_pageviews")
         panels = [overview.get(key) for key in ("top_pages", "top_sources", "top_countries")]
-    fresh = _update(out, "visitor_days", visitors)
-    fresh |= _update(out, "pageviews", pageviews)
-    if not fresh:
-        return False
+    measured = _update(out, "visitor_days", visitors)
+    measured |= _update(out, "pageviews", pageviews)
+    if not measured:
+        if not any(isinstance(panel, list) for panel in panels):
+            return False
+        out["visitor_days"] = out["pageviews"] = 0
 
     out["title"] = str(data.get("title") or out.get("title", ""))
     if mode == "dashboard":

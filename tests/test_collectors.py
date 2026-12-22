@@ -409,7 +409,7 @@ def test_antics_requests_stay_on_the_configured_route() -> None:
     ]
 
 
-def test_a_dashboard_reply_without_traffic_keeps_the_published_numbers() -> None:
+def test_a_dashboard_reply_without_any_part_keeps_the_published_numbers() -> None:
     answered = Replies(
         (
             "/api/d/tok-1",
@@ -433,6 +433,27 @@ def test_a_dashboard_reply_without_traffic_keeps_the_published_numbers() -> None
 
     assert collect_antics(polled, {}, NOW, _busy())["status"] == "error"
     assert collect_antics(AnticsConfig(), {}, NOW, _busy())["status"] == "skipped"
+
+
+def test_a_dashboard_shared_without_its_traffic_shows_the_other_panels() -> None:
+    def row(label: str) -> dict[str, Any]:
+        return {"label": label, "visitors": 5, "pageviews": 9}
+
+    dates = {"start": "2026-11-15", "end": "2026-12-15"}
+    shared = Replies(("/api/d/tok-1", {"title": "Widgets", "pages": [row("/new")]} | dates))
+    published = {
+        "visitor_days": 310,
+        "pageviews": 890,
+        "top_pages": [row("/old")],
+        "top_sources": [row("github.com")],
+        "status": "ok",
+        "fetched_at": BEFORE,
+    }
+    for prev in ({}, published):
+        out = collect_antics(AnticsConfig(share_token="tok-1"), prev, NOW, shared)
+        assert (out["status"], out["fetched_at"]) == ("ok", NOW)
+        assert (out["top_pages"], out["top_sources"]) == ([row("/new")], [])
+        assert (out["visitor_days"], out["pageviews"]) == (0, 0)
 
 
 @pytest.mark.parametrize("token", ["", "tok-1"])
