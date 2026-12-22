@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Canonical TurtleTech Rust version bumper for Cocogitto pre_bump_hooks.
-# Updates [package] / [workspace.package] version in Cargo.toml (and optional
-# companion package.json / server.json if present).
+# Version bumper for the Cocogitto pre_bump_hooks.
+# Sets the version in every file that names it. In Cargo.lock only the entry of
+# this package changes: a release ships the dependencies its tests ran against.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -52,7 +52,7 @@ cargo_toml = Path("Cargo.toml")
 if cargo_toml.is_file():
     update_cargo_toml(cargo_toml)
 
-for json_rel in ("package.json", "npm/package.json", "server.json", "site-svelte/package.json"):
+for json_rel in ("codemeta.json", "site-svelte/package.json"):
     jp = Path(json_rel)
     if jp.is_file():
         data = json.loads(jp.read_text(encoding="utf-8"))
@@ -86,22 +86,25 @@ if pyproject.is_file():
         pyproject.write_text("".join(out_lines), encoding="utf-8")
         updated.append(str(pyproject))
 
-init_py = Path("src/meerkat/__init__.py")
-if init_py.is_file():
-    text = init_py.read_text(encoding="utf-8")
-    new_text, count = re.subn(
-        r'^(__version__\s*=\s*")[^"]+(")',
+def update_text(rel: str, pattern: str) -> None:
+    """Put the version between the two groups of the first match."""
+    path = Path(rel)
+    text, count = re.subn(
+        pattern,
         rf'\g<1>{version}\g<2>',
-        text,
+        path.read_text(encoding="utf-8"),
         count=1,
         flags=re.MULTILINE,
     )
-    if count:
-        init_py.write_text(new_text, encoding="utf-8")
-        updated.append(str(init_py))
+    if not count:
+        sys.exit(f"Error: no version to update in {rel}")
+    path.write_text(text, encoding="utf-8")
+    updated.append(rel)
 
-if not updated:
-    print("Warning: no versioned manifest found to update.", file=sys.stderr)
-else:
-    print(f"Updated version to {version} in: {', '.join(updated)}")
+update_text("src/meerkat/__init__.py", r'^(__version__\s*=\s*")[^"]+(")')
+update_text("Cargo.lock", r'^(name = "meerkat-stats"\nversion = ")[^"]+(")')
+update_text("CITATION.cff", r'^(version:\s*")[^"]+(")')
+update_text("docs/source/quickstart.rst", r'(TurtleTech-ehf/meerkat\.git@v)\S+()')
+
+print(f"Updated version to {version} in: {', '.join(updated)}")
 PY

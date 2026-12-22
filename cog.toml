@@ -12,7 +12,6 @@ tag_prefix = "v"
 
 pre_bump_hooks = [
     "bash scripts/set-version.sh {{version}}",
-    "cargo generate-lockfile",
 ]
 
 post_bump_hooks = []
