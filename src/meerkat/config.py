@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from meerkat.files import inside
+
+# Upper bound of a citation manifest, far above any real one.
+MAX_CITATIONS_BYTES = 4 * 1024 * 1024
+
 
 class ConfigError(ValueError):
     """Raised when a TOML configuration file fails schema validation."""
@@ -161,6 +166,19 @@ class CvOutputsConfig:
     max_items: int | None = None
     min_prs: int = 0
 
+    def targets(self) -> list[tuple[str, Path]]:
+        """Every configured file with the format it receives."""
+        files = {
+            "latex": self.latex,
+            "typst": self.typst,
+            "org": self.org,
+            "markdown": self.markdown,
+            "json-resume": self.json_resume,
+            "html": self.html,
+            "prose": self.prose,
+        }
+        return [(fmt, path) for fmt, path in files.items() if path is not None]
+
 
 @dataclass(frozen=True)
 class ContributionsConfig:
@@ -218,7 +236,11 @@ def _require_schema_v1(raw: dict[str, Any], path: Path) -> None:
 def load_citations_config(path: Path) -> CitationsConfig:
     if not path.exists():
         raise ConfigError(f"citations config not found: {path}")
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    with path.open("rb") as handle:
+        data = handle.read(MAX_CITATIONS_BYTES + 1)
+    if len(data) > MAX_CITATIONS_BYTES:
+        raise ConfigError(f"{path}: larger than {MAX_CITATIONS_BYTES} bytes")
+    raw = tomllib.loads(data.decode("utf-8"))
     _require_schema_v1(raw, path)
     meta = raw.get("meta")
     if not isinstance(meta, dict):
@@ -289,6 +311,21 @@ def _str_list(table: dict[str, Any], key: str) -> tuple[str, ...]:
     return tuple(str(x).strip() for x in val if str(x).strip())
 
 
+def _own_file(manifest: Path, root_dir: Path, what: str, configured: Path) -> Path:
+    """Join a path of the manifest, which has to stay below its own directory."""
+    try:
+        return inside(root_dir, configured)
+    except ValueError as exc:
+        raise ConfigError(f"{manifest}: {what}: {exc}") from exc
+
+
+def _check_outputs(manifest: Path, root_dir: Path, *outputs: Path | None) -> None:
+    """Refuse a manifest that would write outside its own directory."""
+    for output in outputs:
+        if output is not None:
+            _own_file(manifest, root_dir, "output path", output)
+
+
 def load_project_config(path: Path) -> ProjectConfig:
     if not path.exists():
         raise ConfigError(f"config not found: {path}")
@@ -307,7 +344,11 @@ def load_project_config(path: Path) -> ProjectConfig:
     repo = str(proj.get("repo", "")).strip()
 
     citations_rel = str(proj.get("citations_file", "")).strip()
-    citations_file = (root_dir / citations_rel) if citations_rel else None
+    citations_file = (
+        _own_file(path, root_dir, "[project].citations_file", Path(citations_rel))
+        if citations_rel
+        else None
+    )
 
     reg = raw.get("registries", {})
     if not isinstance(reg, dict):
@@ -425,6 +466,9 @@ def load_project_config(path: Path) -> ProjectConfig:
         workflow_path=str(out_raw.get("workflow_path", ".github/workflows/update_stats.yml")),
         stats_json_url=str(out_raw.get("stats_json_url", default_json_url)),
         sphinx_design=bool(out_raw.get("sphinx_design", False)),
+    )
+    _check_outputs(
+        path, root_dir, output_cfg.json_path, output_cfg.svg_path, output_cfg.page_path
     )
 
     return ProjectConfig(
@@ -608,7 +652,7 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
     svg_raw = str(out.get("svg", "")).strip()
     page_raw = str(out.get("page", "")).strip()
 
-    return ContributionsConfig(
+    cfg = ContributionsConfig(
         title=title,
         description=description,
         contributor=contributor,
@@ -621,6 +665,9 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
         cv=_parse_cv_outputs(raw, path),
         root_dir=root_dir,
     )
+    cv_paths = [output for _, output in cfg.cv.targets()] if cfg.cv else []
+    _check_outputs(path, root_dir, cfg.json_path, cfg.svg_path, cfg.page_path, *cv_paths)
+    return cfg
 
 
 def load_rollup_config(path: Path) -> RollupConfig:
@@ -681,7 +728,7 @@ def load_rollup_config(path: Path) -> RollupConfig:
     if (contributions or discovery.enabled) and contributor is None:
         raise ConfigError(f"{path}: [[contributions]] / [discovery] requires a [contributor] table")
 
-    return RollupConfig(
+    cfg = RollupConfig(
         title=title,
         scope=scope,
         description=description,
@@ -697,3 +744,14 @@ def load_rollup_config(path: Path) -> RollupConfig:
         contributions_svg_path=Path(c_svg_raw) if c_svg_raw else None,
         cv=_parse_cv_outputs(raw, path),
     )
+    cv_paths = [output for _, output in cfg.cv.targets()] if cfg.cv else []
+    _check_outputs(
+        path,
+        root_dir,
+        cfg.json_path,
+        cfg.svg_path,
+        cfg.contributions_svg_path,
+        cfg.page_path,
+        *cv_paths,
+    )
+    return cfg

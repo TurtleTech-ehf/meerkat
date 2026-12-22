@@ -14,6 +14,7 @@ from meerkat.cli import main
 from meerkat.config import (
     ContributionSpec,
     ContributorProfileSpec,
+    CvOutputsConfig,
     DiscoveryConfig,
     load_contributions_config,
     load_rollup_config,
@@ -25,6 +26,7 @@ from meerkat.contributions import (
     github_merged_prs_url,
     render_cv,
     run_contributions,
+    write_cv_outputs,
 )
 from meerkat.rollup import run_rollup
 
@@ -689,3 +691,17 @@ json = "contributions.json"
         run_contributions(cfg, fetcher=Replies(), now_utc=NOW)
     assert (tmp_path / "contributions.json").read_bytes() == published
     assert sorted(p.name for p in tmp_path.iterdir()) == ["contributions.json", "contributions.toml"]
+
+
+def test_cv_files_are_written_below_the_given_directory_only(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    snapshot = {"contributor": {"handle": "octocat"}, "contributions": [], "totals": {}}
+
+    write_cv_outputs(snapshot, root, CvOutputsConfig(org=Path("cv/contributions.org")))
+    assert (root / "cv" / "contributions.org").is_file()
+
+    for path in (tmp_path / "prose.txt", Path("../prose.txt")):
+        with pytest.raises(ValueError, match="is not a relative path"):
+            write_cv_outputs(snapshot, root, CvOutputsConfig(prose=path))
+    assert not (tmp_path / "prose.txt").exists()

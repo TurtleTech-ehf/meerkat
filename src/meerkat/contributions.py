@@ -31,7 +31,7 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
-from meerkat.files import atomic_write_text, read_json_object
+from meerkat.files import atomic_write_text, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.svg import render_contributions_svg
 
@@ -985,20 +985,10 @@ def render_cv(
 
 
 def write_cv_outputs(snapshot: dict[str, Any], root_dir: Path, cv_cfg: CvOutputsConfig) -> None:
-    targets = [
-        ("latex", cv_cfg.latex),
-        ("typst", cv_cfg.typst),
-        ("org", cv_cfg.org),
-        ("markdown", cv_cfg.markdown),
-        ("json-resume", cv_cfg.json_resume),
-        ("html", cv_cfg.html),
-        ("prose", cv_cfg.prose),
-    ]
-    for fmt, rel in targets:
-        if rel is None:
-            continue
+    """Write every configured CV file, all of them below ``root_dir``."""
+    for fmt, path in cv_cfg.targets():
         atomic_write_text(
-            root_dir / rel,
+            inside(root_dir, path),
             render_cv(snapshot, fmt, max_items=cv_cfg.max_items, min_prs=cv_cfg.min_prs),
         )
 

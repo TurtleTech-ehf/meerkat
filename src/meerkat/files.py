@@ -1,4 +1,4 @@
-"""Published files: reading the last copy and replacing it in one step."""
+"""Files of a project: where a manifest may point, reading the last copy, replacing it in one step."""
 
 from __future__ import annotations
 
@@ -8,6 +8,20 @@ import secrets
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def inside(root: Path, configured: Path) -> Path:
+    """Join a configured path to the directory of its manifest.
+
+    A manifest names files of its own project. An absolute path, ``..``, or a symbolic link on
+    the way that leads out of ``root`` is an error. The file itself does not have to exist yet.
+    """
+    if configured.is_absolute() or ".." in configured.parts:
+        raise ValueError(f"{configured} is not a relative path below the directory of the manifest")
+    joined = root / configured
+    if not joined.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"{configured} leads outside {root}")
+    return joined
 
 
 def read_json_object(path: Path) -> dict[str, Any] | None:
