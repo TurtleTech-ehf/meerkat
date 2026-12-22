@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -201,6 +202,26 @@ def collect_cran(
     return _ok(out, now, ok, prev)
 
 
+# GitHub lists 100 releases per page, newest first. A run reads at most this many pages.
+_RELEASE_PAGES = 10
+
+
+def _read_releases(fetch: Callable[[str], Any | None]) -> tuple[list[Any], bool] | None:
+    """The releases of a repository, newest first, and whether the list was read to its end.
+
+    ``None`` when not even the first page arrived.
+    """
+    releases: list[Any] = []
+    for page in range(1, _RELEASE_PAGES + 1):
+        rows = fetch(f"/releases?per_page=100&page={page}")
+        if not isinstance(rows, list):
+            return (releases, False) if releases else None
+        releases.extend(rows)
+        if len(rows) < 100:
+            return releases, True
+    return releases, False
+
+
 def collect_github(
     repo: str,
     prev: dict[str, Any],
@@ -225,7 +246,7 @@ def collect_github(
         return fetcher(f"https://api.github.com/repos/{repo}{path}", headers or None, 20)
 
     meta = _table(fetch(""))
-    releases = fetch("/releases?per_page=100")
+    listed = _read_releases(fetch)
     contributors = fetch("/contributors?per_page=100")
 
     out = dict(prev)
@@ -237,16 +258,20 @@ def collect_github(
         _update(out, "forks", meta.get("forks_count"))
         _update(out, "watchers", meta.get("subscribers_count"))
         _update(out, "open_issues", meta.get("open_issues_count"))
-    if isinstance(releases, list):
+    if listed is not None:
         any_ok = True
-        out["release_count"] = len(releases)
-        out["latest_tag"] = (_table(releases[0]).get("tag_name") if releases else None) or "n/a"
-        out["release_downloads"] = sum(
+        releases, complete = listed
+        downloads = sum(
             _count(asset.get("download_count")) or 0
             for rel in releases
             for asset in _table(rel).get("assets") or []
             if isinstance(asset, dict)
         )
+        # A list that was not read to its end can raise the last numbers, never lower them
+        last = {} if complete else prev
+        out["release_count"] = max(len(releases), _count(last.get("release_count")) or 0)
+        out["latest_tag"] = (_table(releases[0]).get("tag_name") if releases else None) or "n/a"
+        out["release_downloads"] = max(downloads, _count(last.get("release_downloads")) or 0)
     if isinstance(contributors, list):
         any_ok = True
         out["contributors"] = len(contributors)

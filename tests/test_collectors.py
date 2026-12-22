@@ -69,7 +69,7 @@ def _make_fixtures() -> dict[str, Any]:
             "subscribers_count": 9,
             "open_issues_count": 6,
         },
-        "https://api.github.com/repos/TheochemUI/eOn/releases?per_page=100": [
+        "https://api.github.com/repos/TheochemUI/eOn/releases?per_page=100&page=1": [
             {"tag_name": "v2.9.0", "assets": [{"download_count": 150}, {"download_count": 50}]}
         ],
         "https://api.github.com/repos/TheochemUI/eOn/contributors?per_page=100": [
@@ -320,6 +320,35 @@ def test_a_partial_github_reply_updates_only_what_it_carries() -> None:
     }
 
 
+def test_releases_past_the_first_page_count() -> None:
+    def releases(tag: str, count: int) -> list[dict[str, Any]]:
+        return [{"tag_name": tag, "assets": [{"download_count": 3}]}] * count
+
+    def collect(prev: dict[str, Any], second: Any) -> dict[str, Any]:
+        replies = Replies(
+            ("/releases?per_page=100&page=1", releases("v2.0.0", 100)),
+            ("/releases?per_page=100&page=2", second),
+        )
+        return collect_github("acme/widgets", prev, NOW, replies)
+
+    everything = collect({}, releases("v1.0.0", 40))
+    assert (everything["release_count"], everything["release_downloads"]) == (140, 420)
+    assert everything["latest_tag"] == "v2.0.0"
+
+    cut_short = collect(everything, {"message": "unavailable"})
+    assert (cut_short["release_count"], cut_short["release_downloads"]) == (140, 420)
+    fewer = collect(everything, [])
+    assert (fewer["release_count"], fewer["release_downloads"]) == (100, 300)
+
+
+def test_a_very_long_release_list_never_lowers_the_numbers() -> None:
+    replies = Replies(("/releases", [{"assets": [{"download_count": 1}]}] * 100))
+    published = {"release_count": 1000, "release_downloads": 5000, "status": "ok"}
+    out = collect_github("acme/widgets", published, NOW, replies)
+    assert (out["release_count"], out["release_downloads"]) == (1000, 5000)
+    assert len(replies.asked) == 12
+
+
 def test_github_is_only_asked_about_owner_name_repositories() -> None:
     replies = Replies()
     for repo in [
@@ -343,7 +372,7 @@ def test_github_is_only_asked_about_owner_name_repositories() -> None:
     base = "https://api.github.com/repos/acme-inc/widgets.rs"
     assert replies.asked == [
         base,
-        f"{base}/releases?per_page=100",
+        f"{base}/releases?per_page=100&page=1",
         f"{base}/contributors?per_page=100",
     ]
 

@@ -142,7 +142,7 @@ format = "org"
             "files": [{"ndownloads": 10, "attrs": {"subdir": "linux-64"}}],
         },
         "https://api.github.com/repos/TheochemUI/eOn": {"stargazers_count": 5},
-        "https://api.github.com/repos/TheochemUI/eOn/releases?per_page=100": [],
+        "https://api.github.com/repos/TheochemUI/eOn/releases?per_page=100&page=1": [],
         "https://api.github.com/repos/TheochemUI/eOn/contributors?per_page=100": [],
     }
     run_fetch(cfg, fetcher=lambda u, _h, _t: fixtures.get(u), now_utc="2026-12-13T08:00:00Z")
