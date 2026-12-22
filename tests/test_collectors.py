@@ -8,8 +8,38 @@ from typing import Any
 
 import pytest
 
-from meerkat.config import ConfigError, load_project_config
+from meerkat.collectors import (
+    collect_antics,
+    collect_conda_forge,
+    collect_cran,
+    collect_crate,
+    collect_github,
+    collect_npm,
+    collect_pypi,
+    collect_scholarly,
+)
+from meerkat.config import AnticsConfig, ConfigError, DoiSpec, ZenodoSpec, load_project_config
 from meerkat.fetch import run_fetch
+
+BEFORE = "2026-12-08T06:00:00Z"
+NOW = "2026-12-15T06:00:00Z"
+
+
+class Replies:
+    """Answers a URL with the first route it contains and records what was asked for."""
+
+    def __init__(self, *routes: tuple[str, Any]) -> None:
+        self.routes = routes
+        self.asked: list[str] = []
+
+    def __call__(self, url: str, _headers: Any = None, _timeout: int = 20) -> Any | None:
+        self.asked.append(url)
+        return next((reply for part, reply in self.routes if part in url), None)
+
+
+def _busy() -> Replies:
+    """A service that answers every request without the numbers it was asked for."""
+    return Replies(("", {"data": [], "message": {}, "stats": {}, "overview": {}, "title": "Busy"}))
 
 
 def _make_fixtures() -> dict[str, Any]:
@@ -245,6 +275,113 @@ format = "org"
     assert stats2["antics"]["status"] == "cached"
     assert stats2["crates"]["rsxcore"]["status"] == "ok"
     assert len(stats2["history"]) == 2
+
+
+@pytest.mark.parametrize(
+    "collect", [collect_crate, collect_pypi, collect_conda_forge, collect_npm, collect_cran]
+)
+def test_a_package_reply_without_counters_keeps_the_measured_row(collect: Any) -> None:
+    measured = {
+        "name": "widgets",
+        "latest_version": "1.0.0",
+        "downloads": 900,
+        "last_day": 2,
+        "last_week": 10,
+        "last_month": 40,
+        "status": "ok",
+        "fetched_at": BEFORE,
+    }
+    kept = collect("widgets", measured, NOW, _busy())
+    assert {key: kept[key] for key in measured} == measured | {"status": "cached"}
+    for never_measured in ({}, {"downloads": 0, "status": "error"}):
+        assert collect("widgets", never_measured, NOW, _busy())["status"] == "error"
+
+
+def test_a_run_without_any_measurement_is_an_error(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "meerkat.toml"
+    cfg_path.write_text(
+        '[project]\nname = "widgets"\n\n[registries]\ncrates = ["widgets"]\n', encoding="utf-8"
+    )
+    cfg = load_project_config(cfg_path)
+    with pytest.raises(RuntimeError, match="all configured collectors failed"):
+        run_fetch(cfg, fetcher=Replies(), now_utc=NOW)
+    assert not (tmp_path / cfg.output.json_path).exists()
+
+
+def test_a_partial_github_reply_updates_only_what_it_carries() -> None:
+    measured = {
+        "stars": 40,
+        "forks": 7,
+        "watchers": 3,
+        "open_issues": 5,
+        "release_count": 2,
+        "latest_tag": "v1.0.0",
+        "release_downloads": 120,
+        "contributors": 4,
+        "status": "ok",
+        "fetched_at": BEFORE,
+    }
+    partial = Replies(
+        ("/releases", {"message": "unavailable"}),
+        ("/contributors", {"message": "unavailable"}),
+        ("/repos/acme/widgets", {"stargazers_count": 41}),
+    )
+    assert collect_github("acme/widgets", measured, NOW, partial) == measured | {
+        "repo": "acme/widgets",
+        "url": "https://github.com/acme/widgets",
+        "stars": 41,
+        "fetched_at": NOW,
+    }
+
+
+def test_scholarly_status_follows_its_rows() -> None:
+    def collect(prev: dict[str, Any], now: str, replies: Replies) -> dict[str, Any]:
+        dois = (DoiSpec(doi="10.1000/widgets", label="Widgets"),)
+        return collect_scholarly(dois, (ZenodoSpec(record_id="42"),), prev, now, replies)
+
+    first = collect({}, BEFORE, _busy())
+    assert first["status"] == "error"
+
+    answered = Replies(
+        ("crossref", {"message": {"is-referenced-by-count": 12}}),
+        ("zenodo.org", {"stats": {"unique_downloads": 30, "unique_views": 50}}),
+    )
+    measured = collect(first, BEFORE, answered)
+    assert measured["status"] == "ok"
+
+    kept = collect(measured, NOW, _busy())
+    assert kept["status"] == "cached"
+    assert kept["works"][0]["status"] == "cached"
+    assert kept["zenodo"][0]["status"] == "cached"
+    assert kept["fetched_at"] == BEFORE
+    assert kept["total_citations"] == 12
+    assert (kept["zenodo_downloads"], kept["zenodo_views"]) == (30, 50)
+
+
+def test_a_dashboard_reply_without_traffic_keeps_the_published_numbers() -> None:
+    answered = Replies(
+        (
+            "/api/d/tok-1",
+            {
+                "title": "Widgets",
+                "start": "2026-11-08",
+                "end": "2026-12-08",
+                "traffic": {"visitors": 310, "pageviews": 890},
+                "pages": [{"label": "/", "visitors": 88, "pageviews": 210}],
+            },
+        )
+    )
+    polled = AnticsConfig(share_token="tok-1")
+    measured = collect_antics(polled, {}, BEFORE, answered)
+    assert measured["status"] == "ok"
+    assert (measured["visitor_days"], measured["pageviews"]) == (310, 890)
+
+    cached = measured | {"status": "cached"}
+    assert collect_antics(polled, measured, NOW, _busy()) == cached
+    assert collect_antics(AnticsConfig(), measured, NOW, _busy()) == cached
+
+    assert collect_antics(polled, {}, NOW, _busy())["status"] == "error"
+    assert collect_antics(AnticsConfig(), {}, NOW, _busy())["status"] == "skipped"
 
 
 def test_rejects_iframe_embed_on_polling_share_route(tmp_path: Path) -> None:
