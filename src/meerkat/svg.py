@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from html import escape
 from typing import Any
+
+from meerkat.markup import html
 
 CHANNEL_COLORS = (
     "#0ea5e9",  # PyPI / sky
@@ -35,7 +36,7 @@ def _bar_chart_svg(
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}" role="img" aria-label="{escape(aria_label)}">',
+        f'width="{width}" height="{height}" role="img" aria-label="{html(aria_label)}">',
         "  <style>",
         "    .bg { fill: #0f172a; rx: 12px; }",
         "    .title { font: 600 16px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #f8fafc; }",
@@ -45,14 +46,14 @@ def _bar_chart_svg(
         "    .track { fill: #1e293b; }",
         "  </style>",
         f'  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />',
-        f'  <text class="title" x="24" y="32">{escape(title)}</text>',
-        f'  <text class="sub" x="24" y="50">{escape(subtitle)}</text>',
+        f'  <text class="title" x="24" y="32">{html(title)}</text>',
+        f'  <text class="sub" x="24" y="50">{html(subtitle)}</text>',
     ]
 
     for idx, (label, val, color) in enumerate(rows):
         y = top + idx * row_h
         w = round((val / max_val) * bar_max_w, 3) if val > 0 else 0
-        lines.append(f'  <text class="lbl" x="24" y="{y + 22}">{escape(label)}</text>')
+        lines.append(f'  <text class="lbl" x="24" y="{y + 22}">{html(label)}</text>')
         lines.append(
             f'  <rect class="track" x="{bar_x}" y="{y + 7}" width="{bar_max_w}" height="20" rx="5" />'
         )
@@ -63,7 +64,7 @@ def _bar_chart_svg(
             f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 22}">{val:,}</text>'
         )
 
-    lines.append(f'  <text class="sub" x="24" y="{height - 14}">{escape(footer)}</text>')
+    lines.append(f'  <text class="sub" x="24" y="{height - 14}">{html(footer)}</text>')
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
 
@@ -192,7 +193,7 @@ def render_contributions_svg(snapshot: dict[str, Any]) -> str:
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}" role="img" aria-label="{escape(aria)}">',
+        f'width="{width}" height="{height}" role="img" aria-label="{html(aria)}">',
         "  <style>",
         "    .bg { fill: #0f172a; rx: 12px; }",
         "    .title { font: 600 16px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #f8fafc; }",
@@ -203,8 +204,8 @@ def render_contributions_svg(snapshot: dict[str, Any]) -> str:
         "    .track { fill: #1e293b; }",
         "  </style>",
         f'  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />',
-        f'  <text class="title" x="24" y="30">{escape(title)}</text>',
-        f'  <text class="sub" x="24" y="48">{escape(subtitle)}</text>',
+        f'  <text class="title" x="24" y="30">{html(title)}</text>',
+        f'  <text class="sub" x="24" y="48">{html(subtitle)}</text>',
         '  <rect x="24" y="59" width="12" height="10" rx="2" fill="#0ea5e9" />',
         '  <text class="sub" x="42" y="68">Merged PRs authored</text>',
         '  <rect x="195" y="59" width="12" height="10" rx="2" fill="#f59e0b" />',
@@ -230,8 +231,8 @@ def render_contributions_svg(snapshot: dict[str, Any]) -> str:
         if eco > 0:
             meta_bits.append(f"{eco:,} pkg dl")
 
-        lines.append(f'  <text class="lbl" x="24" y="{y + 18}">{escape(str(c["name"]))}</text>')
-        lines.append(f'  <text class="meta" x="24" y="{y + 34}">{escape(" · ".join(meta_bits))}</text>')
+        lines.append(f'  <text class="lbl" x="24" y="{y + 18}">{html(str(c["name"]))}</text>')
+        lines.append(f'  <text class="meta" x="24" y="{y + 34}">{html(" · ".join(meta_bits))}</text>')
         lines.append(f'  <rect class="track" x="{bar_x}" y="{y + 6}" width="{bar_max_w}" height="14" rx="4" />')
         lines.append(f'  <rect x="{bar_x}" y="{y + 6}" width="{w_pr}" height="14" rx="4" fill="#0ea5e9" />')
         lines.append(f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 17}">{merged:,} PRs</text>')

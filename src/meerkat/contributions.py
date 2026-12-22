@@ -33,6 +33,7 @@ from meerkat.config import (
 )
 from meerkat.files import atomic_write_text, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
+from meerkat.markup import Markup
 from meerkat.svg import render_contributions_svg
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -110,6 +111,20 @@ def display_role(entry: dict[str, Any]) -> str:
     base = role[0].upper() + role[1:]
     area = str(entry.get("area", "")).strip()
     return f"{base} ({area})" if area else base
+
+
+def table_row(page: Markup, row: dict[str, Any], reach: str) -> str:
+    """One project in the contributions table of a page. Other forges have no links to counts."""
+    links = (
+        (str(row["name"]), row["repo_url"]),
+        (f"{int(row['merged_prs']):,}", row["merged_prs_url"]),
+        (f"{int(row['reviewed_prs']):,}", row["reviewed_prs_url"]),
+    )
+    name, merged, reviewed = (page.link(label, url) or page.text(label) for label, url in links)
+    return (
+        f"| {name} | {page.cell(display_role(row))} | {merged} | {reviewed} | "
+        f"{int(row['stars']):,} | {page.cell(reach)} |"
+    )
 
 
 def passes_discovery_threshold(
