@@ -35,7 +35,7 @@ use crate::fetch::{atomic_write, read_copies};
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, ContributionsSnapshot, ContributionsTotals, ContributorProfile,
-    PackageMetrics, UpstreamContribution, UpstreamPackageReach,
+    PackageMetrics, UpstreamContribution, UpstreamPackageReach, saturating_sum,
 };
 use crate::render::render_contributions_page;
 use crate::svg::render_contributions_svg;
@@ -325,7 +325,7 @@ fn build_row_from_graphql(
 
     let packages = collect_attached_packages(spec, prev, now, fetcher);
     if !packages.is_empty() {
-        out.ecosystem_downloads = packages.iter().map(|p| p.downloads).sum();
+        out.ecosystem_downloads = saturating_sum(packages.iter().map(|p| p.downloads));
         out.packages = packages;
     }
 
@@ -550,7 +550,7 @@ pub fn collect_upstream_contribution(
     if !packages.is_empty() {
         let pkg_ok = packages.iter().any(|p| p.status == CollectorStatus::Ok);
         any_ok = any_ok || pkg_ok;
-        out.ecosystem_downloads = packages.iter().map(|p| p.downloads).sum();
+        out.ecosystem_downloads = saturating_sum(packages.iter().map(|p| p.downloads));
         out.packages = packages;
     }
 
@@ -858,11 +858,11 @@ pub fn compute_contributions_totals(items: &[UpstreamContribution]) -> Contribut
     ContributionsTotals {
         project_count: items.len() as u32,
         ok_count,
-        merged_prs: items.iter().map(|c| c.merged_prs).sum(),
-        reviewed_prs: items.iter().map(|c| c.reviewed_prs).sum(),
-        commits: items.iter().map(|c| c.commits).sum(),
-        upstream_stars: items.iter().map(|c| c.stars).sum(),
-        upstream_ecosystem_downloads: items.iter().map(|c| c.ecosystem_downloads).sum(),
+        merged_prs: saturating_sum(items.iter().map(|c| c.merged_prs)),
+        reviewed_prs: saturating_sum(items.iter().map(|c| c.reviewed_prs)),
+        commits: saturating_sum(items.iter().map(|c| c.commits)),
+        upstream_stars: saturating_sum(items.iter().map(|c| c.stars)),
+        upstream_ecosystem_downloads: saturating_sum(items.iter().map(|c| c.ecosystem_downloads)),
         maintainer_count,
     }
 }
@@ -1075,5 +1075,17 @@ mod tests {
             let prev = load_previous_contributions(&json_path, Some(&capnp_path));
             assert_eq!(prev, newer.contributions);
         }
+    }
+
+    #[test]
+    fn contribution_totals_stop_at_the_largest_counter() {
+        let row = |merged_prs: u64, stars: u64| UpstreamContribution {
+            merged_prs,
+            stars,
+            ..Default::default()
+        };
+        let totals = compute_contributions_totals(&[row(u64::MAX, 3), row(5, 4)]);
+        assert_eq!(totals.merged_prs, u64::MAX);
+        assert_eq!(totals.upstream_stars, 7);
     }
 }

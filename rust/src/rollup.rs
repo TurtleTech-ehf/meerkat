@@ -15,7 +15,7 @@ use crate::fetch::atomic_write;
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, PortfolioRollup, RollupMeta, RollupProject, RollupTotals, StatsSnapshot,
-    UpstreamContribution,
+    UpstreamContribution, saturating_sum,
 };
 use crate::render::render_rollup_page;
 use crate::svg::{render_contributions_svg, render_rollup_svg};
@@ -89,7 +89,7 @@ fn summarize_project(
         }
     }
     let proj_cites = if !own_cites.is_empty() {
-        own_cites.values().sum()
+        saturating_sum(own_cites.values().copied())
     } else {
         s.totals.citations
     };
@@ -195,16 +195,19 @@ pub fn run_rollup(
             .iter()
             .filter(|r| r.status == CollectorStatus::Ok)
             .count() as u32,
-        all_downloads: rows.iter().map(|r| r.all_downloads).sum(),
-        stars: rows.iter().map(|r| r.stars).sum(),
+        all_downloads: saturating_sum(rows.iter().map(|r| r.all_downloads)),
+        stars: saturating_sum(rows.iter().map(|r| r.stars)),
         unique_doi_count: dedup_dois.len() as u32,
-        citations: dedup_dois.values().sum(),
-        antics_visitor_days: rows.iter().map(|r| r.antics_visitor_days).sum(),
-        antics_pageviews: rows.iter().map(|r| r.antics_pageviews).sum(),
-        total_code: rows.iter().map(|r| r.total_code).sum(),
-        total_files: rows.iter().map(|r| r.total_files).sum(),
-        dependent_packages: rows.iter().map(|r| r.dependent_packages).sum(),
-        dependent_repos: rows.iter().map(|r| r.dependent_repos).sum(),
+        citations: saturating_sum(dedup_dois.values().copied()),
+        antics_visitor_days: saturating_sum(rows.iter().map(|r| r.antics_visitor_days)),
+        antics_pageviews: saturating_sum(rows.iter().map(|r| r.antics_pageviews)),
+        total_code: saturating_sum(rows.iter().map(|r| r.total_code)),
+        total_files: rows
+            .iter()
+            .map(|r| r.total_files)
+            .fold(0, u32::saturating_add),
+        dependent_packages: saturating_sum(rows.iter().map(|r| r.dependent_packages)),
+        dependent_repos: saturating_sum(rows.iter().map(|r| r.dependent_repos)),
         maintainer_count: rows.iter().filter(|r| r.is_maintainer_role()).count() as u32,
     };
 

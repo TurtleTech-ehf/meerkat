@@ -9,7 +9,7 @@ use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
 use crate::http::HttpFetcher;
 use crate::model::{
     AnticsBreakdownRow, AnticsMetrics, CitationField, CollectorStatus, GitHubMetrics,
-    PackageMetrics, ScholarlyMetrics, ScholarlyWork, ZenodoRecord,
+    PackageMetrics, ScholarlyMetrics, ScholarlyWork, ZenodoRecord, saturating_sum,
 };
 
 fn status_for(ok: bool, had_prev: bool) -> CollectorStatus {
@@ -202,11 +202,13 @@ pub fn collect_pypi(
         .and_then(|d| d.as_array())
     {
         any_ok = true;
-        out.downloads = arr
-            .iter()
-            .filter(|row| row.get("category").and_then(|c| c.as_str()) == Some("without_mirrors"))
-            .map(|row| val_u64(row.get("downloads")))
-            .sum();
+        out.downloads = saturating_sum(
+            arr.iter()
+                .filter(|row| {
+                    row.get("category").and_then(|c| c.as_str()) == Some("without_mirrors")
+                })
+                .map(|row| val_u64(row.get("downloads"))),
+        );
     }
 
     if out.latest_version.is_empty() {
@@ -238,9 +240,12 @@ pub fn collect_conda_forge(
         && (d.get("files").is_some() || d.get("latest_version").is_some())
     {
         let files = d.get("files").and_then(|v| v.as_array());
-        let mut ndownloads: u64 = files
-            .map(|arr| arr.iter().map(|f| val_u64(f.get("ndownloads"))).sum())
-            .unwrap_or(0);
+        let mut ndownloads = saturating_sum(
+            files
+                .into_iter()
+                .flatten()
+                .map(|f| val_u64(f.get("ndownloads"))),
+        );
         if ndownloads == 0 {
             ndownloads = val_u64(d.get("ndownloads"));
         }
@@ -411,12 +416,12 @@ pub fn collect_github(
             .first()
             .and_then(|r| val_str(r.get("tag_name")))
             .unwrap_or_else(|| "n/a".into());
-        out.release_downloads = rels
-            .iter()
-            .filter_map(|r| r.get("assets").and_then(|a| a.as_array()))
-            .flatten()
-            .map(|a| val_u64(a.get("download_count")))
-            .sum();
+        out.release_downloads = saturating_sum(
+            rels.iter()
+                .filter_map(|r| r.get("assets").and_then(|a| a.as_array()))
+                .flatten()
+                .map(|a| val_u64(a.get("download_count"))),
+        );
     }
     if let Some(contribs) = contributors.as_ref().and_then(|c| c.as_array()) {
         any_ok = true;
@@ -591,7 +596,8 @@ pub fn collect_scholarly(
     for (w, w_ok, fields) in work_results {
         any_ok = any_ok || w_ok;
         for (name, cnt) in fields {
-            *field_counts.entry(name).or_insert(0) += cnt;
+            let total = field_counts.entry(name).or_insert(0);
+            *total = total.saturating_add(cnt);
         }
         works.push(w);
     }
@@ -613,9 +619,9 @@ pub fn collect_scholarly(
         zenodo.push(z);
     }
 
-    let total_citations = works.iter().filter(|w| w.own).map(|w| w.citations).sum();
-    let zenodo_downloads = zenodo.iter().map(|z| z.unique_downloads).sum();
-    let zenodo_views = zenodo.iter().map(|z| z.unique_views).sum();
+    let total_citations = saturating_sum(works.iter().filter(|w| w.own).map(|w| w.citations));
+    let zenodo_downloads = saturating_sum(zenodo.iter().map(|z| z.unique_downloads));
+    let zenodo_views = saturating_sum(zenodo.iter().map(|z| z.unique_views));
     let ok = any_ok || (dois.is_empty() && zenodo_specs.is_empty());
 
     ScholarlyMetrics {

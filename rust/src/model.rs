@@ -774,6 +774,11 @@ pub struct CitationManifest {
     pub entries: Vec<CitationEntry>,
 }
 
+/// Add up counters from published feeds without wrapping around on an absurd one.
+pub fn saturating_sum(counters: impl IntoIterator<Item = u64>) -> u64 {
+    counters.into_iter().fold(0, u64::saturating_add)
+}
+
 fn default_schema_version() -> u16 {
     1
 }

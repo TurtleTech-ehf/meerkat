@@ -21,6 +21,7 @@ use crate::config::ProjectConfig;
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, HistoryPoint, PackageMetrics, ProjectMeta, SnapshotTotals, StatsSnapshot,
+    saturating_sum,
 };
 use crate::render::render_project_page;
 use crate::sustainability::{collect_sustainability, evaluate_fair4rs};
@@ -363,38 +364,28 @@ pub fn run_fetch(
         bail!("all configured collectors failed with no cached snapshot");
     }
 
-    let crates_downloads: u64 = crates.values().map(|v| v.downloads).sum();
-    let pypi_downloads: u64 = pypi.values().map(|v| v.downloads).sum();
-    let conda_downloads: u64 = conda_forge.values().map(|v| v.downloads).sum();
-    let npm_downloads: u64 = npm.values().map(|v| v.last_month).sum();
-    let cran_downloads: u64 = cran.values().map(|v| v.last_month).sum();
+    let crates_downloads = saturating_sum(crates.values().map(|v| v.downloads));
+    let pypi_downloads = saturating_sum(pypi.values().map(|v| v.downloads));
+    let conda_downloads = saturating_sum(conda_forge.values().map(|v| v.downloads));
+    let npm_downloads = saturating_sum(npm.values().map(|v| v.last_month));
+    let cran_downloads = saturating_sum(cran.values().map(|v| v.last_month));
     let gh_release_downloads = github.as_ref().map(|g| g.release_downloads).unwrap_or(0);
     let zenodo_downloads = scholarly.zenodo_downloads;
 
-    let dependent_packages: u64 = crates
-        .values()
-        .chain(pypi.values())
-        .chain(conda_forge.values())
-        .chain(npm.values())
-        .chain(cran.values())
-        .map(|p| p.dependent_packages)
-        .sum();
-    let dependent_repos: u64 = crates
-        .values()
-        .chain(pypi.values())
-        .chain(conda_forge.values())
-        .chain(npm.values())
-        .chain(cran.values())
-        .map(|p| p.dependent_repos)
-        .sum();
+    let registries = [&crates, &pypi, &conda_forge, &npm, &cran];
+    let packages = || registries.into_iter().flat_map(|map| map.values());
+    let dependent_packages = saturating_sum(packages().map(|p| p.dependent_packages));
+    let dependent_repos = saturating_sum(packages().map(|p| p.dependent_repos));
 
-    let all_downloads = crates_downloads
-        + pypi_downloads
-        + conda_downloads
-        + npm_downloads
-        + cran_downloads
-        + gh_release_downloads
-        + zenodo_downloads;
+    let all_downloads = saturating_sum([
+        crates_downloads,
+        pypi_downloads,
+        conda_downloads,
+        npm_downloads,
+        cran_downloads,
+        gh_release_downloads,
+        zenodo_downloads,
+    ]);
 
     let mut history: Vec<HistoryPoint> = prev
         .history
