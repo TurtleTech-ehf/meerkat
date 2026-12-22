@@ -10,6 +10,8 @@ from meerkat.http import JsonFetcher, fetch_json
 
 _BIBTEX_HEAD_RE = re.compile(r"^@[A-Za-z]+\s*\{\s*[^,\s]+\s*,", re.MULTILINE)
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PLAIN_FILE_NAME_RE = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]+")
 
 
 def _pascal_case(key: str) -> str:
@@ -29,10 +31,36 @@ def _rust_escape(text: str) -> str:
     return _c_escape(text)
 
 
+def _cite_key_names(cfg: CitationsConfig) -> list[str]:
+    """Return the members of the generated ``CiteKey`` enum, one per entry."""
+    names = []
+    for entry in cfg.entries:
+        name = _pascal_case(entry.key)
+        if not _IDENTIFIER_RE.fullmatch(name):
+            raise ValueError(f"citation key {entry.key!r} does not make an enum name")
+        names.append(name)
+    return names
+
+
+def _cpp_namespace(cfg: CitationsConfig, requested: str | None) -> str:
+    namespace = requested or f"{cfg.slug.replace('-', '_')}_cite"
+    if not all(_IDENTIFIER_RE.fullmatch(part) for part in namespace.split("::")):
+        raise ValueError(f"C++ namespace {namespace!r} must be identifiers joined by '::'")
+    return namespace
+
+
+def _require_plain_bibtex_filename(cfg: CitationsConfig) -> None:
+    """The generated code writes this file into the directory of a run, and nowhere else."""
+    name = cfg.bibtex_filename
+    if name in (".", "..") or not _PLAIN_FILE_NAME_RE.fullmatch(name):
+        raise ValueError(f"bibtex_filename {name!r} must be a plain file name")
+
+
 def generate_cpp_header(cfg: CitationsConfig, namespace: str | None = None) -> str:
     """Generate a self-contained zero-dep C++20 header with compile-time CiteKey enum."""
-    ns = namespace or f"{cfg.slug.replace('-', '_')}_cite"
-    enum_names = [_pascal_case(e.key) for e in cfg.entries]
+    ns = _cpp_namespace(cfg, namespace)
+    enum_names = _cite_key_names(cfg)
+    _require_plain_bibtex_filename(cfg)
     always_bits = 0
     for idx, e in enumerate(cfg.entries):
         if e.always:
@@ -251,7 +279,8 @@ def generate_rust_module(cfg: CitationsConfig) -> str:
     if len(cfg.entries) > 64:
         raise ValueError("Rust bitmask codegen currently supports up to 64 citation entries")
 
-    enum_names = [_pascal_case(e.key) for e in cfg.entries]
+    enum_names = _cite_key_names(cfg)
+    _require_plain_bibtex_filename(cfg)
     always_bits = 0
     for idx, e in enumerate(cfg.entries):
         if e.always:
@@ -406,6 +435,7 @@ pub fn emit_citations(out_dir: Option<&Path>, cli_no_cite: bool) {{
 
 def generate_python_module(cfg: CitationsConfig) -> str:
     """Generate a self-contained zero-dep Python runtime citation registry with atexit hook."""
+    _require_plain_bibtex_filename(cfg)
     entries_literal = []
     for e in cfg.entries:
         entries_literal.append(

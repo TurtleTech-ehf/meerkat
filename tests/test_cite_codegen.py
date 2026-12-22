@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -269,3 +271,56 @@ def test_python_codegen_atexit_and_pytest_suppression(tmp_path: Path) -> None:
         check=True,
     )
     assert proc_pytest.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "namespace",
+    ['x {} namespace y { static int pwn = std::system("id"); }', "eon::", "::eon", "eon cite", "1eon"],
+)
+def test_cpp_namespace_is_made_of_identifiers(tmp_path: Path, namespace: str) -> None:
+    cfg = _load_sample(tmp_path)
+    with pytest.raises(ValueError, match="namespace"):
+        generate_cpp_header(cfg, namespace=namespace)
+    assert "namespace demosim_cite {" in generate_cpp_header(cfg)
+    assert "namespace eon::cite {" in generate_cpp_header(cfg, namespace="eon::cite")
+
+
+def test_cpp_namespace_of_a_slug_that_is_no_identifier_has_to_be_given(tmp_path: Path) -> None:
+    cfg = replace(_load_sample(tmp_path), slug="demo-2.0")
+    with pytest.raises(ValueError, match="namespace"):
+        generate_cpp_header(cfg)
+    assert "namespace demo {" in generate_cpp_header(cfg, namespace="demo")
+
+
+@pytest.mark.parametrize("key", ["a = 0 }; int pwn(); enum class b { c", "2010_smith", "_"])
+def test_entry_key_becomes_an_enum_name_or_is_refused(tmp_path: Path, key: str) -> None:
+    cfg = _load_sample(tmp_path)
+    cfg = replace(cfg, entries=(replace(cfg.entries[0], key=key), *cfg.entries[1:]))
+    with pytest.raises(ValueError, match="enum name"):
+        generate_cpp_header(cfg)
+    with pytest.raises(ValueError, match="enum name"):
+        generate_rust_module(cfg)
+    # A Python key is only ever a string.
+    assert f"key={key!r}" in generate_python_module(cfg)
+
+
+@pytest.mark.parametrize("generate", [generate_cpp_header, generate_rust_module, generate_python_module])
+def test_generated_code_writes_only_a_plain_file_name(
+    tmp_path: Path, generate: Callable[[CitationsConfig], str]
+) -> None:
+    cfg = _load_sample(tmp_path)
+    for name in ("demo_citations.bib", "Demo (v2) citations.bib", "..bib"):
+        assert name in generate(replace(cfg, bibtex_filename=name))
+    for name in (
+        "",
+        ".",
+        "..",
+        "../../.bashrc",
+        "/etc/cron.d/demo",
+        "runs/demo.bib",
+        "..\\demo.bib",
+        "C:demo.bib",
+        "demo\n.bib",
+    ):
+        with pytest.raises(ValueError, match="bibtex_filename"):
+            generate(replace(cfg, bibtex_filename=name))
