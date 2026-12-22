@@ -32,7 +32,7 @@ use crate::collectors::{
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
-use crate::http::HttpFetcher;
+use crate::http::{HttpFetcher, encode_component, encode_path};
 use crate::model::{
     CollectorStatus, ContributionsSnapshot, ContributionsTotals, ContributorProfile,
     PackageMetrics, UpstreamContribution, UpstreamPackageReach, saturating_sum,
@@ -63,14 +63,12 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
       pullRequestReviewContributionsByRepository(maxRepositories: 100) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
     }
@@ -90,10 +88,12 @@ struct GraphqlRepoStats {
 }
 
 pub fn github_merged_prs_url(repo: &str, handle: &str) -> String {
+    let (repo, handle) = (encode_path(repo), encode_component(handle));
     format!("https://github.com/{repo}/pulls?q=is%3Apr+is%3Amerged+author%3A{handle}")
 }
 
 pub fn github_reviewed_prs_url(repo: &str, handle: &str) -> String {
+    let (repo, handle) = (encode_path(repo), encode_component(handle));
     format!("https://github.com/{repo}/pulls?q=is%3Apr+reviewed-by%3A{handle}+-author%3A{handle}")
 }
 
@@ -519,8 +519,9 @@ pub fn collect_upstream_contribution(
         }
 
         // 2. Merged pull requests authored by `handle`
+        let author = encode_component(handle);
         let merged_api = format!(
-            "https://api.github.com/search/issues?q=repo:{}+is:pr+is:merged+author:{handle}&sort=updated&order=desc&per_page=1",
+            "https://api.github.com/search/issues?q=repo:{}+is:pr+is:merged+author:{author}&sort=updated&order=desc&per_page=1",
             spec.repo
         );
         let mut has_merged = false;
@@ -542,7 +543,7 @@ pub fn collect_upstream_contribution(
 
         // 3. Other people's pull requests reviewed by `handle` (-author:{handle} excludes self-reviews)
         let reviewed_api = format!(
-            "https://api.github.com/search/issues?q=repo:{}+is:pr+reviewed-by:{handle}+-author:{handle}&per_page=1",
+            "https://api.github.com/search/issues?q=repo:{}+is:pr+reviewed-by:{author}+-author:{author}&per_page=1",
             spec.repo
         );
         let has_reviewed = fetcher
@@ -619,13 +620,42 @@ fn build_discovered_specs(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Repositories that discovery leaves out: those of the contributor, the curated ones and the
+/// excluded ones.
+struct LeftOut<'a> {
+    handle: String,
+    curated: &'a HashSet<String>,
+    owners: HashSet<String>,
+    repos: HashSet<String>,
+}
+
+impl<'a> LeftOut<'a> {
+    fn new(handle: &str, discovery: &DiscoveryConfig, curated: &'a HashSet<String>) -> Self {
+        let lowercase = |names: &[String]| -> HashSet<String> {
+            names.iter().map(|name| name.to_lowercase()).collect()
+        };
+        Self {
+            handle: handle.to_lowercase(),
+            curated,
+            owners: lowercase(&discovery.exclude_owners),
+            repos: lowercase(&discovery.exclude_repos),
+        }
+    }
+
+    fn contains(&self, repo: &str) -> bool {
+        let repo = repo.to_lowercase();
+        let owner = repo.split('/').next().unwrap_or_default();
+        owner == self.handle
+            || self.curated.contains(&repo)
+            || self.owners.contains(owner)
+            || self.repos.contains(&repo)
+    }
+}
+
 fn discover_via_graphql(
     handle: &str,
     discovery: &DiscoveryConfig,
-    curated_repos: &HashSet<String>,
-    excl_owners: &HashSet<String>,
-    excl_repos: &HashSet<String>,
+    left_out: &LeftOut,
     now: &str,
     tok: Option<&str>,
     fetcher: &dyn HttpFetcher,
@@ -654,7 +684,6 @@ fn discover_via_graphql(
             .clamp(2008, end_year)
     };
 
-    let handle_lc = handle.to_lowercase();
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let mut any_year_ok = false;
 
@@ -696,30 +725,16 @@ fn discover_via_graphql(
                 let Some(repo) = entry.get("repository") else {
                     continue;
                 };
-                if repo
-                    .get("isPrivate")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                {
+                // A token may see private repositories. Publish only what GitHub calls public.
+                if repo.get("isPrivate").and_then(|v| v.as_bool()) != Some(false) {
                     continue;
                 }
                 let Some(slug) = val_str(repo.get("nameWithOwner")) else {
                     continue;
                 };
-                let slug_lc = slug.to_lowercase();
-                let owner_lc = repo
-                    .get("owner")
-                    .and_then(|o| val_str(o.get("login")))
-                    .map(|s| s.to_lowercase())
-                    .unwrap_or_else(|| slug_lc.split('/').next().unwrap_or_default().to_string());
-                if owner_lc == handle_lc
-                    || curated_repos.contains(&slug_lc)
-                    || excl_owners.contains(&owner_lc)
-                    || excl_repos.contains(&slug_lc)
-                {
-                    continue;
+                if !left_out.contains(&slug) {
+                    found.entry(slug.to_lowercase()).or_insert(slug);
                 }
-                found.entry(slug_lc).or_insert(slug);
             }
         }
     }
@@ -732,18 +747,16 @@ fn discover_via_graphql(
 
 fn discover_via_rest(
     handle: &str,
-    curated_repos: &HashSet<String>,
-    excl_owners: &HashSet<String>,
-    excl_repos: &HashSet<String>,
+    left_out: &LeftOut,
     tok: Option<&str>,
     fetcher: &dyn HttpFetcher,
 ) -> Vec<String> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    let handle_lc = handle.to_lowercase();
+    let handle = encode_component(handle);
 
     for page in 1..=3usize {
         let url = format!(
-            "https://api.github.com/search/issues?q=is:pr+is:merged+author:{handle}+-user:{handle}&sort=updated&order=desc&per_page=100&page={page}"
+            "https://api.github.com/search/issues?q=is:pr+is:merged+author:{handle}+-user:{handle}+is:public&sort=updated&order=desc&per_page=100&page={page}"
         );
         let Some(data) = fetcher.get_json(&url, tok) else {
             break;
@@ -761,16 +774,9 @@ fn discover_via_rest(
             let Some(slug) = repo_api.strip_prefix("https://api.github.com/repos/") else {
                 continue;
             };
-            let slug_lc = slug.to_lowercase();
-            let owner_lc = slug_lc.split('/').next().unwrap_or_default().to_string();
-            if owner_lc == handle_lc
-                || curated_repos.contains(&slug_lc)
-                || excl_owners.contains(&owner_lc)
-                || excl_repos.contains(&slug_lc)
-            {
-                continue;
+            if !left_out.contains(slug) {
+                *counts.entry(slug.to_string()).or_insert(0) += 1;
             }
-            *counts.entry(slug.to_string()).or_insert(0) += 1;
         }
         if items.len() < 100 {
             break;
@@ -809,37 +815,9 @@ fn discover_external_repos_at(
     let token = github_token();
     let tok = token.as_deref();
 
-    let excl_owners: HashSet<String> = discovery
-        .exclude_owners
-        .iter()
-        .map(|s| s.to_lowercase())
-        .collect();
-    let excl_repos: HashSet<String> = discovery
-        .exclude_repos
-        .iter()
-        .map(|s| s.to_lowercase())
-        .collect();
-
-    let candidates = discover_via_graphql(
-        handle,
-        discovery,
-        curated_repos,
-        &excl_owners,
-        &excl_repos,
-        now,
-        tok,
-        fetcher,
-    )
-    .unwrap_or_else(|| {
-        discover_via_rest(
-            handle,
-            curated_repos,
-            &excl_owners,
-            &excl_repos,
-            tok,
-            fetcher,
-        )
-    });
+    let left_out = LeftOut::new(handle, discovery, curated_repos);
+    let candidates = discover_via_graphql(handle, discovery, &left_out, now, tok, fetcher)
+        .unwrap_or_else(|| discover_via_rest(handle, &left_out, tok, fetcher));
 
     build_discovered_specs(candidates, curated_specs)
 }
@@ -1319,7 +1297,7 @@ mod tests {
             ..Default::default()
         };
         let widgets = json!({ "repository": {
-            "nameWithOwner": "acme/widgets", "isPrivate": false, "owner": { "login": "acme" },
+            "nameWithOwner": "acme/widgets", "isPrivate": false,
         }});
         let fetcher = Replies::new(vec![
             (
@@ -1351,6 +1329,59 @@ mod tests {
             collect_contributions_batch(&octocat(), &[], &discovery, &[before], NOW, &fetcher);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].contributor_rank, rows[0].commits), (1, 70));
+    }
+
+    #[test]
+    fn only_public_repositories_are_discovered() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let curated_repos = HashSet::new();
+        let discover = |fetcher: &Replies| -> Vec<String> {
+            discover_external_repos_at("octocat", &discovery, &[], &curated_repos, NOW, fetcher)
+                .into_iter()
+                .map(|spec| spec.repo)
+                .collect()
+        };
+
+        let seen = |repo: &str, private: Value| {
+            let repository = json!({ "nameWithOwner": repo, "isPrivate": private });
+            json!({ "repository": repository })
+        };
+        let graphql = Replies::new(vec![(
+            "contributionsCollection",
+            json!({ "data": { "user": { "contributionsCollection": {
+                "pullRequestContributionsByRepository": [
+                    seen("acme/public", json!(false)),
+                    seen("acme/private", json!(true)),
+                    seen("acme/unknown", Value::Null),
+                ],
+                "pullRequestReviewContributionsByRepository": [],
+            }}}}),
+        )]);
+        assert_eq!(discover(&graphql), ["acme/public"]);
+
+        let rest = Replies::new(vec![]);
+        assert_eq!(discover(&rest), Vec::<String>::new());
+        let asked = rest.asked.into_inner().unwrap();
+        let search = asked
+            .iter()
+            .find(|request| request.contains("/search/issues"));
+        assert!(search.unwrap().contains("+is:public&"), "{search:?}");
+    }
+
+    #[test]
+    fn a_handle_stays_inside_its_search_term() {
+        assert_eq!(
+            github_merged_prs_url("acme/widgets", "octo&q=is:private#"),
+            "https://github.com/acme/widgets/pulls?q=is%3Apr+is%3Amerged+author%3Aocto%26q%3Dis%3Aprivate%23"
+        );
+        assert_eq!(
+            github_reviewed_prs_url("acme/widgets", "octocat"),
+            "https://github.com/acme/widgets/pulls?q=is%3Apr+reviewed-by%3Aoctocat+-author%3Aoctocat"
+        );
     }
 
     #[test]
