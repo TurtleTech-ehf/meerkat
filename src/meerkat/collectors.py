@@ -40,6 +40,10 @@ def _table(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _tables(value: Any) -> list[dict[str, Any]]:
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
 def is_github_slug(repo: str) -> bool:
     """Whether ``repo`` names one GitHub repository as ``owner/name``.
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from replies import BEFORE, NOW, Replies
 
 from meerkat.collectors import (
     collect_antics,
@@ -20,21 +21,6 @@ from meerkat.collectors import (
 )
 from meerkat.config import AnticsConfig, ConfigError, DoiSpec, ZenodoSpec, load_project_config
 from meerkat.fetch import run_fetch
-
-BEFORE = "2026-12-08T06:00:00Z"
-NOW = "2026-12-15T06:00:00Z"
-
-
-class Replies:
-    """Answers a URL with the first route it contains and records what was asked for."""
-
-    def __init__(self, *routes: tuple[str, Any]) -> None:
-        self.routes = routes
-        self.asked: list[str] = []
-
-    def __call__(self, url: str, _headers: Any = None, _timeout: int = 20) -> Any | None:
-        self.asked.append(url)
-        return next((reply for part, reply in self.routes if part in url), None)
 
 
 def _busy() -> Replies:

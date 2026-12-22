@@ -9,9 +9,11 @@ from typing import Any
 from meerkat.config import RollupConfig
 from meerkat.contributions import (
     collect_upstream_contributions,
+    contribution_rows,
     contributions_from_rollup,
     write_cv_outputs,
 )
+from meerkat.files import read_json_object
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_rollup_page
 from meerkat.svg import render_contributions_svg, render_rollup_svg
@@ -185,15 +187,6 @@ def run_rollup(
     }
 
     json_abs = cfg.root_dir / cfg.json_path
-    prev_contribs: dict[str, dict[str, Any]] = {}
-    if json_abs.is_file():
-        try:
-            old_rollup = json.loads(json_abs.read_text(encoding="utf-8"))
-            for item in old_rollup.get("contributions", []):
-                if isinstance(item, dict) and item.get("repo"):
-                    prev_contribs[str(item["repo"]).lower()] = item
-        except Exception:
-            prev_contribs = {}
 
     if cfg.contributor is not None and (cfg.contributions or cfg.discovery.enabled):
         c_rows, c_totals = collect_upstream_contributions(
@@ -201,7 +194,7 @@ def run_rollup(
             specs=cfg.contributions,
             discovery=cfg.discovery,
             fetcher=fetcher,
-            previous=prev_contribs,
+            previous=contribution_rows(read_json_object(json_abs)),
             now_utc=now,
         )
         rollup["contributor"] = {

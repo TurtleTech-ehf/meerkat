@@ -7,10 +7,15 @@ import json
 import os
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote_plus
 
 from meerkat.collectors import (
+    _count,
+    _ok,
+    _table,
+    _tables,
+    _update,
     collect_conda_forge,
     collect_cran,
     collect_crate,
@@ -24,11 +29,21 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
+from meerkat.files import read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.svg import render_contributions_svg
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 GRAPHQL_BATCH_SIZE = 10
+
+# Registry, manifest key, collector and the counter its rows show.
+_REGISTRIES: tuple[tuple[str, str, Callable[..., dict[str, Any]], str], ...] = (
+    ("crates.io", "crates", collect_crate, "downloads"),
+    ("PyPI", "pypi", collect_pypi, "downloads"),
+    ("conda-forge", "conda_forge", collect_conda_forge, "downloads"),
+    ("npm", "npm", collect_npm, "last_month"),
+    ("CRAN", "cran", collect_cran, "last_month"),
+)
 
 _CREATED_AT_QUERY = """
 query($login: String!) {
@@ -104,94 +119,61 @@ def passes_discovery_threshold(
     return ok_merged or ok_reviewed
 
 
-def _collect_packages(spec: ContributionSpec, now: str, fetcher: JsonFetcher) -> list[dict[str, Any]]:
+def _collect_packages(
+    spec: ContributionSpec,
+    prev: dict[str, Any],
+    now: str,
+    fetcher: JsonFetcher,
+) -> list[dict[str, Any]]:
+    published = {
+        (str(row.get("registry")), str(row.get("name"))): row
+        for row in _tables(prev.get("packages"))
+    }
     packages: list[dict[str, Any]] = []
-    for name in spec.crates:
-        info = collect_crate(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "crates.io",
-                "name": name,
-                "url": info.get("url", f"https://crates.io/crates/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": int(info.get("dependent_packages", 0)),
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.pypi:
-        info = collect_pypi(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "PyPI",
-                "name": name,
-                "url": info.get("url", f"https://pypi.org/project/{name}/"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.conda_forge:
-        info = collect_conda_forge(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "conda-forge",
-                "name": name,
-                "url": info.get("url", f"https://anaconda.org/conda-forge/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.npm:
-        info = collect_npm(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "npm",
-                "name": name,
-                "url": info.get("url", f"https://www.npmjs.com/package/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("last_month", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.cran:
-        info = collect_cran(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "CRAN",
-                "name": name,
-                "url": info.get("url", f"https://cran.r-project.org/package={name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("last_month", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
+    for registry, key, collect, shown in _REGISTRIES:
+        for name in getattr(spec, key):
+            before = dict(published.get((registry, name), {}))
+            if before:
+                before["downloads"] = before[shown] = _count(before.get("downloads")) or 0
+            info = collect(name, before, now, fetcher=fetcher)
+            packages.append(
+                {
+                    "registry": registry,
+                    "name": name,
+                    "url": info["url"],
+                    "latest_version": str(info["latest_version"]),
+                    "downloads": info[shown],
+                    "dependent_packages": _count(info.get("dependent_packages")) or 0,
+                    "status": info["status"],
+                }
+            )
     return packages
 
 
-def _fetch_contributor_rank(
-    repo: str,
+def _update_contributor_rank(
+    row: dict[str, Any],
     handle: str,
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> tuple[int, int, int]:
-    contribs = fetcher(
-        f"https://api.github.com/repos/{repo}/contributors?per_page=100",
+) -> None:
+    """Look up the committer rank and the commit count of ``handle``.
+
+    A list that cannot be read keeps the last rank.
+    """
+    people = fetcher(
+        f"https://api.github.com/repos/{row['repo']}/contributors?per_page=100",
         headers,
         20,
     )
-    if not isinstance(contribs, list):
-        return (0, 0, 0)
-    total_contributors = len(contribs)
-    for idx, entry in enumerate(contribs, start=1):
-        if isinstance(entry, dict) and str(entry.get("login", "")).lower() == handle.lower():
-            return (idx, int(entry.get("contributions", 0)), total_contributors)
-    return (0, 0, total_contributors)
+    if not isinstance(people, list):
+        return
+    row["total_contributors"] = len(people)
+    for rank, person in enumerate(people, start=1):
+        if str(_table(person).get("login") or "").lower() == handle.lower():
+            row["contributor_rank"] = rank
+            _update(row, "commits", person.get("contributions"))
+            return
+    row["contributor_rank"] = 0
 
 
 def _build_discovered_specs(
@@ -220,7 +202,6 @@ def _build_discovered_specs(
                 repo=repo,
                 forge="github",
                 role="contributor",
-                track_rank=False,
             )
         )
     return out
@@ -372,6 +353,11 @@ def _batch_fetch_github_graphql(
     headers: dict[str, str],
     poster: JsonPoster,
 ) -> dict[str, dict[str, Any]]:
+    """Look up many repositories at once.
+
+    A repository is left out unless all of its numbers arrived, so the REST lookup can answer
+    for it.
+    """
     out: dict[str, dict[str, Any]] = {}
     if not repos or not handle:
         return out
@@ -419,194 +405,142 @@ def _batch_fetch_github_graphql(
                 break
             continue
 
+        paths = [error.get("path") for error in _tables(resp.get("errors"))]
+        failed = {str(path[0]) for path in paths if isinstance(path, list) and path}
         for i, slug in valid:
-            r_obj = data.get(f"r{i}")
-            m_obj = data.get(f"m{i}")
-            v_obj = data.get(f"v{i}")
-            if not any(isinstance(x, dict) for x in (r_obj, m_obj, v_obj)):
+            aliases = (f"r{i}", f"m{i}", f"v{i}")
+            repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
+            numbers = {
+                "stars": _count(repo.get("stargazerCount")),
+                "forks": _count(repo.get("forkCount")),
+                "merged_prs": _count(merged.get("issueCount")),
+                "reviewed_prs": _count(reviewed.get("issueCount")),
+            }
+            if None in numbers.values() or not failed.isdisjoint(aliases):
                 continue
-            r_dict = r_obj if isinstance(r_obj, dict) else {}
-            m_dict = m_obj if isinstance(m_obj, dict) else {}
-            v_dict = v_obj if isinstance(v_obj, dict) else {}
-            nodes = m_dict.get("nodes") if isinstance(m_dict.get("nodes"), list) else []
-            latest = ""
-            if nodes and isinstance(nodes[0], dict):
-                latest = str(nodes[0].get("mergedAt") or nodes[0].get("updatedAt") or "")
-            lang_obj = r_dict.get("primaryLanguage")
-            out[slug.lower()] = {
-                "repo_url": str(r_dict.get("url") or f"https://github.com/{slug}"),
-                "stars": int(r_dict.get("stargazerCount") or 0),
-                "forks": int(r_dict.get("forkCount") or 0),
-                "primary_language": str(lang_obj.get("name") or "") if isinstance(lang_obj, dict) else "",
-                "merged_prs": int(m_dict.get("issueCount") or 0),
-                "reviewed_prs": int(v_dict.get("issueCount") or 0),
-                "latest_merged_utc": latest,
+            latest = next(iter(_tables(merged.get("nodes"))), {})
+            out[slug.lower()] = numbers | {
+                "repo_url": str(repo.get("url") or f"https://github.com/{slug}"),
+                "primary_language": str(_table(repo.get("primaryLanguage")).get("name") or ""),
+                "latest_merged_utc": str(latest.get("mergedAt") or latest.get("updatedAt") or ""),
             }
 
     return out
+
+
+def _row_from_spec(spec: ContributionSpec, handle: str, prev: dict[str, Any]) -> dict[str, Any]:
+    """The previous row under what the manifest says today. Its packages are collected anew."""
+    rank = prev if spec.track_rank else {}
+    return {
+        "name": spec.name,
+        "slug": spec.slug,
+        "repo": spec.repo,
+        "forge": spec.forge,
+        "repo_url": f"https://github.com/{spec.repo}",
+        "role": spec.role,
+        "area": spec.area,
+        "note": spec.note,
+        "since": spec.since,
+        "highlights": list(spec.highlights),
+        "merged_prs": _count(prev.get("merged_prs")) or 0,
+        "reviewed_prs": _count(prev.get("reviewed_prs")) or 0,
+        "commits": _count(rank.get("commits")) or 0,
+        "contributor_rank": _count(rank.get("contributor_rank")) or 0,
+        "total_contributors": _count(rank.get("total_contributors")) or 0,
+        "stars": _count(prev.get("stars")) or 0,
+        "forks": _count(prev.get("forks")) or 0,
+        "primary_language": str(prev.get("primary_language") or ""),
+        "ecosystem_downloads": 0,
+        "packages": [],
+        "merged_prs_url": github_merged_prs_url(spec.repo, handle),
+        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle),
+        "latest_merged_utc": str(prev.get("latest_merged_utc") or ""),
+    }
+
+
+def _update_packages(
+    row: dict[str, Any],
+    spec: ContributionSpec,
+    prev: dict[str, Any],
+    now: str,
+    fetcher: JsonFetcher,
+) -> None:
+    row["packages"] = _collect_packages(spec, prev, now, fetcher)
+    row["ecosystem_downloads"] = sum(p["downloads"] for p in row["packages"])
+
+
+def _search_total(reply: dict[str, Any]) -> Any:
+    """The total of a search reply, or ``None`` when GitHub had not seen every match."""
+    return None if reply.get("incomplete_results") else reply.get("total_count")
 
 
 def _collect_single_rest(
     spec: ContributionSpec,
     handle: str,
     headers: dict[str, str],
-    prev_map: dict[str, dict[str, Any]],
+    prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
 ) -> dict[str, Any]:
-    repo_url = f"https://github.com/{spec.repo}"
-    merged_url = github_merged_prs_url(spec.repo, handle)
-    reviewed_url = github_reviewed_prs_url(spec.repo, handle)
+    """Collect one row through the REST API.
 
-    repo_data = fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20)
+    It is ``ok`` when its repository, merged and reviewed numbers were all read.
+    """
+    row = _row_from_spec(spec, handle, prev)
+
+    repo = _table(fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20))
+    has_repo = _update(row, "stars", repo.get("stargazers_count"))
+    if has_repo:
+        _update(row, "forks", repo.get("forks_count"))
+        row["primary_language"] = str(repo.get("language") or row["primary_language"])
+
     q_merged = quote_plus(f"repo:{spec.repo} is:pr is:merged author:{handle}")
-    merged_data = fetcher(
-        f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
-        headers,
-        20,
+    merged = _table(
+        fetcher(
+            f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
+            headers,
+            20,
+        )
     )
+    has_merged = _update(row, "merged_prs", _search_total(merged))
+    if has_merged:
+        latest = next(iter(_tables(merged.get("items"))), {})
+        row["latest_merged_utc"] = str(
+            latest.get("closed_at") or latest.get("updated_at") or row["latest_merged_utc"]
+        )
+
     q_rev = quote_plus(f"repo:{spec.repo} is:pr reviewed-by:{handle} -author:{handle}")
-    rev_data = fetcher(
-        f"https://api.github.com/search/issues?q={q_rev}&per_page=1",
-        headers,
-        20,
+    reviewed = _table(
+        fetcher(f"https://api.github.com/search/issues?q={q_rev}&per_page=1", headers, 20)
     )
+    has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
 
-    any_live = (
-        isinstance(repo_data, dict)
-        or isinstance(merged_data, dict)
-        or isinstance(rev_data, dict)
-    )
-
-    if not any_live:
-        cached = prev_map.get(spec.repo.lower()) or prev_map.get(spec.slug.lower())
-        if isinstance(cached, dict):
-            copy = dict(cached)
-            copy["name"] = spec.name
-            copy["role"] = spec.role
-            copy["area"] = spec.area
-            copy["note"] = spec.note
-            copy["since"] = spec.since
-            copy["highlights"] = list(spec.highlights)
-            copy["merged_prs_url"] = merged_url
-            copy["reviewed_prs_url"] = reviewed_url
-            copy["status"] = "cached"
-            return copy
-        return {
-            "name": spec.name,
-            "slug": spec.slug,
-            "repo": spec.repo,
-            "forge": spec.forge,
-            "repo_url": repo_url,
-            "role": spec.role,
-            "area": spec.area,
-            "note": spec.note,
-            "since": spec.since,
-            "highlights": list(spec.highlights),
-            "merged_prs": 0,
-            "reviewed_prs": 0,
-            "commits": 0,
-            "contributor_rank": 0,
-            "total_contributors": 0,
-            "stars": 0,
-            "forks": 0,
-            "primary_language": "",
-            "ecosystem_downloads": 0,
-            "packages": [],
-            "merged_prs_url": merged_url,
-            "reviewed_prs_url": reviewed_url,
-            "latest_merged_utc": "",
-            "status": "error",
-            "fetched_at": now,
-        }
-
-    stars = int(repo_data.get("stargazers_count", 0)) if isinstance(repo_data, dict) else 0
-    forks = int(repo_data.get("forks_count", 0)) if isinstance(repo_data, dict) else 0
-    primary_language = (
-        str(repo_data.get("language") or "") if isinstance(repo_data, dict) else ""
-    )
-    merged_prs = int(merged_data.get("total_count", 0)) if isinstance(merged_data, dict) else 0
-    reviewed_prs = int(rev_data.get("total_count", 0)) if isinstance(rev_data, dict) else 0
-    latest_merged_utc = ""
-    if isinstance(merged_data, dict):
-        items = merged_data.get("items", [])
-        if isinstance(items, list) and items and isinstance(items[0], dict):
-            latest_merged_utc = str(
-                items[0].get("closed_at") or items[0].get("updated_at") or ""
-            )
-
-    rank, commits, total_contributors = (
-        _fetch_contributor_rank(spec.repo, handle, headers, fetcher)
-        if spec.track_rank
-        else (0, 0, 0)
-    )
-    packages = _collect_packages(spec, now=now, fetcher=fetcher)
-    eco_downloads = sum(int(p.get("downloads", 0)) for p in packages)
-
-    return {
-        "name": spec.name,
-        "slug": spec.slug,
-        "repo": spec.repo,
-        "forge": spec.forge,
-        "repo_url": repo_url,
-        "role": spec.role,
-        "area": spec.area,
-        "note": spec.note,
-        "since": spec.since,
-        "highlights": list(spec.highlights),
-        "merged_prs": merged_prs,
-        "reviewed_prs": reviewed_prs,
-        "commits": commits,
-        "contributor_rank": rank,
-        "total_contributors": total_contributors,
-        "stars": stars,
-        "forks": forks,
-        "primary_language": primary_language,
-        "ecosystem_downloads": eco_downloads,
-        "packages": packages,
-        "merged_prs_url": merged_url,
-        "reviewed_prs_url": reviewed_url,
-        "latest_merged_utc": latest_merged_utc,
-        "status": "ok",
-        "fetched_at": now,
-    }
+    _update_packages(row, spec, prev, now, fetcher)
+    return _ok(row, now, has_repo and has_merged and has_reviewed, prev)
 
 
 def _row_from_graphql(
     spec: ContributionSpec,
     handle: str,
     gql: dict[str, Any],
+    prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
 ) -> dict[str, Any]:
-    packages = _collect_packages(spec, now=now, fetcher=fetcher)
-    eco_downloads = sum(int(p.get("downloads", 0)) for p in packages)
+    row = _row_from_spec(spec, handle, prev)
+    for key in ("repo_url", "merged_prs", "reviewed_prs", "stars", "forks"):
+        row[key] = gql[key]
+    for key in ("primary_language", "latest_merged_utc"):
+        row[key] = gql[key] or row[key]
+    _update_packages(row, spec, prev, now, fetcher)
+    return _ok(row, now, True, prev)
+
+
+def contribution_rows(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The rows of a published snapshot or rollup, by repository or, without one, by slug."""
     return {
-        "name": spec.name,
-        "slug": spec.slug,
-        "repo": spec.repo,
-        "forge": spec.forge,
-        "repo_url": gql["repo_url"],
-        "role": spec.role,
-        "area": spec.area,
-        "note": spec.note,
-        "since": spec.since,
-        "highlights": list(spec.highlights),
-        "merged_prs": int(gql["merged_prs"]),
-        "reviewed_prs": int(gql["reviewed_prs"]),
-        "commits": 0,
-        "contributor_rank": 0,
-        "total_contributors": 0,
-        "stars": int(gql["stars"]),
-        "forks": int(gql["forks"]),
-        "primary_language": str(gql["primary_language"]),
-        "ecosystem_downloads": eco_downloads,
-        "packages": packages,
-        "merged_prs_url": github_merged_prs_url(spec.repo, handle),
-        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle),
-        "latest_merged_utc": str(gql["latest_merged_utc"]),
-        "status": "ok",
-        "fetched_at": now,
+        str(row.get("repo") or row.get("slug") or "").lower(): row
+        for row in _tables(_table(document).get("contributions"))
     }
 
 
@@ -622,8 +556,14 @@ def collect_upstream_contributions(
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = _github_headers()
     handle = contributor.handle
-    prev_map = previous or {}
     disc = discovery or DiscoveryConfig()
+
+    def published(spec: ContributionSpec) -> dict[str, Any]:
+        rows = previous or {}
+        # A slug decides only for a row without a repository. Two repositories under one slug are
+        # two projects, and one must not inherit the numbers of the other.
+        by_slug = rows.get(spec.slug.lower(), {})
+        return rows.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
 
     effective_poster: JsonPoster | None = poster
     if effective_poster is None and fetcher is fetch_json and "Authorization" in headers:
@@ -658,26 +598,21 @@ def collect_upstream_contributions(
     for spec in specs:
         gql = gql_map.get(spec.repo.lower()) if spec.forge == "github" else None
         if gql is not None:
-            row = _row_from_graphql(spec, handle, gql, now, fetcher)
-            if spec.track_rank:
-                rk, cm, tot_c = _fetch_contributor_rank(spec.repo, handle, headers, fetcher)
-                row["contributor_rank"] = rk
-                row["commits"] = cm
-                row["total_contributors"] = tot_c
-            curated_rows.append(row)
+            row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            curated_rows.append(
-                _collect_single_rest(spec, handle, headers, prev_map, now, fetcher)
-            )
+            row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+        if spec.track_rank:
+            _update_contributor_rank(row, handle, headers, fetcher)
+        curated_rows.append(row)
 
     discovered_rows: list[dict[str, Any]] = []
     for spec in discovered:
         gql = gql_map.get(spec.repo.lower())
         if gql is not None:
-            row = _row_from_graphql(spec, handle, gql, now, fetcher)
+            row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row = _collect_single_rest(spec, handle, headers, prev_map, now, fetcher)
-        if passes_discovery_threshold(int(row["merged_prs"]), int(row["reviewed_prs"]), disc):
+            row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+        if passes_discovery_threshold(row["merged_prs"], row["reviewed_prs"], disc):
             discovered_rows.append(row)
 
     discovered_rows.sort(
@@ -692,11 +627,7 @@ def collect_upstream_contributions(
         discovered_rows = discovered_rows[: disc.max_discovered]
 
     for row in discovered_rows[: disc.track_rank_limit]:
-        if int(row["contributor_rank"]) == 0 and int(row["commits"]) == 0 and row["repo"]:
-            rk, cm, tot_c = _fetch_contributor_rank(str(row["repo"]), handle, headers, fetcher)
-            row["contributor_rank"] = rk
-            row["commits"] = cm
-            row["total_contributors"] = tot_c
+        _update_contributor_rank(row, handle, headers, fetcher)
 
     rows = [*curated_rows, *discovered_rows]
     rows.sort(
@@ -1062,21 +993,12 @@ def run_contributions(
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
-    prev_map: dict[str, dict[str, Any]] = {}
-    if json_abs.is_file():
-        try:
-            old = json.loads(json_abs.read_text(encoding="utf-8"))
-            for item in old.get("contributions", []):
-                if isinstance(item, dict) and item.get("repo"):
-                    prev_map[str(item["repo"]).lower()] = item
-        except Exception:
-            prev_map = {}
 
     rows, totals = collect_upstream_contributions(
         contributor=cfg.contributor,
         specs=cfg.contributions,
         fetcher=fetcher,
-        previous=prev_map,
+        previous=contribution_rows(read_json_object(json_abs)),
         now_utc=now,
         discovery=cfg.discovery,
         poster=poster,

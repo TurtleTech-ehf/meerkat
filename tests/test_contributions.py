@@ -3,15 +3,66 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from replies import BEFORE, NOW, Replies
 
 from meerkat.cli import main
-from meerkat.config import load_contributions_config, load_rollup_config
-from meerkat.contributions import render_cv, run_contributions
+from meerkat.config import (
+    ContributionSpec,
+    ContributorProfileSpec,
+    DiscoveryConfig,
+    load_contributions_config,
+    load_rollup_config,
+)
+from meerkat.contributions import (
+    collect_upstream_contributions,
+    contribution_rows,
+    render_cv,
+    run_contributions,
+)
 from meerkat.rollup import run_rollup
+
+WIDGETS = ContributionSpec(name="Widgets", slug="widgets", repo="acme/widgets")
+
+
+def _published(repo: str, **fields: Any) -> dict[str, Any]:
+    """The row an earlier run published for a repository."""
+    row = {
+        "slug": repo,
+        "repo": repo,
+        "merged_prs": 9,
+        "reviewed_prs": 4,
+        "stars": 30,
+        "status": "ok",
+        "fetched_at": BEFORE,
+    }
+    return row | fields
+
+
+def _collect(
+    replies: Replies,
+    *earlier: dict[str, Any],
+    specs: tuple[ContributionSpec, ...] = (WIDGETS,),
+    discovery: DiscoveryConfig | None = None,
+) -> list[dict[str, Any]]:
+    rows, _ = collect_upstream_contributions(
+        contributor=ContributorProfileSpec(handle="octocat"),
+        specs=specs,
+        fetcher=replies,
+        previous=contribution_rows({"contributions": list(earlier)}),
+        now_utc=NOW,
+        discovery=discovery,
+        poster=replies.post,
+    )
+    return rows
+
+
+def _pick(row: dict[str, Any], *keys: str) -> tuple[Any, ...]:
+    return tuple(row[key] for key in keys)
 
 
 def _mock_fetcher_factory(fail: bool = False):
@@ -384,3 +435,83 @@ max_items = 2
     prose = (tmp_path / "out/cv.txt").read_text(encoding="utf-8")
     assert "Across 5 upstream projects" in prose
 
+
+def test_a_graphql_reply_counts_only_when_every_part_arrived() -> None:
+    complete = {
+        "r0": {"url": "https://github.com/acme/widgets", "stargazerCount": 31, "forkCount": 2},
+        "m0": {"issueCount": 10, "nodes": [{"mergedAt": "2026-12-14T00:00:00Z"}]},
+        "v0": {"issueCount": 5},
+    }
+
+    def numbers(reply: dict[str, Any], *earlier: dict[str, Any]) -> tuple[Any, ...]:
+        (row,) = _collect(Replies(("r0: repository", reply)), *earlier)
+        return _pick(row, "status", "merged_prs", "reviewed_prs", "stars")
+
+    before = _published("acme/widgets")
+    assert numbers({"data": complete}, before) == ("ok", 10, 5, 31)
+    failed = [{"message": "timeout", "path": ["v0", "issueCount"]}]
+    for reply in (
+        {"data": complete | {"r0": None}},
+        {"data": complete | {"m0": None}},
+        {"data": complete | {"v0": None}},
+        {"data": complete | {"m0": {"nodes": []}}},
+        {"data": complete, "errors": failed},
+    ):
+        assert numbers(reply, before) == ("cached", 9, 4, 30), reply
+        assert numbers(reply) == ("error", 0, 0, 0), reply
+
+
+def test_a_search_that_gave_up_early_does_not_lower_a_count() -> None:
+    def collect(merged: dict[str, Any]) -> dict[str, Any]:
+        replies = Replies(
+            ("is%3Amerged+author%3Aoctocat", merged),
+            ("reviewed-by%3Aoctocat", {"total_count": 5}),
+            ("/repos/acme/widgets/contributors", []),
+            ("/repos/acme/widgets", {"stargazers_count": 31}),
+        )
+        (row,) = _collect(replies, _published("acme/widgets"))
+        return row
+
+    shown = ("status", "merged_prs", "reviewed_prs", "stars", "fetched_at")
+    row = collect({"total_count": 2, "incomplete_results": True})
+    assert _pick(row, *shown) == ("cached", 9, 5, 31, BEFORE)
+    row = collect({"total_count": 10, "incomplete_results": False})
+    assert _pick(row, *shown) == ("ok", 10, 5, 31, NOW)
+
+
+def test_a_row_takes_over_only_what_belongs_to_it() -> None:
+    (row,) = _collect(Replies(), _published("elsewhere/widgets", slug="widgets"))
+    assert _pick(row, "status", "merged_prs", "stars") == ("error", 0, 0)
+
+    dropped = {"registry": "crates.io", "name": "no-longer-configured", "downloads": 7}
+    before = _published("acme/widgets", packages=[dropped], ecosystem_downloads=7)
+    (row,) = _collect(Replies(), before)
+    assert _pick(row, "merged_prs", "stars", "packages", "ecosystem_downloads") == (9, 30, [], 0)
+
+
+def test_a_package_row_follows_its_registry_and_survives_an_outage() -> None:
+    spec = replace(WIDGETS, crates=("widgets",), npm=("widgets",), cran=("widgets",))
+    before = _published(
+        "acme/widgets",
+        packages=[
+            {"registry": registry, "name": "widgets", "downloads": 90, "status": "ok"}
+            for registry in ("crates.io", "npm", "CRAN")
+        ],
+    )
+
+    def packages(*routes: tuple[str, Any]) -> list[tuple[Any, ...]]:
+        (row,) = _collect(Replies(*routes), before, specs=(spec,))
+        assert row["ecosystem_downloads"] == sum(p["downloads"] for p in row["packages"])
+        return [_pick(p, "registry", "downloads", "status") for p in row["packages"]]
+
+    assert packages() == [
+        ("crates.io", 90, "cached"),
+        ("npm", 90, "cached"),
+        ("CRAN", 90, "cached"),
+    ]
+    # npm and CRAN report the last month, which can go down.
+    assert packages(
+        ("crates.io/api", {"crate": {"downloads": 95}}),
+        ("api.npmjs.org/downloads", {"downloads": 40}),
+        ("cranlogs.r-pkg.org/downloads", [{"downloads": 30}]),
+    ) == [("crates.io", 95, "ok"), ("npm", 40, "ok"), ("CRAN", 30, "ok")]
