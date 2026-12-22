@@ -77,6 +77,26 @@ pub fn is_path_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 
+/// Percent-encode everything but unreserved characters (RFC 3986, section 2.3), so that
+/// `value` stays one path segment or one query value.
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Percent-encode a path, such as a DOI, and keep its slashes.
+pub fn encode_path(value: &str) -> String {
+    let segments: Vec<String> = value.split('/').map(encode_component).collect();
+    segments.join("/")
+}
+
 fn is_loopback(uri: &Uri) -> bool {
     uri.host().is_some_and(|host| {
         ["127.0.0.1", "[::1]", "localhost"]
@@ -514,6 +534,26 @@ mod tests {
         assert_eq!(probe.hits(), 0);
         assert_eq!(fetcher.get_bytes(&probe.url("/ok"), None).unwrap(), b"/ok");
         assert_eq!(probe.hits(), 1);
+    }
+
+    #[test]
+    fn values_stay_inside_the_url_part_they_are_encoded_for() {
+        assert_eq!(
+            encode_component("30d&a=b/../c d#é"),
+            "30d%26a%3Db%2F..%2Fc%20d%23%C3%A9"
+        );
+        assert_eq!(
+            encode_path("10.1000/182_a-b.c~d/(x)<y>#z"),
+            "10.1000/182_a-b.c~d/%28x%29%3Cy%3E%23z"
+        );
+        for segment in ["widgets", "a.b-c_D9", "...", ".git"] {
+            assert!(is_path_segment(segment), "{segment}");
+        }
+        for not_one in [
+            "", ".", "..", "a/b", "a%2Fb", "a b", "a?b", "a#b", "a\\b", "é",
+        ] {
+            assert!(!is_path_segment(not_one), "{not_one}");
+        }
     }
 
     #[test]

@@ -6,7 +6,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::env;
 
 use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
-use crate::http::{HttpFetcher, is_path_segment};
+use crate::http::{
+    HttpFetcher, encode_component, encode_path, is_path_segment, validate_remote_url,
+};
 use crate::model::{
     AnticsBreakdownRow, AnticsMetrics, CitationField, CollectorStatus, GitHubMetrics,
     PackageMetrics, ScholarlyMetrics, ScholarlyWork, ZenodoRecord, saturating_sum,
@@ -464,10 +466,11 @@ pub fn collect_scholarly(
             dois.par_iter()
                 .map(|spec| {
                     let pw = prev_works.get(spec.doi.as_str()).copied();
+                    let doi = encode_path(&spec.doi);
                     let (crossref, (openalex, datacite)) = rayon::join(
                         || {
                             fetcher.get_json(
-                                &format!("https://api.crossref.org/works/{}", spec.doi),
+                                &format!("https://api.crossref.org/works/{doi}"),
                                 None,
                             )
                         },
@@ -476,15 +479,14 @@ pub fn collect_scholarly(
                                 || {
                                     fetcher.get_json(
                                         &format!(
-                                            "https://api.openalex.org/works/https://doi.org/{}",
-                                            spec.doi
+                                            "https://api.openalex.org/works/https://doi.org/{doi}"
                                         ),
                                         None,
                                     )
                                 },
                                 || {
                                     fetcher.get_json(
-                                        &format!("https://api.datacite.org/dois/{}", spec.doi),
+                                        &format!("https://api.datacite.org/dois/{doi}"),
                                         None,
                                     )
                                 },
@@ -679,6 +681,21 @@ fn normalize_breakdown(val: Option<&Value>, limit: usize) -> Vec<AnticsBreakdown
     out
 }
 
+/// The aggregate endpoint of a shared dashboard, or `None` when a configured part could lead
+/// the request elsewhere: the token is one path segment and the period one query value.
+fn antics_api_url(cfg: &AnticsConfig) -> Option<String> {
+    let (base, token) = (&cfg.api_base, &cfg.share_token);
+    if !is_path_segment(token) || base.contains(['?', '#']) || validate_remote_url(base).is_err() {
+        return None;
+    }
+    let period = encode_component(&cfg.period);
+    Some(if cfg.mode == "dashboard" {
+        format!("{base}/api/d/{token}?period={period}")
+    } else {
+        format!("{base}/share/{token}/overview?period={period}")
+    })
+}
+
 /// Read the traffic numbers of a shared dashboard. Titles, dates and panels belong to the
 /// numbers next to them, so a reply without traffic (a locked dashboard) changes nothing.
 fn read_antics_reply(mode: &str, data: &Value, out: &mut AnticsMetrics) -> bool {
@@ -761,31 +778,22 @@ pub fn collect_antics(
         return out;
     }
 
-    let (api_url, default_dash_url) = if cfg.mode == "dashboard" {
-        (
-            format!(
-                "{}/api/d/{}?period={}",
-                cfg.api_base, cfg.share_token, cfg.period
-            ),
-            format!("{}/d/{}", cfg.api_base, cfg.share_token),
-        )
-    } else {
-        (
-            format!(
-                "{}/share/{}/overview?period={}",
-                cfg.api_base, cfg.share_token, cfg.period
-            ),
-            format!("{}/share/{}", cfg.dashboard_base, cfg.share_token),
-        )
-    };
-    out.dashboard_url = if !cfg.dashboard_url.is_empty() {
-        cfg.dashboard_url.clone()
-    } else {
-        default_dash_url
-    };
+    let api_url = antics_api_url(cfg);
+    if api_url.is_none() {
+        eprintln!("[warn] Antics is not queried: api_base or share_token is not usable in a URL");
+    }
+    if !cfg.dashboard_url.is_empty() {
+        out.dashboard_url = cfg.dashboard_url.clone();
+    } else if api_url.is_some() {
+        out.dashboard_url = if cfg.mode == "dashboard" {
+            format!("{}/d/{}", cfg.api_base, cfg.share_token)
+        } else {
+            format!("{}/share/{}", cfg.dashboard_base, cfg.share_token)
+        };
+    }
 
-    let fresh = fetcher
-        .get_json(&api_url, None)
+    let fresh = api_url
+        .and_then(|url| fetcher.get_json(&url, None))
         .is_some_and(|data| read_antics_reply(&cfg.mode, &data, &mut out));
     out.status = status_for(fresh, prev.map(|p| p.status));
     if fresh || out.fetched_at.is_empty() {
@@ -1000,6 +1008,65 @@ mod tests {
                 kept.zenodo_views
             ),
             (12, 30, 50)
+        );
+    }
+
+    #[test]
+    fn a_doi_with_reserved_characters_stays_in_the_path() {
+        let dois = [DoiSpec {
+            doi: "10.1002/(SICI)1097-461X(1999)75:4<815::AID-QUA43>3.0.CO;2-#".into(),
+            label: "Widgets".into(),
+            kind: "paper".into(),
+            own: true,
+        }];
+        let replies = Replies::new(&[]);
+        collect_scholarly(&dois, &[], None, NOW, &replies);
+        let asked = replies.asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        let path =
+            "/10.1002/%28SICI%291097-461X%281999%2975%3A4%3C815%3A%3AAID-QUA43%3E3.0.CO%3B2-%23";
+        for url in asked.iter() {
+            assert_eq!(validate_remote_url(url), Ok(()));
+            assert!(url.ends_with(path), "{url}");
+        }
+    }
+
+    #[test]
+    fn antics_requests_stay_on_the_configured_route() {
+        let replies = Replies::new(&[]);
+        let with_base = |api_base: &str| AnticsConfig {
+            api_base: api_base.into(),
+            ..antics("tok-1")
+        };
+        for cfg in [
+            antics(".."),
+            antics("../../admin"),
+            antics("tok-1?period=1"),
+            antics("tok-1#"),
+            with_base("http://169.254.169.254/latest/meta-data/"),
+            with_base("https://antics-api.turtletech.us/?next="),
+            with_base("https://antics-api.turtletech.us/x#"),
+            with_base("https://user@antics-api.turtletech.us"),
+        ] {
+            let out = collect_antics(&cfg, None, NOW, &replies);
+            assert_eq!(out.status, CollectorStatus::Error, "{cfg:?}");
+            assert_eq!(out.dashboard_url, "", "{cfg:?}");
+        }
+        assert_eq!(replies.asked.lock().unwrap().len(), 0);
+
+        let share = AnticsConfig {
+            mode: "share".into(),
+            period: "30d&admin=1".into(),
+            ..antics("tok-1")
+        };
+        collect_antics(&antics("tok-1"), None, NOW, &replies);
+        collect_antics(&share, None, NOW, &replies);
+        assert_eq!(
+            *replies.asked.lock().unwrap(),
+            [
+                "https://antics-api.turtletech.us/api/d/tok-1?period=30d",
+                "https://antics-api.turtletech.us/share/tok-1/overview?period=30d%26admin%3D1",
+            ]
         );
     }
 
