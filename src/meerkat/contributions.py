@@ -430,13 +430,14 @@ def _batch_fetch_github_graphql(
 
 def _row_from_spec(spec: ContributionSpec, handle: str, prev: dict[str, Any]) -> dict[str, Any]:
     """The previous row under what the manifest says today. Its packages are collected anew."""
+    on_github = spec.forge == "github"
     rank = prev if spec.track_rank else {}
     return {
         "name": spec.name,
         "slug": spec.slug,
         "repo": spec.repo,
         "forge": spec.forge,
-        "repo_url": f"https://github.com/{spec.repo}",
+        "repo_url": spec.url or (f"https://github.com/{spec.repo}" if on_github else ""),
         "role": spec.role,
         "area": spec.area,
         "note": spec.note,
@@ -452,8 +453,8 @@ def _row_from_spec(spec: ContributionSpec, handle: str, prev: dict[str, Any]) ->
         "primary_language": str(prev.get("primary_language") or ""),
         "ecosystem_downloads": 0,
         "packages": [],
-        "merged_prs_url": github_merged_prs_url(spec.repo, handle),
-        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle),
+        "merged_prs_url": github_merged_prs_url(spec.repo, handle) if on_github else "",
+        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle) if on_github else "",
         "latest_merged_utc": str(prev.get("latest_merged_utc") or ""),
     }
 
@@ -464,9 +465,11 @@ def _update_packages(
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
-) -> None:
+) -> bool:
+    """Collect the packages of a row. ``True`` when at least one registry answered."""
     row["packages"] = _collect_packages(spec, prev, now, fetcher)
     row["ecosystem_downloads"] = sum(p["downloads"] for p in row["packages"])
+    return any(p["status"] == "ok" for p in row["packages"])
 
 
 def _search_total(reply: dict[str, Any]) -> Any:
@@ -474,27 +477,20 @@ def _search_total(reply: dict[str, Any]) -> Any:
     return None if reply.get("incomplete_results") else reply.get("total_count")
 
 
-def _collect_single_rest(
-    spec: ContributionSpec,
+def _read_github(
+    row: dict[str, Any],
     handle: str,
     headers: dict[str, str],
-    prev: dict[str, Any],
-    now: str,
     fetcher: JsonFetcher,
-) -> dict[str, Any]:
-    """Collect one row through the REST API.
-
-    It is ``ok`` when its repository, merged and reviewed numbers were all read.
-    """
-    row = _row_from_spec(spec, handle, prev)
-
-    repo = _table(fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20))
+) -> bool:
+    """Read the numbers of a repository through the REST API. ``True`` when all of them arrived."""
+    repo = _table(fetcher(f"https://api.github.com/repos/{row['repo']}", headers, 20))
     has_repo = _update(row, "stars", repo.get("stargazers_count"))
     if has_repo:
         _update(row, "forks", repo.get("forks_count"))
         row["primary_language"] = str(repo.get("language") or row["primary_language"])
 
-    q_merged = quote_plus(f"repo:{spec.repo} is:pr is:merged author:{handle}")
+    q_merged = quote_plus(f"repo:{row['repo']} is:pr is:merged author:{handle}")
     merged = _table(
         fetcher(
             f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
@@ -509,14 +505,28 @@ def _collect_single_rest(
             latest.get("closed_at") or latest.get("updated_at") or row["latest_merged_utc"]
         )
 
-    q_rev = quote_plus(f"repo:{spec.repo} is:pr reviewed-by:{handle} -author:{handle}")
+    q_rev = quote_plus(f"repo:{row['repo']} is:pr reviewed-by:{handle} -author:{handle}")
     reviewed = _table(
         fetcher(f"https://api.github.com/search/issues?q={q_rev}&per_page=1", headers, 20)
     )
     has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
+    return has_repo and has_merged and has_reviewed
 
-    _update_packages(row, spec, prev, now, fetcher)
-    return _ok(row, now, has_repo and has_merged and has_reviewed, prev)
+
+def _collect_single_rest(
+    spec: ContributionSpec,
+    handle: str,
+    headers: dict[str, str],
+    prev: dict[str, Any],
+    now: str,
+    fetcher: JsonFetcher,
+) -> dict[str, Any]:
+    """Collect one row. The rows of other forges follow their packages."""
+    row = _row_from_spec(spec, handle, prev)
+    on_github = spec.forge == "github"
+    measured = on_github and _read_github(row, handle, headers, fetcher)
+    answered = _update_packages(row, spec, prev, now, fetcher)
+    return _ok(row, now, measured if on_github else answered, prev)
 
 
 def _row_from_graphql(
@@ -528,7 +538,8 @@ def _row_from_graphql(
     fetcher: JsonFetcher,
 ) -> dict[str, Any]:
     row = _row_from_spec(spec, handle, prev)
-    for key in ("repo_url", "merged_prs", "reviewed_prs", "stars", "forks"):
+    row["repo_url"] = spec.url or gql["repo_url"]
+    for key in ("merged_prs", "reviewed_prs", "stars", "forks"):
         row[key] = gql[key]
     for key in ("primary_language", "latest_merged_utc"):
         row[key] = gql[key] or row[key]
@@ -601,7 +612,7 @@ def collect_upstream_contributions(
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
             row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
-        if spec.track_rank:
+        if spec.forge == "github" and spec.track_rank:
             _update_contributor_rank(row, handle, headers, fetcher)
         curated_rows.append(row)
 

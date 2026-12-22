@@ -78,6 +78,10 @@ Standalone manifest (``contributions.toml``)
 
 See ``examples/contributions.toml`` for a full working manifest.
 
+Pull requests are counted on GitHub. For a project that lives elsewhere, set
+``forge`` (for example ``"gitlab"``) and ``url``: its row links to that page and
+carries its package reach only.
+
 CLI usage
 ---------
 

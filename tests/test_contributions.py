@@ -515,3 +515,37 @@ def test_a_package_row_follows_its_registry_and_survives_an_outage() -> None:
         ("api.npmjs.org/downloads", {"downloads": 40}),
         ("cranlogs.r-pkg.org/downloads", [{"downloads": 30}]),
     ) == [("crates.io", 95, "ok"), ("npm", 40, "ok"), ("CRAN", 30, "ok")]
+
+
+def test_a_project_on_another_forge_is_not_looked_up_on_github(tmp_path: Path) -> None:
+    manifest = tmp_path / "contributions.toml"
+    manifest.write_text(
+        """schema_version = 2
+
+[contributor]
+handle = "octocat"
+
+[[contributions]]
+repo = "acme/widgets"
+forge = "GitLab"
+url = "https://gitlab.com/acme/widgets"
+crates = ["widgets"]
+
+[output]
+format = "json"
+""",
+        encoding="utf-8",
+    )
+    specs = load_contributions_config(manifest).contributions
+    replies = Replies(
+        ("crates.io/api", {"crate": {"downloads": 95}}),
+        ("", {"stargazers_count": 31, "total_count": 5}),
+    )
+    (row,) = _collect(replies, specs=specs)
+    assert [url for url in replies.asked if "github" in url] == []
+    assert _pick(row, "status", "merged_prs", "stars", "ecosystem_downloads") == ("ok", 0, 0, 95)
+    links = _pick(row, "repo_url", "merged_prs_url", "reviewed_prs_url")
+    assert links == ("https://gitlab.com/acme/widgets", "", "")
+
+    (row,) = _collect(Replies(), specs=specs)
+    assert row["status"] == "error"

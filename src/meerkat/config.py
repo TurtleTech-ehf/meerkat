@@ -134,6 +134,7 @@ class ContributionSpec:
     npm: tuple[str, ...] = ()
     cran: tuple[str, ...] = ()
     track_rank: bool = True
+    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -497,6 +498,7 @@ def _parse_contributions(raw: dict[str, Any], path: Path) -> tuple[ContributionS
                 npm=_str_list(item, "npm"),
                 cran=_str_list(item, "cran"),
                 track_rank=bool(item.get("track_rank", True)),
+                url=str(item.get("url", "")).strip(),
             )
         )
     return tuple(out)
