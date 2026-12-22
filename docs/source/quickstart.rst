@@ -2,11 +2,11 @@ Quickstart
 ==========
 
 Use Python 3.11 or later and Git. In an active Python environment, install
-the public source revision and check the command line help.
+the current release and check the command line help.
 
 .. code-block:: bash
 
-   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@9be1bfcc7a7ddeca37c50eb92056c98457bee79e
+   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.6.0
    meerkat --help
 
 Create ``meerkat.toml`` in your repository root:

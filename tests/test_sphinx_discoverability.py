@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from meerkat import __version__
 from meerkat.sphinx_discoverability import (
     UNIFIED_AUTHOR_ID,
     antics_head_tags,
@@ -311,7 +312,7 @@ def test_citation_cff_yaml_and_stdlib_fallback(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(mod, "_yaml_safe_load", lambda _text: None)
     parsed_repo = parse_citation_cff(repo_cff)
     assert parsed_repo["title"] == "meerkat"
-    assert parsed_repo["version"] == "0.4.0"
+    assert parsed_repo["version"] == __version__
     assert parsed_repo["license"] == "MIT"
     assert parsed_repo["repository-code"] == "https://github.com/TurtleTech-ehf/meerkat"
     assert parsed_repo["authors"][0]["name"] == "TurtleTech ehf."
