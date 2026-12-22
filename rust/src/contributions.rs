@@ -27,7 +27,7 @@ use std::path::Path;
 
 use crate::collectors::{
     collect_conda_forge, collect_cran, collect_crate, collect_npm, collect_pypi, count,
-    github_token, is_github_slug, status_for, update, val_str, val_u64,
+    github_token, is_github_slug, status_for, update, val_str,
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
@@ -43,6 +43,9 @@ use crate::wire::{decode_contributions_packed, encode_contributions_packed};
 
 const GITHUB_GRAPHQL_URL: &str = "https://api.github.com/graphql";
 const GRAPHQL_BATCH_SIZE: usize = 10;
+/// GitHub links only the first 500 author addresses of a repository to accounts and lists nobody
+/// past them.
+const CONTRIBUTOR_PAGES: usize = 5;
 
 const CREATED_AT_QUERY: &str = r#"
 query($login: String!) {
@@ -223,40 +226,43 @@ fn collect_attached_packages(
     pkgs
 }
 
-fn fetch_contributor_rank(
-    repo: &str,
+/// Look up the committer rank and the commit count of `handle`. The list is sorted by commits
+/// and read until the handle shows up. A list that cannot be read keeps the last rank.
+fn update_contributor_rank(
+    row: &mut UpstreamContribution,
     handle: &str,
     tok: Option<&str>,
     fetcher: &dyn HttpFetcher,
-    out: &mut UpstreamContribution,
 ) {
-    if !is_github_slug(repo) {
+    if !is_github_slug(&row.repo) {
         return;
     }
-    let contribs_api = format!("https://api.github.com/repos/{repo}/contributors?per_page=100");
-    let Some(arr) = fetcher
-        .get_json(&contribs_api, tok)
-        .and_then(|v| v.as_array().cloned())
-    else {
-        return;
-    };
-    out.total_contributors = arr.len() as u32;
-    let handle_lc = handle.to_lowercase();
-    let mut found_rank = 0u32;
-    let mut found_commits = 0u64;
-    for (idx, item) in arr.iter().enumerate() {
-        if let Some(login) = val_str(item.get("login"))
-            && login.to_lowercase() == handle_lc
-        {
-            found_rank = (idx + 1) as u32;
-            found_commits = val_u64(item.get("contributions"));
+    let mut listed = 0;
+    for page in 1..=CONTRIBUTOR_PAGES {
+        let url = format!(
+            "https://api.github.com/repos/{}/contributors?per_page=100&page={page}",
+            row.repo
+        );
+        let reply = fetcher.get_json(&url, tok);
+        let Some(people) = reply.as_ref().and_then(|v| v.as_array()) else {
+            return;
+        };
+        let found = people.iter().enumerate().find(|(_, person)| {
+            val_str(person.get("login")).is_some_and(|login| login.eq_ignore_ascii_case(handle))
+        });
+        if let Some((above, person)) = found {
+            row.contributor_rank = (listed + above + 1) as u32;
+            row.total_contributors = (listed + people.len()) as u32;
+            update(&mut row.commits, person.get("contributions"));
+            return;
+        }
+        listed += people.len();
+        if people.len() < 100 {
             break;
         }
     }
-    out.contributor_rank = found_rank;
-    if found_commits > 0 {
-        out.commits = found_commits;
-    }
+    row.contributor_rank = 0;
+    row.total_contributors = listed as u32;
 }
 
 /// The previous row under what the configuration says today. Its packages are collected anew.
@@ -545,9 +551,9 @@ pub fn collect_upstream_contribution(
 
         measured = has_repo && has_merged && has_reviewed;
 
-        // 4. Contributor rank & commit count (top 100 contributors endpoint). GitHub never lists
-        // the contributors of a very large repository, so this does not decide the status.
-        fetch_contributor_rank(&spec.repo, handle, tok, fetcher, &mut out);
+        // 4. Contributor rank & commit count. GitHub never lists the contributors of a very large
+        // repository, so this does not decide the status.
+        update_contributor_rank(&mut out, handle, tok, fetcher);
     }
 
     // 5. Optional upstream package ecosystem reach (tracked separately from owned totals)
@@ -930,7 +936,7 @@ pub fn collect_contributions_batch(
             && let Some(gql) = gql_map.get(&spec.repo.to_lowercase())
         {
             let mut r = build_row_from_graphql(spec, &profile.handle, gql, prev, now, fetcher);
-            fetch_contributor_rank(&spec.repo, &profile.handle, tok, fetcher, &mut r);
+            update_contributor_rank(&mut r, &profile.handle, tok, fetcher);
             r
         } else {
             collect_upstream_contribution(spec, &profile.handle, prev, now, fetcher)
@@ -960,12 +966,11 @@ pub fn collect_contributions_batch(
         discovered_rows.truncate(discovery.max_discovered);
     }
 
-    // Fetch committer rank selectively for top discovered repositories
-    let rank_limit = discovery.track_rank_limit.min(discovered_rows.len());
-    for row in discovered_rows.iter_mut().take(rank_limit) {
-        if row.contributor_rank == 0 && row.commits == 0 && !row.repo.is_empty() {
-            let repo = row.repo.clone();
-            fetch_contributor_rank(&repo, &profile.handle, tok, fetcher, row);
+    // Fetch committer rank selectively for top discovered repositories. The REST lookup has
+    // already done it for its own rows.
+    for row in discovered_rows.iter_mut().take(discovery.track_rank_limit) {
+        if gql_map.contains_key(&row.repo.to_lowercase()) {
+            update_contributor_rank(row, &profile.handle, tok, fetcher);
         }
     }
 
@@ -1277,6 +1282,75 @@ mod tests {
         let row = collect_widgets(&[with_package], &offline);
         assert_eq!((row.merged_prs, row.stars), (9, 30));
         assert_eq!((row.packages.len(), row.ecosystem_downloads), (0, 0));
+    }
+
+    #[test]
+    fn the_committer_rank_is_read_past_the_first_page() {
+        let first_page: Vec<Value> = (0..100)
+            .map(|n| json!({ "login": format!("dev{n}"), "contributions": 900 - n }))
+            .collect();
+        let second_page = json!([
+            { "login": "maintainer", "contributions": 80 },
+            { "login": "OctoCat", "contributions": 64 },
+        ]);
+        let before = UpstreamContribution {
+            contributor_rank: 101,
+            commits: 60,
+            ..published("acme/widgets")
+        };
+        let rank = |routes| {
+            let row = collect_widgets(std::slice::from_ref(&before), &Replies::new(routes));
+            (row.contributor_rank, row.commits, row.total_contributors)
+        };
+
+        let first = ("contributors?per_page=100&page=1", json!(first_page));
+        let second = ("contributors?per_page=100&page=2", second_page);
+        assert_eq!(rank(vec![first.clone(), second]), (102, 64, 102));
+        assert_eq!(rank(vec![first.clone()]), (101, 60, 0));
+        let nobody_else = ("contributors?per_page=100&page=2", json!([]));
+        assert_eq!(rank(vec![first, nobody_else]), (0, 60, 100));
+    }
+
+    #[test]
+    fn the_rank_of_a_discovered_project_follows_github() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let widgets = json!({ "repository": {
+            "nameWithOwner": "acme/widgets", "isPrivate": false, "owner": { "login": "acme" },
+        }});
+        let fetcher = Replies::new(vec![
+            (
+                "contributionsCollection",
+                json!({ "data": { "user": { "contributionsCollection": {
+                    "pullRequestContributionsByRepository": [widgets],
+                    "pullRequestReviewContributionsByRepository": [],
+                }}}}),
+            ),
+            (
+                "r0: repository",
+                json!({ "data": {
+                    "r0": { "stargazerCount": 31, "forkCount": 2 },
+                    "m0": { "issueCount": 10 },
+                    "v0": { "issueCount": 5 },
+                }}),
+            ),
+            (
+                "acme/widgets/contributors",
+                json!([{ "login": "octocat", "contributions": 70 }]),
+            ),
+        ]);
+        let before = UpstreamContribution {
+            contributor_rank: 3,
+            commits: 60,
+            ..published("acme/widgets")
+        };
+        let (rows, _) =
+            collect_contributions_batch(&octocat(), &[], &discovery, &[before], NOW, &fetcher);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].contributor_rank, rows[0].commits), (1, 70));
     }
 
     #[test]
