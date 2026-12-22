@@ -1,10 +1,25 @@
 //! Zero-dependency runtime citation codegen (C++20, Rust, Python) and validator.
 
+use std::sync::LazyLock;
+
 use anyhow::{Result, bail};
 use regex::Regex;
 
 use crate::http::{HttpFetcher, encode_path};
 use crate::model::CitationManifest;
+
+static BIBTEX_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| literal_regex(r"(?m)^@[A-Za-z]+\s*\{\s*[^,\s]+\s*,"));
+static DOI: LazyLock<Regex> = LazyLock::new(|| literal_regex(r"^10\.\d{4,9}/\S+$"));
+
+/// Compiles a pattern written in this file. Only a mistake in the pattern
+/// itself can fail here, and a test compiles each of them.
+fn literal_regex(pattern: &'static str) -> Regex {
+    match Regex::new(pattern) {
+        Ok(regex) => regex,
+        Err(err) => panic!("pattern {pattern:?} does not compile: {err}"),
+    }
+}
 
 fn pascal_case(key: &str) -> String {
     key.split('_')
@@ -640,11 +655,9 @@ pub fn check_citations(
     fetcher: &dyn HttpFetcher,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    let bib_re = Regex::new(r"(?m)^@[A-Za-z]+\s*\{\s*[^,\s]+\s*,").unwrap();
-    let doi_re = Regex::new(r"^10\.\d{4,9}/\S+$").unwrap();
 
     for e in &cfg.entries {
-        if !bib_re.is_match(&e.bibtex) {
+        if !BIBTEX_HEADER.is_match(&e.bibtex) {
             errors.push(format!("{}: invalid BibTeX header", e.key));
         }
         let open = e.bibtex.matches('{').count();
@@ -656,7 +669,7 @@ pub fn check_citations(
             ));
         }
         if !e.doi.is_empty() {
-            if !doi_re.is_match(&e.doi) {
+            if !DOI.is_match(&e.doi) {
                 errors.push(format!("{}: malformed DOI {:?}", e.key, e.doi));
             } else if online {
                 let url = format!("https://api.crossref.org/works/{}", encode_path(&e.doi));
@@ -706,6 +719,13 @@ mod tests {
 
         fn get_bytes(&self, _url: &str, _auth_bearer: Option<&str>) -> Option<Vec<u8>> {
             None
+        }
+    }
+
+    #[test]
+    fn every_pattern_compiles() {
+        for pattern in [&BIBTEX_HEADER, &DOI] {
+            LazyLock::force(pattern);
         }
     }
 
