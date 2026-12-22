@@ -5,9 +5,10 @@
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use rayon::prelude::*;
+use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,8 +29,8 @@ use crate::wire::{decode_snapshot_packed, encode_snapshot_packed};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Atomically write `bytes` to `path` via a sibling temporary file + `fs::rename`,
-/// preventing partial or torn snapshot artifacts if the process is interrupted.
+/// Atomically write `bytes` to `path` via a synced sibling temporary file + `fs::rename`,
+/// preventing partial or torn snapshot artifacts if the process or the host is interrupted.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -50,8 +51,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("creating temp file {}", tmp_path.display()))?;
         f.write_all(bytes)
             .with_context(|| format!("writing temp file {}", tmp_path.display()))?;
-        f.flush()
-            .with_context(|| format!("flushing temp file {}", tmp_path.display()))?;
+        f.sync_all()
+            .with_context(|| format!("syncing temp file {}", tmp_path.display()))?;
         Ok(())
     })();
 
@@ -73,19 +74,57 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Read one published copy. A missing file is a first run; a file that is there but
+/// cannot be used is named, because the next write replaces it.
+fn read_copy<T>(path: &Path, decode: impl FnOnce(&[u8]) -> Result<T>) -> Option<T> {
+    let copy = match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        read => read
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| decode(&bytes)),
+    };
+    copy.inspect_err(|e| eprintln!("[warn] ignoring {}: {e:#}", path.display()))
+        .ok()
+}
+
+/// Read the JSON and Cap'n Proto copies of one published document, newest first.
+///
+/// JSON is written first, so an interrupted run or a copy that is no longer committed
+/// leaves the two apart. Equal stamps keep JSON in front.
+pub(crate) fn read_copies<T: DeserializeOwned>(
+    json_path: &Path,
+    capnp_path: Option<&Path>,
+    decode_capnp: fn(&[u8]) -> Result<T>,
+    updated_utc: fn(&T) -> &str,
+) -> (Option<T>, Option<T>) {
+    let json: Option<T> = read_copy(json_path, |bytes| Ok(serde_json::from_slice(bytes)?));
+    let capnp = capnp_path.and_then(|path| read_copy(path, decode_capnp));
+    match (json, capnp) {
+        (Some(json), Some(capnp)) if updated_utc(&capnp) > updated_utc(&json) => {
+            (Some(capnp), Some(json))
+        }
+        (None, capnp) => (capnp, None),
+        copies => copies,
+    }
+}
+
+/// The newest published snapshot with the history of both copies, so that a day only
+/// the older one recorded is not dropped by the next write.
 fn load_previous(json_path: &Path, capnp_path: Option<&Path>) -> StatsSnapshot {
-    if let Some(cp) = capnp_path
-        && let Ok(bytes) = fs::read(cp)
-        && let Ok(snap) = decode_snapshot_packed(&bytes)
-    {
-        return snap;
+    let (newest, older) = read_copies(json_path, capnp_path, decode_snapshot_packed, |snap| {
+        snap.updated_utc.as_str()
+    });
+    let mut prev = newest.unwrap_or_default();
+    if let Some(older) = older {
+        let by_date: BTreeMap<String, HistoryPoint> = older
+            .history
+            .into_iter()
+            .chain(prev.history)
+            .map(|point| (point.date.clone(), point))
+            .collect();
+        prev.history = by_date.into_values().collect();
     }
-    if let Ok(text) = fs::read_to_string(json_path)
-        && let Ok(snap) = serde_json::from_str::<StatsSnapshot>(&text)
-    {
-        return snap;
-    }
-    StatsSnapshot::default()
+    prev
 }
 
 pub fn run_fetch(
@@ -454,4 +493,99 @@ pub fn run_fetch(
     atomic_write(&page_abs, render_project_page(cfg, &stats).as_bytes())?;
 
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn snapshot(name: &str, updated_utc: &str, history: &[(&str, u64)]) -> StatsSnapshot {
+        StatsSnapshot {
+            updated_utc: updated_utc.into(),
+            project: ProjectMeta {
+                name: name.into(),
+                ..Default::default()
+            },
+            history: history
+                .iter()
+                .map(|&(date, all_downloads)| HistoryPoint {
+                    date: date.into(),
+                    all_downloads,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_newer_copy_wins_and_keeps_the_history_of_both() {
+        let dir = TempDir::new().unwrap();
+        let json_path = dir.path().join("stats.json");
+        let capnp_path = dir.path().join("stats.capnp.bin");
+        let write = |json: &StatsSnapshot, capnp: &StatsSnapshot| {
+            fs::write(&json_path, serde_json::to_vec(json).unwrap()).unwrap();
+            fs::write(&capnp_path, encode_snapshot_packed(capnp).unwrap()).unwrap();
+        };
+        let load = || {
+            let snap = load_previous(&json_path, Some(&capnp_path));
+            let history: Vec<(String, u64)> = snap
+                .history
+                .into_iter()
+                .map(|point| (point.date, point.all_downloads))
+                .collect();
+            (snap.project.name, history)
+        };
+        let day = |date: &str, all_downloads: u64| (date.to_string(), all_downloads);
+
+        let newer = snapshot(
+            "newer",
+            "2026-12-15T06:00:00Z",
+            &[("2026-12-08", 20), ("2026-12-15", 30)],
+        );
+        let older = snapshot(
+            "older",
+            "2026-12-08T06:00:00Z",
+            &[("2026-12-01", 10), ("2026-12-08", 19)],
+        );
+        let merged = vec![
+            day("2026-12-01", 10),
+            day("2026-12-08", 20),
+            day("2026-12-15", 30),
+        ];
+        write(&newer, &older);
+        assert_eq!(load(), ("newer".to_string(), merged.clone()));
+        write(&older, &newer);
+        assert_eq!(load(), ("newer".to_string(), merged));
+
+        write(&newer, &snapshot("tied", &newer.updated_utc, &[]));
+        assert_eq!(load().0, "newer");
+    }
+
+    #[test]
+    fn an_unreadable_copy_leaves_the_other_one_in_use() {
+        let dir = TempDir::new().unwrap();
+        let json_path = dir.path().join("stats.json");
+        let capnp_path = dir.path().join("stats.capnp.bin");
+        assert_eq!(
+            load_previous(&json_path, Some(&capnp_path)),
+            StatsSnapshot::default()
+        );
+
+        let kept = snapshot("kept", "2026-12-15T06:00:00Z", &[("2026-12-15", 30)]);
+        fs::write(&json_path, "{\"history\": [").unwrap();
+        fs::write(&capnp_path, encode_snapshot_packed(&kept).unwrap()).unwrap();
+        assert_eq!(load_previous(&json_path, Some(&capnp_path)), kept);
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file_and_leaves_no_temporary_behind() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("out/stats.json");
+        atomic_write(&path, b"first, longer content").unwrap();
+        atomic_write(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 1);
+    }
 }

@@ -19,12 +19,11 @@
 //! When unauthenticated or when GraphQL is unavailable, the collector falls
 //! back gracefully to the GitHub REST API and cached snapshots.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
-use std::fs;
 use std::path::Path;
 
 use crate::collectors::{
@@ -32,6 +31,7 @@ use crate::collectors::{
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
+use crate::fetch::{atomic_write, read_copies};
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, ContributionsSnapshot, ContributionsTotals, ContributorProfile,
@@ -979,18 +979,10 @@ fn load_previous_contributions(
     json_path: &Path,
     capnp_path: Option<&Path>,
 ) -> Vec<UpstreamContribution> {
-    if let Some(cp) = capnp_path
-        && let Ok(bytes) = fs::read(cp)
-        && let Ok(snap) = decode_contributions_packed(&bytes)
-    {
-        return snap.contributions;
-    }
-    if let Ok(text) = fs::read_to_string(json_path)
-        && let Ok(snap) = serde_json::from_str::<ContributionsSnapshot>(&text)
-    {
-        return snap.contributions;
-    }
-    Vec::new()
+    let (newest, _) = read_copies(json_path, capnp_path, decode_contributions_packed, |snap| {
+        snap.updated_utc.as_str()
+    });
+    newest.map(|snap| snap.contributions).unwrap_or_default()
 }
 
 pub fn run_contributions(
@@ -1025,34 +1017,20 @@ pub fn run_contributions(
         totals,
     };
 
-    if let Some(parent) = json_abs.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&json_abs, serde_json::to_string_pretty(&snap)? + "\n")
-        .with_context(|| format!("writing {}", json_abs.display()))?;
+    let json_text = serde_json::to_string_pretty(&snap)? + "\n";
+    atomic_write(&json_abs, json_text.as_bytes())?;
 
     if let Some(ref cp_abs) = capnp_abs {
-        if let Some(parent) = cp_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(cp_abs, encode_contributions_packed(&snap)?)
-            .with_context(|| format!("writing {}", cp_abs.display()))?;
+        atomic_write(cp_abs, &encode_contributions_packed(&snap)?)?;
     }
 
     if let Some(ref svg_rel) = cfg.svg_path {
         let svg_abs = cfg.root_dir.join(svg_rel);
-        if let Some(parent) = svg_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&svg_abs, render_contributions_svg(&snap))
-            .with_context(|| format!("writing {}", svg_abs.display()))?;
+        atomic_write(&svg_abs, render_contributions_svg(&snap).as_bytes())?;
     }
 
     if cfg.format != "json" {
         let page_abs = cfg.root_dir.join(&cfg.page_path);
-        if let Some(parent) = page_abs.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let content = match cfg.format.as_str() {
             "latex" => render_cv(&snap, CvFormat::Latex, &CvRenderOptions::default()),
             "typst" => render_cv(&snap, CvFormat::Typst, &CvRenderOptions::default()),
@@ -1061,10 +1039,41 @@ pub fn run_contributions(
             "prose" => render_cv(&snap, CvFormat::Prose, &CvRenderOptions::default()),
             _ => render_contributions_page(cfg, &snap),
         };
-        fs::write(&page_abs, content).with_context(|| format!("writing {}", page_abs.display()))?;
+        atomic_write(&page_abs, content.as_bytes())?;
     }
 
     write_cv_outputs(&snap, &cfg.cv, &cfg.root_dir)?;
 
     Ok(snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_stale_capnp_copy_does_not_replace_newer_contributions() {
+        let dir = TempDir::new().unwrap();
+        let json_path = dir.path().join("contributions.json");
+        let capnp_path = dir.path().join("contributions.capnp.bin");
+        let snapshot = |updated_utc: &str, merged_prs: u64| ContributionsSnapshot {
+            updated_utc: updated_utc.into(),
+            contributions: vec![UpstreamContribution {
+                slug: "widgets".into(),
+                merged_prs,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let newer = snapshot("2026-12-15T06:00:00Z", 9);
+        let older = snapshot("2026-12-08T06:00:00Z", 4);
+        for (json, capnp) in [(&newer, &older), (&older, &newer)] {
+            fs::write(&json_path, serde_json::to_vec(json).unwrap()).unwrap();
+            fs::write(&capnp_path, encode_contributions_packed(capnp).unwrap()).unwrap();
+            let prev = load_previous_contributions(&json_path, Some(&capnp_path));
+            assert_eq!(prev, newer.contributions);
+        }
+    }
 }
