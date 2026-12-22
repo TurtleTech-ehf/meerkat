@@ -372,6 +372,36 @@ fn capnp_rollup_roundtrip() {
 }
 
 #[test]
+fn rollup_omitted_contribution_totals_stay_absent() {
+    let rollup = PortfolioRollup {
+        contributions: vec![UpstreamContribution {
+            name: "one".into(),
+            slug: "one".into(),
+            ..Default::default()
+        }],
+        contributions_totals: None,
+        ..Default::default()
+    };
+    let decoded = decode_rollup_packed(&encode_rollup_packed(&rollup).unwrap()).unwrap();
+    assert_eq!(decoded, rollup);
+}
+
+#[test]
+fn rollup_zero_project_contribution_totals_roundtrip() {
+    let rollup = PortfolioRollup {
+        contributions_totals: Some(ContributionsTotals {
+            project_count: 0,
+            merged_prs: 7,
+            commits: 3,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let decoded = decode_rollup_packed(&encode_rollup_packed(&rollup).unwrap()).unwrap();
+    assert_eq!(decoded, rollup);
+}
+
+#[test]
 fn end_to_end_fetch_writes_json_capnp_svg_and_docs() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();

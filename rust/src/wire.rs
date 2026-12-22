@@ -1052,9 +1052,10 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
     let t = root.get_totals()?;
     let contributor = read_contributor_profile(root.get_contributor()?)?;
     let contributions = read_contributions_list(root.get_contributions()?)?;
-    let ct_raw = read_contributions_totals(root.get_contributions_totals()?);
-    let contributions_totals = if !contributions.is_empty() || ct_raw.project_count > 0 {
-        Some(ct_raw)
+    // An omitted struct reads back as all zeros, so only the pointer tells an
+    // absent record from one that really counted zero projects.
+    let contributions_totals = if root.has_contributions_totals() {
+        Some(read_contributions_totals(root.get_contributions_totals()?))
     } else {
         None
     };
