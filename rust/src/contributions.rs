@@ -21,13 +21,13 @@
 
 use anyhow::Result;
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::env;
 use std::path::Path;
 
 use crate::collectors::{
-    collect_conda_forge, collect_cran, collect_crate, collect_npm, collect_pypi,
+    collect_conda_forge, collect_cran, collect_crate, collect_npm, collect_pypi, github_token,
+    status_for, update, val_str, val_u64,
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
@@ -84,32 +84,6 @@ struct GraphqlRepoStats {
     merged_prs: u64,
     reviewed_prs: u64,
     latest_merged_utc: String,
-}
-
-fn status_for(ok: bool, had_prev: bool) -> CollectorStatus {
-    if ok {
-        CollectorStatus::Ok
-    } else if had_prev {
-        CollectorStatus::Cached
-    } else {
-        CollectorStatus::Error
-    }
-}
-
-fn val_u64(v: Option<&Value>) -> u64 {
-    v.and_then(|x| x.as_u64().or_else(|| x.as_i64().map(|n| n.max(0) as u64)))
-        .unwrap_or(0)
-}
-
-fn val_str(v: Option<&Value>) -> Option<String> {
-    v.and_then(|x| x.as_str()).map(|s| s.to_string())
-}
-
-fn github_token() -> Option<String> {
-    env::var("GITHUB_TOKEN")
-        .or_else(|_| env::var("GH_TOKEN"))
-        .ok()
-        .filter(|s| !s.is_empty())
 }
 
 pub fn github_merged_prs_url(repo: &str, handle: &str) -> String {
@@ -489,11 +463,10 @@ pub fn collect_upstream_contribution(
         // 1. Repository metadata (stars, forks, primary language)
         let repo_url = format!("https://api.github.com/repos/{}", spec.repo);
         if let Some(meta) = fetcher.get_json(&repo_url, tok)
-            && meta.get("stargazers_count").is_some()
+            && update(&mut out.stars, meta.get("stargazers_count"))
         {
             any_ok = true;
-            out.stars = val_u64(meta.get("stargazers_count"));
-            out.forks = val_u64(meta.get("forks_count"));
+            update(&mut out.forks, meta.get("forks_count"));
             if let Some(html) = val_str(meta.get("html_url"))
                 && spec.url.is_empty()
                 && !html.is_empty()
@@ -511,10 +484,9 @@ pub fn collect_upstream_contribution(
             spec.repo
         );
         if let Some(res) = fetcher.get_json(&merged_api, tok)
-            && res.get("total_count").is_some()
+            && update(&mut out.merged_prs, res.get("total_count"))
         {
             any_ok = true;
-            out.merged_prs = val_u64(res.get("total_count"));
             if let Some(first) = res
                 .get("items")
                 .and_then(|v| v.as_array())
@@ -533,10 +505,9 @@ pub fn collect_upstream_contribution(
             spec.repo
         );
         if let Some(res) = fetcher.get_json(&reviewed_api, tok)
-            && res.get("total_count").is_some()
+            && update(&mut out.reviewed_prs, res.get("total_count"))
         {
             any_ok = true;
-            out.reviewed_prs = val_u64(res.get("total_count"));
         }
 
         // 4. Contributor rank & commit count (top 100 contributors endpoint)
@@ -554,7 +525,7 @@ pub fn collect_upstream_contribution(
         out.packages = packages;
     }
 
-    out.status = status_for(any_ok, prev.is_some());
+    out.status = status_for(any_ok, prev.map(|p| p.status));
     if any_ok || out.fetched_at.is_empty() {
         out.fetched_at = now.to_string();
     }
