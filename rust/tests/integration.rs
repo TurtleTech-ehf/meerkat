@@ -663,6 +663,63 @@ docs_url = "https://example.org/c/"
 }
 
 #[test]
+fn rollup_continues_contributions_from_the_newest_copy() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("rollup.toml"),
+        r#"
+[rollup]
+title = "Portfolio"
+
+[contributor]
+handle = "octocat"
+
+[output]
+format = "json"
+json = "rollup.json"
+capnp = "rollup.capnp.bin"
+
+[[projects]]
+name = "Meerkat"
+slug = "meerkat"
+stats_json_url = "https://example.org/a/stats.json"
+
+[[contributions]]
+name = "Widgets"
+repo = "acme/widgets"
+"#,
+    )
+    .unwrap();
+    let cfg = load_rollup_config(&root.join("rollup.toml")).unwrap();
+    let published = |updated_utc: &str, merged_prs: u64| PortfolioRollup {
+        updated_utc: updated_utc.into(),
+        contributions: vec![UpstreamContribution {
+            slug: "widgets".into(),
+            repo: "acme/widgets".into(),
+            merged_prs,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let newer = published("2026-12-14T06:00:00Z", 9);
+    let older = published("2026-12-07T06:00:00Z", 4);
+    for (json, capnp) in [(&newer, &older), (&older, &newer)] {
+        fs::write(root.join("rollup.json"), serde_json::to_vec(json).unwrap()).unwrap();
+        fs::write(
+            root.join("rollup.capnp.bin"),
+            encode_rollup_packed(capnp).unwrap(),
+        )
+        .unwrap();
+        let offline = MockFetcher::new();
+        let rollup = run_rollup(&cfg, &offline, Some("2026-12-21T06:00:00Z"), None).unwrap();
+        assert_eq!(rollup.contributions.len(), 1);
+        let row = &rollup.contributions[0];
+        assert_eq!((row.status, row.merged_prs), (CollectorStatus::Cached, 9));
+    }
+}
+
+#[test]
 fn rollup_takes_only_reports_with_figures() {
     let dir = TempDir::new().unwrap();
     let replies = [
