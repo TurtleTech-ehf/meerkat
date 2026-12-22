@@ -35,6 +35,9 @@ from meerkat.svg import render_contributions_svg
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 GRAPHQL_BATCH_SIZE = 10
+# GitHub links only the first 500 author addresses of a repository to accounts and lists nobody
+# past them.
+CONTRIBUTOR_PAGES = 5
 
 # Registry, manifest key, collector and the counter its rows show.
 _REGISTRIES: tuple[tuple[str, str, Callable[..., dict[str, Any]], str], ...] = (
@@ -158,22 +161,29 @@ def _update_contributor_rank(
 ) -> None:
     """Look up the committer rank and the commit count of ``handle``.
 
-    A list that cannot be read keeps the last rank.
+    The list is sorted by commits and read until the handle shows up. A list that cannot be read
+    keeps the last rank.
     """
-    people = fetcher(
-        f"https://api.github.com/repos/{row['repo']}/contributors?per_page=100",
-        headers,
-        20,
-    )
-    if not isinstance(people, list):
-        return
-    row["total_contributors"] = len(people)
-    for rank, person in enumerate(people, start=1):
-        if str(_table(person).get("login") or "").lower() == handle.lower():
-            row["contributor_rank"] = rank
-            _update(row, "commits", person.get("contributions"))
+    listed = 0
+    for page in range(1, CONTRIBUTOR_PAGES + 1):
+        people = fetcher(
+            f"https://api.github.com/repos/{row['repo']}/contributors?per_page=100&page={page}",
+            headers,
+            20,
+        )
+        if not isinstance(people, list):
             return
+        for above, person in enumerate(people):
+            if str(_table(person).get("login") or "").lower() == handle.lower():
+                row["contributor_rank"] = listed + above + 1
+                row["total_contributors"] = listed + len(people)
+                _update(row, "commits", person.get("contributions"))
+                return
+        listed += len(people)
+        if len(people) < 100:
+            break
     row["contributor_rank"] = 0
+    row["total_contributors"] = listed
 
 
 def _build_discovered_specs(

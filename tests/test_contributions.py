@@ -549,3 +549,21 @@ format = "json"
 
     (row,) = _collect(Replies(), specs=specs)
     assert row["status"] == "error"
+
+
+def test_the_committer_rank_is_read_past_the_first_page() -> None:
+    before = _published("acme/widgets", contributor_rank=101, commits=60)
+
+    def rank(*routes: tuple[str, Any]) -> tuple[Any, ...]:
+        (row,) = _collect(Replies(*routes), before)
+        return _pick(row, "contributor_rank", "commits", "total_contributors")
+
+    page = "contributors?per_page=100&page="
+    first = (page + "1", [{"login": f"dev{n}", "contributions": 900 - n} for n in range(100)])
+    second = [
+        {"login": "maintainer", "contributions": 80},
+        {"login": "OctoCat", "contributions": 64},
+    ]
+    assert rank(first, (page + "2", second)) == (102, 64, 102)
+    assert rank(first) == (101, 60, 0)
+    assert rank(first, (page + "2", [])) == (0, 60, 100)
