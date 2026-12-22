@@ -21,7 +21,13 @@ pub fn scan_codebase(
     } else {
         rel_paths
             .iter()
-            .map(|p| if p.is_absolute() { p.clone() } else { root_dir.join(p) })
+            .map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    root_dir.join(p)
+                }
+            })
             .filter(|p| p.exists())
             .collect()
     };
@@ -99,8 +105,14 @@ fn detect_license(root_dir: &Path) -> String {
     for candidate in ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"] {
         let p = root_dir.join(candidate);
         if let Ok(content) = fs::read_to_string(&p) {
-            let head = content.chars().take(1200).collect::<String>().to_lowercase();
-            if head.contains("mit license") || head.contains("permission is hereby granted, free of charge") {
+            let head = content
+                .chars()
+                .take(1200)
+                .collect::<String>()
+                .to_lowercase();
+            if head.contains("mit license")
+                || head.contains("permission is hereby granted, free of charge")
+            {
                 return "MIT".into();
             }
             if head.contains("apache license") && head.contains("version 2.0") {
@@ -133,21 +145,14 @@ fn count_workflows(root_dir: &Path) -> u32 {
         .filter_map(|e| e.ok())
         .filter(|e| {
             let p = e.path();
-            p.is_file()
-                && matches!(
-                    p.extension().and_then(|s| s.to_str()),
-                    Some("yml" | "yaml")
-                )
+            p.is_file() && matches!(p.extension().and_then(|s| s.to_str()), Some("yml" | "yaml"))
         })
         .count() as u32
 }
 
 /// Pure single-pass parser for `git log --format=%ct\t%cI\t%ae` output.
 /// Returns `(total_commits, commits_90d, commits_365d, author_count, first_commit_utc, last_commit_utc)`.
-pub fn parse_git_log_stats(
-    log_output: &str,
-    now_ts: i64,
-) -> (u64, u32, u32, u32, String, String) {
+pub fn parse_git_log_stats(log_output: &str, now_ts: i64) -> (u64, u32, u32, u32, String, String) {
     let cut_90 = now_ts - 90 * 86_400;
     let cut_365 = now_ts - 365 * 86_400;
     let mut total_commits = 0u64;
@@ -163,9 +168,13 @@ pub fn parse_git_log_stats(
         }
         let mut parts = line.splitn(3, '\t');
         let Some(ts_str) = parts.next() else { continue };
-        let Some(iso_str) = parts.next() else { continue };
+        let Some(iso_str) = parts.next() else {
+            continue;
+        };
         let email = parts.next().unwrap_or("");
-        let Ok(ts) = ts_str.trim().parse::<i64>() else { continue };
+        let Ok(ts) = ts_str.trim().parse::<i64>() else {
+            continue;
+        };
 
         total_commits = total_commits.saturating_add(1);
         if ts >= cut_90 {
@@ -221,7 +230,10 @@ pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
 
     let tags: Vec<&str> = tags_raw.lines().filter(|l| !l.trim().is_empty()).collect();
     let tag_count = tags.len() as u32;
-    let latest_tag = tags.first().map(|s| (*s).to_string()).unwrap_or_else(|| "n/a".into());
+    let latest_tag = tags
+        .first()
+        .map(|s| (*s).to_string())
+        .unwrap_or_else(|| "n/a".into());
 
     let workflow_count = count_workflows(root_dir);
     let has_ci = workflow_count > 0 || root_dir.join(".gitlab-ci.yml").exists();

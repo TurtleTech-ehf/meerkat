@@ -225,9 +225,10 @@ impl HttpFetcher for UreqFetcher {
         }
         let cache_key = (url.to_string(), auth_bearer.is_some());
         if let Ok(guard) = self.cache.read()
-            && let Some(hit) = guard.get(&cache_key) {
-                return hit.clone();
-            }
+            && let Some(hit) = guard.get(&cache_key)
+        {
+            return hit.clone();
+        }
 
         let mut result: Option<Vec<u8>> = None;
         let mut cacheable = false;
@@ -259,10 +260,9 @@ impl HttpFetcher for UreqFetcher {
             }
         }
 
-        if cacheable
-            && let Ok(mut guard) = self.cache.write() {
-                guard.insert(cache_key, result.clone());
-            }
+        if cacheable && let Ok(mut guard) = self.cache.write() {
+            guard.insert(cache_key, result.clone());
+        }
         result
     }
 }

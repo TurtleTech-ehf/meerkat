@@ -32,16 +32,18 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// preventing partial or torn snapshot artifacts if the process is interrupted.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("creating directory {}", parent.display()))?;
-        }
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating directory {}", parent.display()))?;
+    }
     let fname = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("artifact");
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(".{fname}.meerkat-tmp.{}.{seq}", std::process::id()));
+    let tmp_path =
+        path.with_file_name(format!(".{fname}.meerkat-tmp.{}.{seq}", std::process::id()));
 
     let write_res = (|| -> Result<()> {
         let mut f = fs::File::create(&tmp_path)
@@ -74,13 +76,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 fn load_previous(json_path: &Path, capnp_path: Option<&Path>) -> StatsSnapshot {
     if let Some(cp) = capnp_path
         && let Ok(bytes) = fs::read(cp)
-            && let Ok(snap) = decode_snapshot_packed(&bytes) {
-                return snap;
-            }
+        && let Ok(snap) = decode_snapshot_packed(&bytes)
+    {
+        return snap;
+    }
     if let Ok(text) = fs::read_to_string(json_path)
-        && let Ok(snap) = serde_json::from_str::<StatsSnapshot>(&text) {
-            return snap;
-        }
+        && let Ok(snap) = serde_json::from_str::<StatsSnapshot>(&text)
+    {
+        return snap;
+    }
     StatsSnapshot::default()
 }
 
@@ -103,14 +107,8 @@ pub fn run_fetch(
     // Overlap all network registry/scholarly/sustainability collectors with local
     // CPU/disk analytics (`tokei` codebase scan + single-pass `git_health`).
     let (
-        (
-            (crates, pypi, conda_forge, npm, cran),
-            (github, scholarly, antics),
-        ),
-        (
-            (codebase, mut git_health),
-            (swhid, sustainability),
-        ),
+        ((crates, pypi, conda_forge, npm, cran), (github, scholarly, antics)),
+        ((codebase, mut git_health), (swhid, sustainability)),
     ) = rayon::join(
         || {
             rayon::join(
@@ -238,12 +236,7 @@ pub fn run_fetch(
                                 },
                                 || {
                                     cfg.antics.as_ref().map(|acfg| {
-                                        collect_antics(
-                                            acfg,
-                                            prev.antics.as_ref(),
-                                            &now,
-                                            fetcher,
-                                        )
+                                        collect_antics(acfg, prev.antics.as_ref(), &now, fetcher)
                                     })
                                 },
                             )
@@ -323,9 +316,10 @@ pub fn run_fetch(
         statuses.push(scholarly.status);
     }
     if let (Some(acfg), Some(ant)) = (cfg.antics.as_ref(), antics.as_ref())
-        && !acfg.share_token.is_empty() {
-            statuses.push(ant.status);
-        }
+        && !acfg.share_token.is_empty()
+    {
+        statuses.push(ant.status);
+    }
     if !statuses.is_empty() && statuses.iter().all(|&s| s == CollectorStatus::Error) {
         bail!("all configured collectors failed with no cached snapshot");
     }

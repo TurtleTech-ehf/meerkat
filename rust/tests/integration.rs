@@ -300,7 +300,10 @@ fn capnp_snapshot_packed_and_unpacked_roundtrip() {
         (packed.len() as f64 / json_bytes.len() as f64) * 100.0
     );
 
-    assert!(packed.len() < unpacked.len(), "packed should be smaller than unpacked");
+    assert!(
+        packed.len() < unpacked.len(),
+        "packed should be smaller than unpacked"
+    );
     assert!(
         packed.len() < json_bytes.len(),
         "packed Cap'n Proto ({}) should beat compact JSON ({})",
@@ -517,7 +520,10 @@ stats_capnp_url = "https://example.org/b/stats.capnp.bin"
 
     assert_eq!(rollup.totals.ok_count, 2);
     assert_eq!(rollup.totals.unique_doi_count, 1);
-    assert_eq!(rollup.totals.citations, 25, "shared DOI must be deduplicated at max(18, 25)");
+    assert_eq!(
+        rollup.totals.citations, 25,
+        "shared DOI must be deduplicated at max(18, 25)"
+    );
     assert_eq!(rollup.totals.all_downloads, 44_000);
     assert_eq!(rollup.totals.total_code, 9_700);
     assert!(root.join("rollup.capnp.bin").exists());
@@ -600,7 +606,11 @@ fn self_repo_tokei_and_git_health_scan() {
         &exclude,
         "2026-12-13T18:00:00Z",
     );
-    assert!(cb.total_code > 1_000, "expected >1000 SLOC, got {}", cb.total_code);
+    assert!(
+        cb.total_code > 1_000,
+        "expected >1000 SLOC, got {}",
+        cb.total_code
+    );
     assert!(
         cb.languages.iter().any(|l| l.name == "Rust"),
         "expected Rust in language list: {:?}",
@@ -860,23 +870,38 @@ crates = ["dlpk"]
     assert!(typst.contains("#let contributions-table()") && typst.contains("merged_prs: 88"));
 
     let org = fs::read_to_string(root.join("cv/contributions.org")).unwrap();
-    assert!(org.contains("* Contributions to Other Projects") && org.contains("reviewed-by:HaoZeke -author:HaoZeke"));
+    assert!(
+        org.contains("* Contributions to Other Projects")
+            && org.contains("reviewed-by:HaoZeke -author:HaoZeke")
+    );
 
     let md = fs::read_to_string(root.join("cv/contributions.md")).unwrap();
-    assert!(md.contains("https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke"));
+    assert!(
+        md.contains("https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke")
+    );
 
     let json_resume: Value =
         serde_json::from_str(&fs::read_to_string(root.join("cv/resume_projects.json")).unwrap())
             .unwrap();
     assert_eq!(json_resume["projects"].as_array().unwrap().len(), 6);
-    assert_eq!(json_resume["meta"]["meerkat"]["orcid"], "0000-0002-2393-8056");
+    assert_eq!(
+        json_resume["meta"]["meerkat"]["orcid"],
+        "0000-0002-2393-8056"
+    );
 
     let html = fs::read_to_string(root.join("cv/contributions.html")).unwrap();
     assert!(html.contains("meerkat-contributions") && html.contains("#2 committer"));
 
     let prose = fs::read_to_string(root.join("cv/contributions.txt")).unwrap();
-    assert!(prose.contains("NumPy's f2py") && prose.contains("88 merged PRs") && prose.contains("Airspeed Velocity"));
-    assert!(!prose.to_lowercase().contains("million users"), "must never equate downloads with users");
+    assert!(
+        prose.contains("NumPy's f2py")
+            && prose.contains("88 merged PRs")
+            && prose.contains("Airspeed Velocity")
+    );
+    assert!(
+        !prose.to_lowercase().contains("million users"),
+        "must never equate downloads with users"
+    );
 
     let svg = fs::read_to_string(root.join("contributions.svg")).unwrap();
     assert!(svg.contains("<svg") && svg.contains("NumPy") && svg.contains("607,151 dl"));
@@ -888,8 +913,13 @@ crates = ["dlpk"]
 
     // Verify graceful cached fallback when GitHub API is offline / rate-limited
     let empty_fetcher = MockFetcher::new();
-    let cached_snap = run_contributions(&cfg, &empty_fetcher, Some("2026-12-15T03:00:00Z")).unwrap();
-    let numpy_cached = cached_snap.contributions.iter().find(|c| c.name == "NumPy").unwrap();
+    let cached_snap =
+        run_contributions(&cfg, &empty_fetcher, Some("2026-12-15T03:00:00Z")).unwrap();
+    let numpy_cached = cached_snap
+        .contributions
+        .iter()
+        .find(|c| c.name == "NumPy")
+        .unwrap();
     assert_eq!(numpy_cached.merged_prs, 88);
     assert_eq!(numpy_cached.reviewed_prs, 86);
     assert_eq!(numpy_cached.status, CollectorStatus::Cached);
@@ -1011,10 +1041,22 @@ fn v040_downstream_datacite_field_radar_chaoss_fair_sbom_and_standards_roundtrip
 
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
-    fs::write(root.join("LICENSE"), "MIT License\nPermission is hereby granted").unwrap();
+    fs::write(
+        root.join("LICENSE"),
+        "MIT License\nPermission is hereby granted",
+    )
+    .unwrap();
     fs::write(root.join("README.md"), "# DemoRSE\n").unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demorse\"\nversion = \"0.4.0\"\n").unwrap();
-    fs::write(root.join("CITATION.cff"), "cff-version: 1.2.0\ntitle: Demo\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demorse\"\nversion = \"0.4.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("CITATION.cff"),
+        "cff-version: 1.2.0\ntitle: Demo\n",
+    )
+    .unwrap();
     fs::write(root.join("codemeta.json"), "{}\n").unwrap();
     fs::create_dir_all(root.join(".github/workflows")).unwrap();
     fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
@@ -1135,7 +1177,10 @@ format = "myst"
     assert_eq!(snap.scholarly.works[0].datacite_citations, 18);
     assert_eq!(snap.scholarly.works[0].citations, 18);
     assert_eq!(snap.scholarly.citing_fields.len(), 4);
-    assert_eq!(snap.scholarly.citing_fields[0].field, "Physics and Astronomy");
+    assert_eq!(
+        snap.scholarly.citing_fields[0].field,
+        "Physics and Astronomy"
+    );
     let radar = render_field_radar_svg("DemoRSE", &snap.scholarly.citing_fields);
     assert!(radar.contains("<polygon") && radar.contains("Physics and Astronomy"));
     assert!(root.join("out/stats_fields.svg").exists());
@@ -1187,7 +1232,11 @@ format = "myst"
         ..Default::default()
     };
     let cff = export_citation_cff(&cfg, Some(&cite_manifest), Some(&gh_swh), "0.4.0");
-    assert!(cff.contains("cff-version: 1.2.0") && cff.contains("swh:1:snp:") && cff.contains("10.5281/zenodo.1234567"));
+    assert!(
+        cff.contains("cff-version: 1.2.0")
+            && cff.contains("swh:1:snp:")
+            && cff.contains("10.5281/zenodo.1234567")
+    );
 
     let cm = export_codemeta_json(
         &cfg,
@@ -1339,7 +1388,10 @@ fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
     assert_eq!(total, 4);
     assert_eq!(c90, 2);
     assert_eq!(c365, 3);
-    assert_eq!(authors, 3, "Alice/alice emails should deduplicate case-insensitively");
+    assert_eq!(
+        authors, 3,
+        "Alice/alice emails should deduplicate case-insensitively"
+    );
     assert_eq!(last, "2026-12-01T10:00:00Z");
     assert_eq!(first, "2025-07-01T10:00:00Z");
 
@@ -1380,16 +1432,26 @@ fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
 
     let fetcher = UreqFetcher::with_timeout(5);
     let url = format!("http://{addr}/probe.json");
-    let first = fetcher.get_json(&url, None).expect("503 should retry and succeed");
+    let first = fetcher
+        .get_json(&url, None)
+        .expect("503 should retry and succeed");
     assert_eq!(first["ok"], 123);
     // Second call must hit the in-memory URL dedup cache (no 3rd TCP request)
     let second = fetcher.get_json(&url, None).expect("cached response");
     assert_eq!(second["ok"], 123);
     srv.join().unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "expected 1 retry + 0 cache-miss requests");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "expected 1 retry + 0 cache-miss requests"
+    );
 
     // Non-HTTPS remote URL must be blocked locally before hitting network
-    assert!(fetcher.get_bytes("http://example.org/blocked", None).is_none());
+    assert!(
+        fetcher
+            .get_bytes("http://example.org/blocked", None)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1718,6 +1780,3 @@ repo_url = "https://github.com/TheochemUI/eOn"
     assert!(page.contains("since 2019"));
     assert!(page.contains("Co-maintainer (C++ / Meson / AKMC)"));
 }
-
-
-

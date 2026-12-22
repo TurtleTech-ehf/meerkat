@@ -7,9 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::config::ProjectConfig;
-use crate::model::{
-    CitationManifest, CodebaseMetrics, GitHealthMetrics, StatsSnapshot,
-};
+use crate::model::{CitationManifest, CodebaseMetrics, GitHealthMetrics, StatsSnapshot};
 
 fn yaml_quote(s: &str) -> String {
     let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -65,13 +63,14 @@ pub fn export_citation_cff(
 
     let mut identifiers: Vec<(String, String, String)> = Vec::new();
     if let Some(gh) = git_health
-        && !gh.swhid.is_empty() {
-            identifiers.push((
-                "swh".into(),
-                gh.swhid.clone(),
-                "Software Heritage archival snapshot".into(),
-            ));
-        }
+        && !gh.swhid.is_empty()
+    {
+        identifiers.push((
+            "swh".into(),
+            gh.swhid.clone(),
+            "Software Heritage archival snapshot".into(),
+        ));
+    }
     for d in &cfg.dois {
         if d.own && !d.doi.is_empty() {
             identifiers.push(("doi".into(), d.doi.clone(), d.label.clone()));
@@ -94,17 +93,17 @@ pub fn export_citation_cff(
             .iter()
             .find(|e| e.always)
             .or_else(|| man.entries.first())
-        {
-            lines.push("preferred-citation:".into());
-            lines.push("  type: article".into());
-            lines.push(format!("  title: {}", yaml_quote(&base.label)));
-            lines.push("  authors:".into());
-            lines.push(format!("    - name: {}", yaml_quote(author)));
-            if !base.doi.is_empty() {
-                lines.push(format!("  doi: {}", yaml_quote(&base.doi)));
-            }
-            lines.push(format!("  notes: {}", yaml_quote(&base.citation)));
+    {
+        lines.push("preferred-citation:".into());
+        lines.push("  type: article".into());
+        lines.push(format!("  title: {}", yaml_quote(&base.label)));
+        lines.push("  authors:".into());
+        lines.push(format!("    - name: {}", yaml_quote(author)));
+        if !base.doi.is_empty() {
+            lines.push(format!("  doi: {}", yaml_quote(&base.doi)));
         }
+        lines.push(format!("  notes: {}", yaml_quote(&base.citation)));
+    }
 
     lines.join("\n") + "\n"
 }
@@ -145,9 +144,10 @@ pub fn export_codemeta_json(
         }
     }
     if let Some(gh) = git_health
-        && !gh.swhid.is_empty() {
-            identifiers.push(gh.swhid.clone());
-        }
+        && !gh.swhid.is_empty()
+    {
+        identifiers.push(gh.swhid.clone());
+    }
 
     let ref_pub: Vec<Value> = citations
         .map(|m| {
@@ -251,10 +251,7 @@ pub fn format_biblatex_software(
 
 /// Export an RO-Crate 1.1 (`ro-crate-metadata.json`) JSON-LD research object
 /// describing the software project, adoption snapshot artifacts, and FAIR4RS state.
-pub fn export_rocrate_jsonld(
-    snap: &StatsSnapshot,
-    citations: Option<&CitationManifest>,
-) -> Value {
+pub fn export_rocrate_jsonld(snap: &StatsSnapshot, citations: Option<&CitationManifest>) -> Value {
     let repo_url = if !snap.project.repo.is_empty() {
         format!("https://github.com/{}", snap.project.repo)
     } else {
@@ -337,12 +334,13 @@ pub fn export_rocrate_jsonld(
             .insert("codeRepository".into(), json!(repo_url));
     }
     if let Some(ref gh) = snap.git_health
-        && !gh.swhid.is_empty() {
-            root_dataset
-                .as_object_mut()
-                .unwrap()
-                .insert("identifier".into(), json!(gh.swhid));
-        }
+        && !gh.swhid.is_empty()
+    {
+        root_dataset
+            .as_object_mut()
+            .unwrap()
+            .insert("identifier".into(), json!(gh.swhid));
+    }
 
     // Insert root dataset at index 1 (conventional RO-Crate order)
     graph.insert(1, root_dataset);
@@ -441,8 +439,22 @@ fn deterministic_urn_uuid(seed: &str) -> String {
     bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
     format!(
         "urn:uuid:{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
     )
 }
 
@@ -475,50 +487,54 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
 
     if let Some(lock_text) = input.cargo_lock_text
         && let Ok(doc) = toml::from_str::<toml::Value>(lock_text)
-            && let Some(pkgs) = doc.get("package").and_then(|v| v.as_array()) {
-                let mut rows: Vec<(String, String, Option<String>, Option<String>)> = pkgs
-                    .iter()
-                    .filter_map(|p| {
-                        let name = p.get("name")?.as_str()?.to_string();
-                        let ver = p.get("version")?.as_str()?.to_string();
-                        let source = p.get("source").and_then(|s| s.as_str()).map(str::to_string);
-                        let checksum = p.get("checksum").and_then(|s| s.as_str()).map(str::to_string);
-                        // Skip the root package itself (no registry source)
-                        if source.is_none() && (name == input.app_name || name == "meerkat-stats") {
-                            return None;
-                        }
-                        Some((name, ver, source, checksum))
-                    })
-                    .collect();
-                rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                for (name, ver, source, checksum) in rows {
-                    let purl = format!("pkg:cargo/{name}@{ver}");
-                    if !seen_refs.insert(purl.clone()) {
-                        continue;
-                    }
-                    direct_refs.push(purl.clone());
-                    let mut comp = json!({
-                        "type": "library",
-                        "bom-ref": purl,
-                        "name": name,
-                        "version": ver,
-                        "purl": purl,
-                    });
-                    if let Some(chk) = checksum {
-                        comp.as_object_mut().unwrap().insert(
-                            "hashes".into(),
-                            json!([{ "alg": "SHA-256", "content": chk }]),
-                        );
-                    }
-                    if let Some(src) = source {
-                        comp.as_object_mut().unwrap().insert(
-                            "externalReferences".into(),
-                            json!([{ "type": "distribution", "url": src }]),
-                        );
-                    }
-                    components.push(comp);
+        && let Some(pkgs) = doc.get("package").and_then(|v| v.as_array())
+    {
+        let mut rows: Vec<(String, String, Option<String>, Option<String>)> = pkgs
+            .iter()
+            .filter_map(|p| {
+                let name = p.get("name")?.as_str()?.to_string();
+                let ver = p.get("version")?.as_str()?.to_string();
+                let source = p.get("source").and_then(|s| s.as_str()).map(str::to_string);
+                let checksum = p
+                    .get("checksum")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string);
+                // Skip the root package itself (no registry source)
+                if source.is_none() && (name == input.app_name || name == "meerkat-stats") {
+                    return None;
                 }
+                Some((name, ver, source, checksum))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (name, ver, source, checksum) in rows {
+            let purl = format!("pkg:cargo/{name}@{ver}");
+            if !seen_refs.insert(purl.clone()) {
+                continue;
             }
+            direct_refs.push(purl.clone());
+            let mut comp = json!({
+                "type": "library",
+                "bom-ref": purl,
+                "name": name,
+                "version": ver,
+                "purl": purl,
+            });
+            if let Some(chk) = checksum {
+                comp.as_object_mut().unwrap().insert(
+                    "hashes".into(),
+                    json!([{ "alg": "SHA-256", "content": chk }]),
+                );
+            }
+            if let Some(src) = source {
+                comp.as_object_mut().unwrap().insert(
+                    "externalReferences".into(),
+                    json!([{ "type": "distribution", "url": src }]),
+                );
+            }
+            components.push(comp);
+        }
+    }
 
     let mut props: Vec<Value> = Vec::new();
     if let Some(bn) = input.binary_name {
@@ -576,7 +592,9 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
     let seed = format!(
         "{}#{}",
         me_purl,
-        input.binary_sha256.unwrap_or(input.commit.unwrap_or("source"))
+        input
+            .binary_sha256
+            .unwrap_or(input.commit.unwrap_or("source"))
     );
 
     json!({

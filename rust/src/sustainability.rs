@@ -69,7 +69,9 @@ pub fn parse_git_chaoss_log(all_log: &str, now_ts: i64) -> (u32, u32, u32) {
         let mut parts = line.splitn(2, '\t');
         let Some(ts_str) = parts.next() else { continue };
         let Some(email) = parts.next() else { continue };
-        let Ok(ts) = ts_str.trim().parse::<i64>() else { continue };
+        let Ok(ts) = ts_str.trim().parse::<i64>() else {
+            continue;
+        };
         let key = email.trim().to_lowercase();
         if key.is_empty() {
             continue;
@@ -196,8 +198,7 @@ fn compute_libyears(root_dir: &Path, fetcher: &dyn HttpFetcher) -> (f64, u32, u3
                     .get("published_at")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
-                let Ok(dt) =
-                    DateTime::parse_from_rfc3339(pub_str).map(|d| d.with_timezone(&Utc))
+                let Ok(dt) = DateTime::parse_from_rfc3339(pub_str).map(|d| d.with_timezone(&Utc))
                 else {
                     continue;
                 };
@@ -320,9 +321,7 @@ pub fn evaluate_fair4rs(
     let has_doi = cfg
         .map(|c| !c.dois.is_empty() || !c.zenodo.is_empty())
         .unwrap_or(false);
-    let has_swhid = git_health
-        .map(|g| !g.swhid.is_empty())
-        .unwrap_or(false);
+    let has_swhid = git_health.map(|g| !g.swhid.is_empty()).unwrap_or(false);
     let pid_detail = match (has_doi, has_swhid) {
         (true, true) => "DOI + Software Heritage SWHID present".into(),
         (true, false) => "DOI configured in meerkat.toml / citations.toml".into(),
@@ -373,9 +372,7 @@ pub fn evaluate_fair4rs(
     });
 
     // FRSM-04: Clear open-source SPDX license
-    let license = git_health
-        .map(|g| g.license.as_str())
-        .unwrap_or("");
+    let license = git_health.map(|g| g.license.as_str()).unwrap_or("");
     let has_license_file = ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]
         .iter()
         .any(|f| root_dir.join(f).exists());

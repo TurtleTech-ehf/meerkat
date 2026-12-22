@@ -166,17 +166,19 @@ fn format_project_clause(c: &UpstreamContribution) -> String {
         details.push(format!("{} {noun}", format_commas(c.reviewed_prs)));
     }
     if let Some(rank) = c.rank_label()
-        && c.contributor_rank <= 5 {
-            details.push(rank);
-        }
+        && c.contributor_rank <= 5
+    {
+        details.push(rank);
+    }
     if let Some(top_pkg) = c.packages.iter().max_by_key(|p| p.downloads)
-        && top_pkg.downloads >= 10_000 {
-            details.push(format!(
-                "{} {} downloads",
-                format_commas(top_pkg.downloads),
-                top_pkg.registry
-            ));
-        }
+        && top_pkg.downloads >= 10_000
+    {
+        details.push(format!(
+            "{} {} downloads",
+            format_commas(top_pkg.downloads),
+            top_pkg.registry
+        ));
+    }
     if details.is_empty() {
         target
     } else {
@@ -263,7 +265,10 @@ pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
     );
 
     if !snap.contributor.summary.is_empty() {
-        format!("{}\n\n{first_sentence} {second_sentence}\n", snap.contributor.summary)
+        format!(
+            "{}\n\n{first_sentence} {second_sentence}\n",
+            snap.contributor.summary
+        )
     } else {
         format!("{first_sentence} {second_sentence}\n")
     }
@@ -312,7 +317,11 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 
     for c in &rows {
         let proj = if !c.repo_url.is_empty() {
-            format!(r"\meerkatHref{{{}}}{{{}}}", c.repo_url, escape_latex(&c.name))
+            format!(
+                r"\meerkatHref{{{}}}{{{}}}",
+                c.repo_url,
+                escape_latex(&c.name)
+            )
         } else {
             escape_latex(&c.name)
         };
@@ -365,7 +374,11 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 
     for c in &rows {
         let proj = if !c.repo_url.is_empty() {
-            format!(r"\meerkatHref{{{}}}{{\textbf{{{}}}}}", c.repo_url, escape_latex(&c.name))
+            format!(
+                r"\meerkatHref{{{}}}{{\textbf{{{}}}}}",
+                c.repo_url,
+                escape_latex(&c.name)
+            )
         } else {
             format!(r"\textbf{{{}}}", escape_latex(&c.name))
         };
@@ -445,16 +458,28 @@ pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         lines.push(format!("    name: \"{}\",", escape_typst(&c.name)));
         lines.push(format!("    repo: \"{}\",", escape_typst(&c.repo)));
         lines.push(format!("    repo_url: \"{}\",", escape_typst(&c.repo_url)));
-        lines.push(format!("    role: \"{}\",", escape_typst(&c.display_role())));
+        lines.push(format!(
+            "    role: \"{}\",",
+            escape_typst(&c.display_role())
+        ));
         lines.push(format!("    area: \"{}\",", escape_typst(&c.area)));
         lines.push(format!("    merged_prs: {},", c.merged_prs));
         lines.push(format!("    reviewed_prs: {},", c.reviewed_prs));
         lines.push(format!("    commits: {},", c.commits));
         lines.push(format!("    contributor_rank: {},", c.contributor_rank));
         lines.push(format!("    stars: {},", c.stars));
-        lines.push(format!("    ecosystem_downloads: {},", c.ecosystem_downloads));
-        lines.push(format!("    merged_prs_url: \"{}\",", escape_typst(&c.merged_prs_url)));
-        lines.push(format!("    reviewed_prs_url: \"{}\",", escape_typst(&c.reviewed_prs_url)));
+        lines.push(format!(
+            "    ecosystem_downloads: {},",
+            c.ecosystem_downloads
+        ));
+        lines.push(format!(
+            "    merged_prs_url: \"{}\",",
+            escape_typst(&c.merged_prs_url)
+        ));
+        lines.push(format!(
+            "    reviewed_prs_url: \"{}\",",
+            escape_typst(&c.reviewed_prs_url)
+        ));
         lines.push(format!("    reach: \"{}\",", escape_typst(&reach)));
         lines.push("  ),".into());
     }
@@ -509,13 +534,13 @@ pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> St
 
     let mut lines = Vec::new();
     if opts.include_header {
-        lines.extend([
-            "* Contributions to Other Projects".into(),
-            String::new(),
-        ]);
+        lines.extend(["* Contributions to Other Projects".into(), String::new()]);
     }
     let scope_note = if truncated {
-        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
+        format!(
+            "{full_count} upstream open-source projects (top {} listed below)",
+            rows.len()
+        )
     } else {
         format!("{} upstream open-source projects", rows.len())
     };
@@ -590,13 +615,13 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
 
     let mut lines = Vec::new();
     if opts.include_header {
-        lines.extend([
-            "## Contributions to Other Projects".into(),
-            String::new(),
-        ]);
+        lines.extend(["## Contributions to Other Projects".into(), String::new()]);
     }
     let scope_note = if truncated {
-        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
+        format!(
+            "{full_count} upstream open-source projects (top {} listed below)",
+            rows.len()
+        )
     } else {
         format!("{} upstream open-source projects", rows.len())
     };
@@ -624,7 +649,11 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
             format_commas(c.merged_prs)
         };
         let reviewed = if !c.reviewed_prs_url.is_empty() {
-            format!("[{}]({})", format_commas(c.reviewed_prs), c.reviewed_prs_url)
+            format!(
+                "[{}]({})",
+                format_commas(c.reviewed_prs),
+                c.reviewed_prs_url
+            )
         } else {
             format_commas(c.reviewed_prs)
         };
@@ -638,7 +667,11 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
 
     let has_highlights = rows.iter().any(|c| !c.highlights.is_empty());
     if has_highlights {
-        lines.extend([String::new(), "### Selected Highlights".into(), String::new()]);
+        lines.extend([
+            String::new(),
+            "### Selected Highlights".into(),
+            String::new(),
+        ]);
         for c in &rows {
             for hl in &c.highlights {
                 lines.push(format!("- **{}**: {hl}", c.name));
@@ -898,11 +931,7 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
     out
 }
 
-pub fn render_cv(
-    snap: &ContributionsSnapshot,
-    fmt: CvFormat,
-    opts: &CvRenderOptions,
-) -> String {
+pub fn render_cv(snap: &ContributionsSnapshot, fmt: CvFormat, opts: &CvRenderOptions) -> String {
     match fmt {
         CvFormat::Latex => render_cv_latex(snap, opts),
         CvFormat::Typst => render_cv_typst(snap, opts),

@@ -135,12 +135,17 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
         }
     }
     if let Some(ref gh) = stats.github
-        && gh.release_downloads > 0 {
-            rows.push(("GitHub Releases".into(), gh.release_downloads, "#10b981"));
-            sources.push("GitHub Releases API");
-        }
+        && gh.release_downloads > 0
+    {
+        rows.push(("GitHub Releases".into(), gh.release_downloads, "#10b981"));
+        sources.push("GitHub Releases API");
+    }
     if stats.scholarly.zenodo_downloads > 0 {
-        rows.push(("Zenodo Archive".into(), stats.scholarly.zenodo_downloads, "#f59e0b"));
+        rows.push((
+            "Zenodo Archive".into(),
+            stats.scholarly.zenodo_downloads,
+            "#f59e0b",
+        ));
         sources.push("Zenodo API");
     }
 
@@ -155,7 +160,10 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
 
     bar_chart_svg(
         &format!("{proj_name} Cumulative Downloads by Channel"),
-        &format!("Updated {updated} UTC | Total tracked downloads: {}", format_commas(total_dl)),
+        &format!(
+            "Updated {updated} UTC | Total tracked downloads: {}",
+            format_commas(total_dl)
+        ),
         &footer,
         &format!("{proj_name} cumulative downloads by distribution channel"),
         &rows,
@@ -174,7 +182,11 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
 
     let updated = rollup.updated_utc.get(..10).unwrap_or(&rollup.updated_utc);
     let total_dl = rollup.totals.all_downloads;
-    let coverage = format!("{} of {} projects reporting", rows.len(), rollup.projects.len());
+    let coverage = format!(
+        "{} of {} projects reporting",
+        rows.len(),
+        rollup.projects.len()
+    );
     let summary = if rows.is_empty() {
         "No reports available".to_string()
     } else {
@@ -326,10 +338,7 @@ pub fn render_codebase_svg(proj_name: &str, cb: &CodebaseMetrics) -> String {
 
 /// Render a FAIRSECO-style pure SVG radial polygon chart of citing research
 /// fields from OpenAlex (`citing_fields`).
-pub fn render_field_radar_svg(
-    proj_name: &str,
-    fields: &[crate::model::CitationField],
-) -> String {
+pub fn render_field_radar_svg(proj_name: &str, fields: &[crate::model::CitationField]) -> String {
     let top: Vec<_> = fields.iter().filter(|f| f.count > 0).take(8).collect();
     let width = 680usize;
     let height = 380usize;

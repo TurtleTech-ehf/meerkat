@@ -89,9 +89,10 @@ pub fn collect_swhid(repo: &str, prev_swhid: &str, fetcher: &dyn HttpFetcher) ->
     );
     if let Some(data) = fetcher.get_json(&url, None)
         && let Some(snap_id) = val_str(data.get("snapshot"))
-            && !snap_id.is_empty() {
-                return format!("swh:1:snp:{snap_id}");
-            }
+        && !snap_id.is_empty()
+    {
+        return format!("swh:1:snp:{snap_id}");
+    }
     prev_swhid.to_string()
 }
 
@@ -104,33 +105,34 @@ pub fn collect_crate(
     let url = format!("https://crates.io/api/v1/crates/{name}");
     let web_url = format!("https://crates.io/crates/{name}");
     if let Some(data) = fetcher.get_json(&url, None)
-        && let Some(c) = data.get("crate") {
-            let latest = val_str(c.get("max_stable_version"))
-                .or_else(|| val_str(c.get("newest_version")))
-                .or_else(|| prev.map(|p| p.latest_version.clone()))
-                .unwrap_or_else(|| "n/a".into());
-            let versions = data
-                .get("versions")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len() as u32)
-                .unwrap_or(0);
-            let mut pm = PackageMetrics {
-                name: name.into(),
-                url: web_url,
-                latest_version: latest,
-                downloads: val_u64(c.get("downloads")),
-                recent_downloads: val_u64(c.get("recent_downloads")),
-                versions,
-                status: CollectorStatus::Ok,
-                fetched_at: now.into(),
-                dependent_packages: prev.map(|p| p.dependent_packages).unwrap_or(0),
-                dependent_repos: prev.map(|p| p.dependent_repos).unwrap_or(0),
-                direct_dependents: prev.map(|p| p.direct_dependents).unwrap_or(0),
-                ..Default::default()
-            };
-            enrich_downstream_impact("crates.io", Some("CARGO"), name, &mut pm, fetcher);
-            return pm;
-        }
+        && let Some(c) = data.get("crate")
+    {
+        let latest = val_str(c.get("max_stable_version"))
+            .or_else(|| val_str(c.get("newest_version")))
+            .or_else(|| prev.map(|p| p.latest_version.clone()))
+            .unwrap_or_else(|| "n/a".into());
+        let versions = data
+            .get("versions")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len() as u32)
+            .unwrap_or(0);
+        let mut pm = PackageMetrics {
+            name: name.into(),
+            url: web_url,
+            latest_version: latest,
+            downloads: val_u64(c.get("downloads")),
+            recent_downloads: val_u64(c.get("recent_downloads")),
+            versions,
+            status: CollectorStatus::Ok,
+            fetched_at: now.into(),
+            dependent_packages: prev.map(|p| p.dependent_packages).unwrap_or(0),
+            dependent_repos: prev.map(|p| p.dependent_repos).unwrap_or(0),
+            direct_dependents: prev.map(|p| p.direct_dependents).unwrap_or(0),
+            ..Default::default()
+        };
+        enrich_downstream_impact("crates.io", Some("CARGO"), name, &mut pm, fetcher);
+        return pm;
+    }
     let mut out = prev.cloned().unwrap_or_default();
     out.name = name.into();
     if out.url.is_empty() {
@@ -178,22 +180,27 @@ pub fn collect_pypi(
     let mut any_ok = false;
 
     if let Some(m) = meta.as_ref()
-        && let Some(info) = m.get("info") {
-            any_ok = true;
-            if let Some(v) = val_str(info.get("version")) {
-                out.latest_version = v;
-            }
-            if let Some(rels) = m.get("releases").and_then(|r| r.as_object()) {
-                out.releases = rels.len() as u32;
-            }
+        && let Some(info) = m.get("info")
+    {
+        any_ok = true;
+        if let Some(v) = val_str(info.get("version")) {
+            out.latest_version = v;
         }
+        if let Some(rels) = m.get("releases").and_then(|r| r.as_object()) {
+            out.releases = rels.len() as u32;
+        }
+    }
     if let Some(r) = recent.as_ref().and_then(|x| x.get("data")) {
         any_ok = true;
         out.last_day = val_u64(r.get("last_day"));
         out.last_week = val_u64(r.get("last_week"));
         out.last_month = val_u64(r.get("last_month"));
     }
-    if let Some(arr) = overall.as_ref().and_then(|x| x.get("data")).and_then(|d| d.as_array()) {
+    if let Some(arr) = overall
+        .as_ref()
+        .and_then(|x| x.get("data"))
+        .and_then(|d| d.as_array())
+    {
         any_ok = true;
         out.downloads = arr
             .iter()
@@ -228,38 +235,40 @@ pub fn collect_conda_forge(
     out.url = format!("https://anaconda.org/conda-forge/{pkg}");
 
     if let Some(d) = data.as_ref()
-        && (d.get("files").is_some() || d.get("latest_version").is_some()) {
-            let files = d.get("files").and_then(|v| v.as_array());
-            let mut ndownloads: u64 = files
-                .map(|arr| arr.iter().map(|f| val_u64(f.get("ndownloads"))).sum())
-                .unwrap_or(0);
-            if ndownloads == 0 {
-                ndownloads = val_u64(d.get("ndownloads"));
-            }
-            out.downloads = ndownloads;
-            if let Some(v) = val_str(d.get("latest_version")) {
-                out.latest_version = v;
-            }
-            if let Some(vers) = d.get("versions").and_then(|v| v.as_array()) {
-                out.versions = vers.len() as u32;
-            }
-            if let Some(arr) = files {
-                let mut plats = BTreeSet::new();
-                for f in arr {
-                    if let Some(s) = f
-                        .get("attrs")
-                        .and_then(|a| a.get("subdir"))
-                        .and_then(|s| s.as_str())
-                        && !s.is_empty() {
-                            plats.insert(s.to_string());
-                        }
-                }
-                out.platforms = plats.into_iter().collect();
-            }
-            out.status = CollectorStatus::Ok;
-            out.fetched_at = now.into();
-            return out;
+        && (d.get("files").is_some() || d.get("latest_version").is_some())
+    {
+        let files = d.get("files").and_then(|v| v.as_array());
+        let mut ndownloads: u64 = files
+            .map(|arr| arr.iter().map(|f| val_u64(f.get("ndownloads"))).sum())
+            .unwrap_or(0);
+        if ndownloads == 0 {
+            ndownloads = val_u64(d.get("ndownloads"));
         }
+        out.downloads = ndownloads;
+        if let Some(v) = val_str(d.get("latest_version")) {
+            out.latest_version = v;
+        }
+        if let Some(vers) = d.get("versions").and_then(|v| v.as_array()) {
+            out.versions = vers.len() as u32;
+        }
+        if let Some(arr) = files {
+            let mut plats = BTreeSet::new();
+            for f in arr {
+                if let Some(s) = f
+                    .get("attrs")
+                    .and_then(|a| a.get("subdir"))
+                    .and_then(|s| s.as_str())
+                    && !s.is_empty()
+                {
+                    plats.insert(s.to_string());
+                }
+            }
+            out.platforms = plats.into_iter().collect();
+        }
+        out.status = CollectorStatus::Ok;
+        out.fetched_at = now.into();
+        return out;
+    }
 
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
@@ -296,12 +305,13 @@ pub fn collect_npm(
         out.latest_version = v;
     }
     if let Some(d) = dl.as_ref()
-        && d.get("downloads").is_some() {
-            any_ok = true;
-            let lm = val_u64(d.get("downloads"));
-            out.last_month = lm;
-            out.downloads = out.downloads.max(lm);
-        }
+        && d.get("downloads").is_some()
+    {
+        any_ok = true;
+        let lm = val_u64(d.get("downloads"));
+        out.last_month = lm;
+        out.downloads = out.downloads.max(lm);
+    }
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
@@ -328,7 +338,11 @@ pub fn collect_cran(
     out.url = format!("https://cran.r-project.org/package={pkg}");
     let mut any_ok = false;
 
-    if let Some(first) = month.as_ref().and_then(|m| m.as_array()).and_then(|a| a.first()) {
+    if let Some(first) = month
+        .as_ref()
+        .and_then(|m| m.as_array())
+        .and_then(|a| a.first())
+    {
         any_ok = true;
         let lm = val_u64(first.get("downloads"));
         out.last_month = lm;
@@ -382,13 +396,14 @@ pub fn collect_github(
     let mut any_ok = false;
 
     if let Some(m) = meta.as_ref()
-        && m.get("stargazers_count").is_some() {
-            any_ok = true;
-            out.stars = val_u64(m.get("stargazers_count"));
-            out.forks = val_u64(m.get("forks_count"));
-            out.watchers = val_u64(m.get("subscribers_count"));
-            out.open_issues = val_u64(m.get("open_issues_count")) as u32;
-        }
+        && m.get("stargazers_count").is_some()
+    {
+        any_ok = true;
+        out.stars = val_u64(m.get("stargazers_count"));
+        out.forks = val_u64(m.get("forks_count"));
+        out.watchers = val_u64(m.get("subscribers_count"));
+        out.open_issues = val_u64(m.get("open_issues_count")) as u32;
+    }
     if let Some(rels) = releases.as_ref().and_then(|r| r.as_array()) {
         any_ok = true;
         out.release_count = rels.len() as u32;
@@ -677,7 +692,10 @@ pub fn collect_antics(
 
     let (api_url, default_dash_url) = if cfg.mode == "dashboard" {
         (
-            format!("{}/api/d/{}?period={}", cfg.api_base, cfg.share_token, cfg.period),
+            format!(
+                "{}/api/d/{}?period={}",
+                cfg.api_base, cfg.share_token, cfg.period
+            ),
             format!("{}/d/{}", cfg.api_base, cfg.share_token),
         )
     } else {

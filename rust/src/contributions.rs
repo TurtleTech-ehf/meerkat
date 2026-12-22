@@ -117,9 +117,7 @@ pub fn github_merged_prs_url(repo: &str, handle: &str) -> String {
 }
 
 pub fn github_reviewed_prs_url(repo: &str, handle: &str) -> String {
-    format!(
-        "https://github.com/{repo}/pulls?q=is%3Apr+reviewed-by%3A{handle}+-author%3A{handle}"
-    )
+    format!("https://github.com/{repo}/pulls?q=is%3Apr+reviewed-by%3A{handle}+-author%3A{handle}")
 }
 
 pub fn passes_discovery_threshold(
@@ -521,8 +519,8 @@ pub fn collect_upstream_contribution(
                 .get("items")
                 .and_then(|v| v.as_array())
                 .and_then(|a| a.first())
-                && let Some(ts) = val_str(first.get("closed_at"))
-                    .or_else(|| val_str(first.get("updated_at")))
+                && let Some(ts) =
+                    val_str(first.get("closed_at")).or_else(|| val_str(first.get("updated_at")))
                 && !ts.is_empty()
             {
                 out.latest_merged_utc = ts;
@@ -583,14 +581,17 @@ fn build_discovered_specs(
         .into_iter()
         .map(|repo| {
             let short = repo.rsplit('/').next().unwrap_or(&repo).to_string();
-            let name = if short_counts.get(&short.to_lowercase()).copied().unwrap_or(0) > 1 {
+            let name = if short_counts
+                .get(&short.to_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1
+            {
                 repo.clone()
             } else {
                 short
             };
-            let slug = repo
-                .to_lowercase()
-                .replace(['/', '_', ' '], "-");
+            let slug = repo.to_lowercase().replace(['/', '_', ' '], "-");
             ContributionSpec {
                 name,
                 slug,
@@ -689,7 +690,11 @@ fn discover_via_graphql(
                 let Some(repo) = entry.get("repository") else {
                     continue;
                 };
-                if repo.get("isPrivate").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if repo
+                    .get("isPrivate")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     continue;
                 }
                 let Some(slug) = val_str(repo.get("nameWithOwner")) else {
@@ -848,10 +853,7 @@ pub fn compute_contributions_totals(items: &[UpstreamContribution]) -> Contribut
         .iter()
         .filter(|c| matches!(c.status, CollectorStatus::Ok | CollectorStatus::Cached))
         .count() as u32;
-    let maintainer_count = items
-        .iter()
-        .filter(|c| c.is_maintainer_role())
-        .count() as u32;
+    let maintainer_count = items.iter().filter(|c| c.is_maintainer_role()).count() as u32;
 
     ContributionsTotals {
         project_count: items.len() as u32,
@@ -1059,8 +1061,7 @@ pub fn run_contributions(
             "prose" => render_cv(&snap, CvFormat::Prose, &CvRenderOptions::default()),
             _ => render_contributions_page(cfg, &snap),
         };
-        fs::write(&page_abs, content)
-            .with_context(|| format!("writing {}", page_abs.display()))?;
+        fs::write(&page_abs, content).with_context(|| format!("writing {}", page_abs.display()))?;
     }
 
     write_cv_outputs(&snap, &cfg.cv, &cfg.root_dir)?;

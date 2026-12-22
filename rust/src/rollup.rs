@@ -19,9 +19,7 @@ use crate::model::{
 };
 use crate::render::render_rollup_page;
 use crate::svg::{render_contributions_svg, render_rollup_svg};
-use crate::wire::{
-    decode_rollup_packed, decode_snapshot_packed, encode_rollup_packed,
-};
+use crate::wire::{decode_rollup_packed, decode_snapshot_packed, encode_rollup_packed};
 
 fn fetch_project_snapshot(
     pref: &RollupProjectRef,
@@ -31,23 +29,26 @@ fn fetch_project_snapshot(
     // Prefer Cap'n Proto packed binary when configured, falling back to JSON
     if !pref.stats_capnp_url.is_empty()
         && let Some(bytes) = fetcher.get_bytes(&pref.stats_capnp_url, None)
-            && let Ok(snap) = decode_snapshot_packed(&bytes) {
-                return Some(snap);
-            }
+        && let Ok(snap) = decode_snapshot_packed(&bytes)
+    {
+        return Some(snap);
+    }
     if let Some(val) = fetcher.get_json(&pref.stats_json_url, None)
-        && let Ok(snap) = serde_json::from_value::<StatsSnapshot>(val) {
-            return Some(snap);
-        }
+        && let Ok(snap) = serde_json::from_value::<StatsSnapshot>(val)
+    {
+        return Some(snap);
+    }
     if let Some(lm) = local_map
         && let Some(lp) = lm.get(&pref.slug)
-            && let Ok(bytes) = fs::read(lp) {
-                if let Ok(snap) = decode_snapshot_packed(&bytes) {
-                    return Some(snap);
-                }
-                if let Ok(snap) = serde_json::from_slice::<StatsSnapshot>(&bytes) {
-                    return Some(snap);
-                }
-            }
+        && let Ok(bytes) = fs::read(lp)
+    {
+        if let Ok(snap) = decode_snapshot_packed(&bytes) {
+            return Some(snap);
+        }
+        if let Ok(snap) = serde_json::from_slice::<StatsSnapshot>(&bytes) {
+            return Some(snap);
+        }
+    }
     None
 }
 
@@ -190,7 +191,10 @@ pub fn run_rollup(
 
     let totals = RollupTotals {
         project_count: rows.len() as u32,
-        ok_count: rows.iter().filter(|r| r.status == CollectorStatus::Ok).count() as u32,
+        ok_count: rows
+            .iter()
+            .filter(|r| r.status == CollectorStatus::Ok)
+            .count() as u32,
         all_downloads: rows.iter().map(|r| r.all_downloads).sum(),
         stars: rows.iter().map(|r| r.stars).sum(),
         unique_doi_count: dedup_dois.len() as u32,
@@ -221,24 +225,24 @@ pub fn run_rollup(
         })
         .unwrap_or_default();
 
-    let (contributor, contributions, contributions_totals) =
-        if let Some(ref prof) = cfg.contributor {
-            if !cfg.contributions.is_empty() || cfg.discovery.enabled {
-                let (items, ctot) = collect_contributions_batch(
-                    prof,
-                    &cfg.contributions,
-                    &cfg.discovery,
-                    &prev_contribs,
-                    &now,
-                    fetcher,
-                );
-                (Some(prof.clone()), items, Some(ctot))
-            } else {
-                (Some(prof.clone()), Vec::new(), None)
-            }
+    let (contributor, contributions, contributions_totals) = if let Some(ref prof) = cfg.contributor
+    {
+        if !cfg.contributions.is_empty() || cfg.discovery.enabled {
+            let (items, ctot) = collect_contributions_batch(
+                prof,
+                &cfg.contributions,
+                &cfg.discovery,
+                &prev_contribs,
+                &now,
+                fetcher,
+            );
+            (Some(prof.clone()), items, Some(ctot))
         } else {
-            (None, Vec::new(), None)
-        };
+            (Some(prof.clone()), Vec::new(), None)
+        }
+    } else {
+        (None, Vec::new(), None)
+    };
 
     let rollup = PortfolioRollup {
         schema_version: 2,
@@ -255,7 +259,10 @@ pub fn run_rollup(
         contributions_totals,
     };
 
-    atomic_write(&json_abs, (serde_json::to_string_pretty(&rollup)? + "\n").as_bytes())?;
+    atomic_write(
+        &json_abs,
+        (serde_json::to_string_pretty(&rollup)? + "\n").as_bytes(),
+    )?;
 
     if let Some(ref cp_abs) = capnp_abs {
         atomic_write(cp_abs, &encode_rollup_packed(&rollup)?)?;

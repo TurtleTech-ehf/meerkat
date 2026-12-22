@@ -242,9 +242,10 @@ enum Commands {
 
 fn ensure_parent(path: &Path) -> Result<()> {
     if let Some(p) = path.parent()
-        && !p.as_os_str().is_empty() {
-            fs::create_dir_all(p)?;
-        }
+        && !p.as_os_str().is_empty()
+    {
+        fs::create_dir_all(p)?;
+    }
     Ok(())
 }
 
@@ -275,13 +276,20 @@ fn main() -> Result<()> {
                 format_commas(stats.totals.citations),
             );
         }
-        Commands::Rollup { manifest, local_map } => {
+        Commands::Rollup {
+            manifest,
+            local_map,
+        } => {
             let cfg = load_rollup_config(&manifest)?;
             let lmap: Option<HashMap<String, PathBuf>> = match local_map {
                 Some(p) => {
                     let raw: HashMap<String, String> =
                         serde_json::from_str(&fs::read_to_string(&p)?)?;
-                    Some(raw.into_iter().map(|(k, v)| (k, PathBuf::from(v))).collect())
+                    Some(
+                        raw.into_iter()
+                            .map(|(k, v)| (k, PathBuf::from(v)))
+                            .collect(),
+                    )
                 }
                 None => None,
             };
@@ -329,8 +337,7 @@ fn main() -> Result<()> {
             max_items,
             min_prs,
         } => {
-            let bytes =
-                fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let bytes = fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let is_json = bytes
                 .iter()
                 .find(|b| !b.is_ascii_whitespace())
@@ -524,7 +531,10 @@ fn main() -> Result<()> {
                     );
                 }
             } else {
-                bail!("{} is not a recognized packed Meerkat Cap'n Proto message", file.display());
+                bail!(
+                    "{} is not a recognized packed Meerkat Cap'n Proto message",
+                    file.display()
+                );
             }
         }
         Commands::Convert {
@@ -541,26 +551,39 @@ fn main() -> Result<()> {
                     if val.get("contributions").is_some() && val.get("rollup").is_none() {
                         let csnap: ContributionsSnapshot = serde_json::from_value(val)?;
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_contributions_packed(&csnap)?,
-                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                            WireFormat::CapnpFlat => {
+                                bail!("CapnpFlat conversion is only supported for StatsSnapshot")
+                            }
                         }
                     } else if val.get("rollup").is_some() {
                         let rollup: PortfolioRollup = serde_json::from_value(val)?;
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_rollup_packed(&rollup)?,
-                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                            WireFormat::CapnpFlat => {
+                                bail!("CapnpFlat conversion is only supported for StatsSnapshot")
+                            }
                         }
                     } else if val.get("project").is_some() {
                         let snap: StatsSnapshot = serde_json::from_value(val)?;
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&snap)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
                             WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
                         }
                     } else {
-                        bail!("{} is not a recognized Meerkat JSON snapshot (expected StatsSnapshot, ContributionsSnapshot, or PortfolioRollup)", input.display());
+                        bail!(
+                            "{} is not a recognized Meerkat JSON snapshot (expected StatsSnapshot, ContributionsSnapshot, or PortfolioRollup)",
+                            input.display()
+                        );
                     }
                 }
                 WireFormat::CapnpPacked => {
@@ -569,7 +592,9 @@ fn main() -> Result<()> {
                         .filter(|s| !s.project.name.is_empty() || !s.project.slug.is_empty())
                     {
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&snap)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
                             WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
                         }
@@ -578,24 +603,37 @@ fn main() -> Result<()> {
                         .filter(|c| !c.contributor.handle.is_empty() || !c.contributions.is_empty())
                     {
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&csnap)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_contributions_packed(&csnap)?,
-                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                            WireFormat::CapnpFlat => {
+                                bail!("CapnpFlat conversion is only supported for StatsSnapshot")
+                            }
                         }
                     } else if let Ok(rollup) = decode_rollup_packed(&bytes) {
                         match to {
-                            WireFormat::Json => (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes(),
+                            WireFormat::Json => {
+                                (serde_json::to_string_pretty(&rollup)? + "\n").into_bytes()
+                            }
                             WireFormat::CapnpPacked => encode_rollup_packed(&rollup)?,
-                            WireFormat::CapnpFlat => bail!("CapnpFlat conversion is only supported for StatsSnapshot"),
+                            WireFormat::CapnpFlat => {
+                                bail!("CapnpFlat conversion is only supported for StatsSnapshot")
+                            }
                         }
                     } else {
-                        bail!("{} is not a recognized packed Meerkat Cap'n Proto message", input.display());
+                        bail!(
+                            "{} is not a recognized packed Meerkat Cap'n Proto message",
+                            input.display()
+                        );
                     }
                 }
                 WireFormat::CapnpFlat => {
                     let snap = decode_snapshot_unpacked(&bytes)?;
                     match to {
-                        WireFormat::Json => (serde_json::to_string_pretty(&snap)? + "\n").into_bytes(),
+                        WireFormat::Json => {
+                            (serde_json::to_string_pretty(&snap)? + "\n").into_bytes()
+                        }
                         WireFormat::CapnpPacked => encode_snapshot_packed(&snap)?,
                         WireFormat::CapnpFlat => encode_snapshot_unpacked(&snap)?,
                     }
@@ -621,7 +659,11 @@ fn main() -> Result<()> {
             ensure_parent(&out)?;
             match lang {
                 CiteLang::Cpp => {
-                    let ns = if namespace.is_empty() { None } else { Some(namespace.as_str()) };
+                    let ns = if namespace.is_empty() {
+                        None
+                    } else {
+                        Some(namespace.as_str())
+                    };
                     fs::write(&out, generate_cpp_header(&cfg, ns))?;
                 }
                 CiteLang::Rust => {
@@ -685,10 +727,7 @@ fn main() -> Result<()> {
             );
             for item in &report.checks {
                 let badge = if item.passed { "[PASS]" } else { "[MISS]" };
-                println!(
-                    "  {badge} {} ({}): {}",
-                    item.id, item.label, item.detail
-                );
+                println!("  {badge} {} ({}): {}", item.id, item.label, item.detail);
             }
             if let Some(jp) = json {
                 ensure_parent(&jp)?;
@@ -704,7 +743,8 @@ fn main() -> Result<()> {
             repo,
             license,
         } => {
-            let (mut proj_cfg, cites) = if config.file_name().and_then(|s| s.to_str()) == Some("meerkat.toml")
+            let (mut proj_cfg, cites) = if config.file_name().and_then(|s| s.to_str())
+                == Some("meerkat.toml")
                 || load_project_config(&config).is_ok()
             {
                 let p = load_project_config(&config)?;
@@ -789,13 +829,7 @@ fn main() -> Result<()> {
             }
             if let Some(p) = codemeta {
                 ensure_parent(&p)?;
-                let cm = export_codemeta_json(
-                    &proj_cfg,
-                    cites.as_ref(),
-                    gh.as_ref(),
-                    None,
-                    ver,
-                );
+                let cm = export_codemeta_json(&proj_cfg, cites.as_ref(), gh.as_ref(), None, ver);
                 fs::write(&p, serde_json::to_string_pretty(&cm)? + "\n")?;
                 println!("Wrote codemeta.json -> {}", p.display());
             }
@@ -845,11 +879,9 @@ fn main() -> Result<()> {
             let lock_text = fs::read_to_string(&lockfile).ok();
             let (bin_name, bin_sha) = match binary {
                 Some(ref bp) => {
-                    let bytes = fs::read(bp).with_context(|| format!("reading {}", bp.display()))?;
-                    let fname = bp
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .map(str::to_string);
+                    let bytes =
+                        fs::read(bp).with_context(|| format!("reading {}", bp.display()))?;
+                    let fname = bp.file_name().and_then(|s| s.to_str()).map(str::to_string);
                     (fname, Some(sha256_hex(&bytes)))
                 }
                 None => (None, None),

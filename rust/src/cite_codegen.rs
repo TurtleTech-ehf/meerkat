@@ -606,7 +606,10 @@ pub fn check_citations(
         let open = e.bibtex.matches('{').count();
         let close = e.bibtex.matches('}').count();
         if open != close {
-            errors.push(format!("{}: unbalanced BibTeX braces ({open} '{{' vs {close} '}}')", e.key));
+            errors.push(format!(
+                "{}: unbalanced BibTeX braces ({open} '{{' vs {close} '}}')",
+                e.key
+            ));
         }
         if !e.doi.is_empty() {
             if !doi_re.is_match(&e.doi) {

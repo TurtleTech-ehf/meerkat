@@ -238,10 +238,7 @@ fn str_field(table: &toml::Table, key: &str) -> String {
 }
 
 fn bool_field(table: &toml::Table, key: &str, default: bool) -> bool {
-    table
-        .get(key)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default)
+    table.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
 fn str_list(table: &toml::Table, key: &str) -> Result<Vec<String>> {
@@ -264,8 +261,8 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading citations config {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let meta = raw
@@ -312,9 +309,17 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     let raw_entries = raw
         .get("entries")
         .and_then(|v| v.as_array())
-        .with_context(|| format!("{}: at least one [[entries]] item is required", path.display()))?;
+        .with_context(|| {
+            format!(
+                "{}: at least one [[entries]] item is required",
+                path.display()
+            )
+        })?;
     if raw_entries.is_empty() {
-        bail!("{}: at least one [[entries]] item is required", path.display());
+        bail!(
+            "{}: at least one [[entries]] item is required",
+            path.display()
+        );
     }
 
     let mut seen_keys = HashSet::new();
@@ -370,10 +375,10 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     if !path.exists() {
         bail!("config not found: {}", path.display());
     }
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("reading config {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let text =
+        fs::read_to_string(path).with_context(|| format!("reading config {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -423,19 +428,20 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     let mut dois = Vec::new();
     let mut seen_dois = HashSet::new();
     if let Some(ref cf) = citations_file
-        && cf.exists() {
-            let cit_cfg = load_citations_config(cf)?;
-            for entry in cit_cfg.entries {
-                if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
-                    dois.push(DoiSpec {
-                        doi: entry.doi,
-                        label: entry.label,
-                        kind: "paper".to_string(),
-                        own: true,
-                    });
-                }
+        && cf.exists()
+    {
+        let cit_cfg = load_citations_config(cf)?;
+        for entry in cit_cfg.entries {
+            if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
+                dois.push(DoiSpec {
+                    doi: entry.doi,
+                    label: entry.label,
+                    kind: "paper".to_string(),
+                    own: true,
+                });
             }
         }
+    }
 
     if let Some(arr) = schol.get("dois").and_then(|v| v.as_array()) {
         for item in arr {
@@ -550,7 +556,10 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
             if m.is_empty() { "dashboard".into() } else { m }
         };
         if mode != "dashboard" && mode != "share" {
-            bail!("{}: [antics].mode must be 'dashboard' or 'share'", path.display());
+            bail!(
+                "{}: [antics].mode must be 'dashboard' or 'share'",
+                path.display()
+            );
         }
         let embed = bool_field(tbl, "embed", false);
         let widget_url = str_field(tbl, "widget_url");
@@ -783,7 +792,10 @@ fn parse_cv_outputs(raw: &toml::Table) -> CvOutputsConfig {
     }
 }
 
-fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> Result<DiscoveryConfig> {
+fn parse_discovery_table(
+    tbl: &toml::Table,
+    fallback: Option<&toml::Table>,
+) -> Result<DiscoveryConfig> {
     let get_val = |keys: &[&str]| -> Option<&toml::Value> {
         for k in keys {
             if let Some(v) = tbl.get(*k) {
@@ -813,7 +825,13 @@ fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> R
         .unwrap_or(1);
     let since_year = get_val(&["since_year"])
         .and_then(|v| v.as_integer())
-        .and_then(|n| if (2008..=2100).contains(&n) { Some(n as u32) } else { None });
+        .and_then(|n| {
+            if (2008..=2100).contains(&n) {
+                Some(n as u32)
+            } else {
+                None
+            }
+        });
     let max_discovered = get_val(&["max_discovered", "max_repos"])
         .and_then(|v| v.as_integer())
         .map(|n| n.max(0) as usize)
@@ -825,14 +843,16 @@ fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> R
 
     let mut exclude_owners = str_list(tbl, "exclude_owners")?;
     if exclude_owners.is_empty()
-        && let Some(fb) = fallback {
-            exclude_owners = str_list(fb, "exclude_owners")?;
-        }
+        && let Some(fb) = fallback
+    {
+        exclude_owners = str_list(fb, "exclude_owners")?;
+    }
     let mut exclude_repos = str_list(tbl, "exclude_repos")?;
     if exclude_repos.is_empty()
-        && let Some(fb) = fallback {
-            exclude_repos = str_list(fb, "exclude_repos")?;
-        }
+        && let Some(fb) = fallback
+    {
+        exclude_repos = str_list(fb, "exclude_repos")?;
+    }
 
     Ok(DiscoveryConfig {
         enabled,
@@ -904,11 +924,19 @@ fn parse_contributions_list(raw: &toml::Table, path: &Path) -> Result<Vec<Contri
         };
         let forge = {
             let f = str_field(tbl, "forge");
-            if f.is_empty() { "github".into() } else { f.to_lowercase() }
+            if f.is_empty() {
+                "github".into()
+            } else {
+                f.to_lowercase()
+            }
         };
         let role = {
             let r = str_field(tbl, "role");
-            if r.is_empty() { "contributor".into() } else { r }
+            if r.is_empty() {
+                "contributor".into()
+            } else {
+                r
+            }
         };
         out.push(ContributionSpec {
             name,
@@ -937,8 +965,8 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading contributions manifest {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -984,7 +1012,16 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
     };
     if !matches!(
         format.as_str(),
-        "hugo" | "myst" | "org" | "mkdocs" | "json" | "latex" | "typst" | "json-resume" | "html" | "prose"
+        "hugo"
+            | "myst"
+            | "org"
+            | "mkdocs"
+            | "json"
+            | "latex"
+            | "typst"
+            | "json-resume"
+            | "html"
+            | "prose"
     ) {
         bail!(
             "{}: [output].format must be one of 'hugo', 'myst', 'org', 'mkdocs', 'json', 'latex', 'typst', 'json-resume', 'html', 'prose'",
@@ -1037,8 +1074,8 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading rollup manifest {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1108,9 +1145,17 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
     let raw_projects = raw
         .get("projects")
         .and_then(|v| v.as_array())
-        .with_context(|| format!("{}: at least one [[projects]] entry is required", path.display()))?;
+        .with_context(|| {
+            format!(
+                "{}: at least one [[projects]] entry is required",
+                path.display()
+            )
+        })?;
     if raw_projects.is_empty() {
-        bail!("{}: at least one [[projects]] entry is required", path.display());
+        bail!(
+            "{}: at least one [[projects]] entry is required",
+            path.display()
+        );
     }
 
     let mut projects = Vec::with_capacity(raw_projects.len());

@@ -182,13 +182,11 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
             &snap.pypi,
         );
         write_package_list(
-            root.reborrow().init_conda_forge(snap.conda_forge.len() as u32),
+            root.reborrow()
+                .init_conda_forge(snap.conda_forge.len() as u32),
             &snap.conda_forge,
         );
-        write_package_list(
-            root.reborrow().init_npm(snap.npm.len() as u32),
-            &snap.npm,
-        );
+        write_package_list(root.reborrow().init_npm(snap.npm.len() as u32), &snap.npm);
         write_package_list(
             root.reborrow().init_cran(snap.cran.len() as u32),
             &snap.cran,
@@ -240,7 +238,9 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                 }
             }
             {
-                let mut zens = sch.reborrow().init_zenodo(snap.scholarly.zenodo.len() as u32);
+                let mut zens = sch
+                    .reborrow()
+                    .init_zenodo(snap.scholarly.zenodo.len() as u32);
                 for (i, z) in snap.scholarly.zenodo.iter().enumerate() {
                     let mut b = zens.reborrow().get(i as u32);
                     b.set_record_id(&z.record_id);
@@ -291,7 +291,8 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                     &a.top_sources,
                 );
                 write_breakdown_list(
-                    ant.reborrow().init_top_countries(a.top_countries.len() as u32),
+                    ant.reborrow()
+                        .init_top_countries(a.top_countries.len() as u32),
                     &a.top_countries,
                 );
             } else {
@@ -300,7 +301,9 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
         }
 
         {
-            let mut ecos = root.reborrow().init_ecosystems(snap.ecosystems.len() as u32);
+            let mut ecos = root
+                .reborrow()
+                .init_ecosystems(snap.ecosystems.len() as u32);
             for (i, e) in snap.ecosystems.iter().enumerate() {
                 let mut b = ecos.reborrow().get(i as u32);
                 b.set_channel(&e.channel);
@@ -433,9 +436,7 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
     message
 }
 
-fn read_snapshot_reader(
-    root: meerkat_capnp::stats_snapshot::Reader<'_>,
-) -> Result<StatsSnapshot> {
+fn read_snapshot_reader(root: meerkat_capnp::stats_snapshot::Reader<'_>) -> Result<StatsSnapshot> {
     let p = root.get_project()?;
     let project = ProjectMeta {
         name: text_or_empty(p.get_name())?,

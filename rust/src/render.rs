@@ -28,7 +28,10 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             info.versions
         );
         if info.dependent_packages > 0 {
-            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+            notes.push_str(&format!(
+                ", {} dependents",
+                format_commas(info.dependent_packages)
+            ));
         }
         rows.push(ChannelRow {
             channel: "crates.io".into(),
@@ -50,7 +53,10 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             info.releases
         );
         if info.dependent_packages > 0 {
-            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+            notes.push_str(&format!(
+                ", {} dependents",
+                format_commas(info.dependent_packages)
+            ));
         }
         rows.push(ChannelRow {
             channel: "PyPI".into(),
@@ -304,22 +310,20 @@ fn render_sustainability_fair_org(
             ));
         }
         if let Some(g) = gh
-            && !g.swhid.is_empty() {
-                lines.push(format!(
-                    "| Software Heritage Archive | ={}= | archive.softwareheritage.org |",
-                    g.swhid
-                ));
-            }
+            && !g.swhid.is_empty()
+        {
+            lines.push(format!(
+                "| Software Heritage Archive | ={}= | archive.softwareheritage.org |",
+                g.swhid
+            ));
+        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {
             lines.push(String::new());
         }
         lines.extend([
-            format!(
-                "* FAIR4RS Readiness ({}/{})",
-                f.passed_count, f.total_count
-            ),
+            format!("* FAIR4RS Readiness ({}/{})", f.passed_count, f.total_count),
             String::new(),
             "| Check | Status | Detail |".into(),
             "|-------+--------+--------|".into(),
@@ -369,12 +373,13 @@ fn render_sustainability_fair_md(
             ));
         }
         if let Some(g) = gh
-            && !g.swhid.is_empty() {
-                lines.push(format!(
-                    "| Software Heritage Archive | `{}` | archive.softwareheritage.org |",
-                    g.swhid
-                ));
-            }
+            && !g.swhid.is_empty()
+        {
+            lines.push(format!(
+                "| Software Heritage Archive | `{}` | archive.softwareheritage.org |",
+                g.swhid
+            ));
+        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {
@@ -539,7 +544,10 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         )
     };
 
-    let mut lines = vec!["#+OPTIONS: author:nil".into(), format!("#+TITLE: {}", out.title)];
+    let mut lines = vec![
+        "#+OPTIONS: author:nil".into(),
+        format!("#+TITLE: {}", out.title),
+    ];
     if !out.author.is_empty() {
         lines.push(format!("#+AUTHOR: {}", out.author));
     }
@@ -996,7 +1004,11 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
     };
 
     let mut lines = if org {
-        vec!["#+OPTIONS: author:nil".into(), format!("#+TITLE: {}", cfg.title), String::new()]
+        vec![
+            "#+OPTIONS: author:nil".into(),
+            format!("#+TITLE: {}", cfg.title),
+            String::new(),
+        ]
     } else if cfg.format == "hugo" {
         let desc = if cfg.description.is_empty() {
             &cfg.title
@@ -1005,9 +1017,18 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
         };
         vec![
             "---".into(),
-            format!("title: {}", serde_json::to_string(&cfg.title).unwrap_or_default()),
-            format!("date: {}", serde_json::to_string(updated).unwrap_or_default()),
-            format!("description: {}", serde_json::to_string(desc).unwrap_or_default()),
+            format!(
+                "title: {}",
+                serde_json::to_string(&cfg.title).unwrap_or_default()
+            ),
+            format!(
+                "date: {}",
+                serde_json::to_string(updated).unwrap_or_default()
+            ),
+            format!(
+                "description: {}",
+                serde_json::to_string(desc).unwrap_or_default()
+            ),
             "---".into(),
             String::new(),
         ]
@@ -1040,7 +1061,11 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
             ]);
         }
         let sloc_part = if tot.total_code > 0 {
-            format!(" / {} SLOC across {} files", format_commas(tot.total_code), format_commas(tot.total_files as u64))
+            format!(
+                " / {} SLOC across {} files",
+                format_commas(tot.total_code),
+                format_commas(tot.total_files as u64)
+            )
         } else {
             String::new()
         };
@@ -1174,9 +1199,18 @@ pub fn render_contributions_page(
         };
         vec![
             "---".into(),
-            format!("title: {}", serde_json::to_string(&cfg.title).unwrap_or_default()),
-            format!("date: {}", serde_json::to_string(updated).unwrap_or_default()),
-            format!("description: {}", serde_json::to_string(desc).unwrap_or_default()),
+            format!(
+                "title: {}",
+                serde_json::to_string(&cfg.title).unwrap_or_default()
+            ),
+            format!(
+                "date: {}",
+                serde_json::to_string(updated).unwrap_or_default()
+            ),
+            format!(
+                "description: {}",
+                serde_json::to_string(desc).unwrap_or_default()
+            ),
             "---".into(),
             String::new(),
         ]
@@ -1262,9 +1296,17 @@ pub fn render_citing_page(cfg: &CitationManifest, fmt: &str) -> String {
                 } else {
                     &e.trigger
                 };
-                lines.push(format!("| {} | {trig} | {} | {doi_col} |", e.label, e.citation));
+                lines.push(format!(
+                    "| {} | {trig} | {} | {doi_col} |",
+                    e.label, e.citation
+                ));
             }
-            lines.extend([String::new(), "* Full BibTeX Registry".into(), String::new(), "#+begin_src bibtex".into()]);
+            lines.extend([
+                String::new(),
+                "* Full BibTeX Registry".into(),
+                String::new(),
+                "#+begin_src bibtex".into(),
+            ]);
             for e in &cfg.entries {
                 lines.push(e.bibtex.clone());
                 lines.push(String::new());
@@ -1323,9 +1365,17 @@ pub fn render_citing_page(cfg: &CitationManifest, fmt: &str) -> String {
             } else {
                 &e.trigger
             };
-            lines.push(format!("| {} | {trig} | {} | {doi_col} |", e.label, e.citation));
+            lines.push(format!(
+                "| {} | {trig} | {} | {doi_col} |",
+                e.label, e.citation
+            ));
         }
-        lines.extend([String::new(), "## Full BibTeX Registry".into(), String::new(), "```bibtex".into()]);
+        lines.extend([
+            String::new(),
+            "## Full BibTeX Registry".into(),
+            String::new(),
+            "```bibtex".into(),
+        ]);
         for e in &cfg.entries {
             lines.push(e.bibtex.clone());
             lines.push(String::new());
