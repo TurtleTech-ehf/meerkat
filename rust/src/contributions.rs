@@ -48,6 +48,7 @@ const GRAPHQL_BATCH_SIZE: usize = 10;
 const CONTRIBUTOR_PAGES: usize = 5;
 /// GitHub returns at most this many repositories for one kind of contribution in one year.
 const REPOSITORIES_PER_YEAR: usize = 100;
+const GITHUB_LAUNCH_YEAR: u32 = 2008;
 
 const CREATED_AT_QUERY: &str = r#"
 query($login: String!) {
@@ -674,9 +675,12 @@ fn discover_via_graphql(
         .get(..4)
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or_else(|| Utc::now().format("%Y").to_string().parse().unwrap_or(2026));
+    if end_year < GITHUB_LAUNCH_YEAR {
+        return None;
+    }
 
     let start_year = if let Some(y) = discovery.since_year {
-        y.clamp(2008, end_year)
+        y.clamp(GITHUB_LAUNCH_YEAR, end_year)
     } else {
         let body = json!({
             "query": CREATED_AT_QUERY,
@@ -691,7 +695,7 @@ fn discover_via_graphql(
             .get(..4)
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(2016)
-            .clamp(2008, end_year)
+            .clamp(GITHUB_LAUNCH_YEAR, end_year)
     };
 
     let mut found: BTreeMap<String, String> = BTreeMap::new();
@@ -1498,6 +1502,25 @@ mod tests {
         ] {
             let kept = collect(search(unfinished.clone()));
             assert_eq!(kept, ["acme/merges", "acme/reviews"], "{unfinished}");
+        }
+    }
+
+    #[test]
+    fn a_date_before_github_existed_finds_nothing() {
+        let fetcher = Replies::new(vec![(
+            "createdAt",
+            json!({ "data": { "user": { "createdAt": "2012-03-04T00:00:00Z" } } }),
+        )]);
+        let before = "1999-12-31T23:59:59Z";
+        for since_year in [None, Some(2015)] {
+            let discovery = DiscoveryConfig {
+                enabled: true,
+                since_year,
+                ..Default::default()
+            };
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), &[], &discovery, &[], before, &fetcher);
+            assert!(rows.is_empty());
         }
     }
 
