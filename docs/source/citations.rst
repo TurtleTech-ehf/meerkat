@@ -20,6 +20,11 @@ Code Generation
    meerkat codegen-cite --config citations.toml --lang rust --out src/citations.rs
    meerkat codegen-cite --config citations.toml --lang python --out src/pkg/_citations.py
 
+The C++ namespace (``--namespace``, by default ``<slug>_cite``) and the enum
+names made from the entry keys have to be identifiers, and ``bibtex_filename`` a
+plain file name, because the generated code writes it into the directory of a
+run. ``codegen-cite`` refuses a manifest that does not meet this.
+
 Runtime Guarantees
 ------------------
 

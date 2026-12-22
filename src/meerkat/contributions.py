@@ -5,17 +5,23 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-from html import escape
+import sys
 from pathlib import Path
-from typing import Any
-from urllib.parse import quote_plus
+from typing import Any, Callable, NamedTuple
+from urllib.parse import quote, quote_plus
 
 from meerkat.collectors import (
+    _count,
+    _ok,
+    _table,
+    _tables,
+    _update,
     collect_conda_forge,
     collect_cran,
     collect_crate,
     collect_npm,
     collect_pypi,
+    is_github_slug,
 )
 from meerkat.config import (
     ContributionsConfig,
@@ -24,11 +30,27 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
+from meerkat.files import atomic_write_text, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
+from meerkat.markup import Markup, html, latex, latex_url, link_target, one_line, typst
 from meerkat.svg import render_contributions_svg
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 GRAPHQL_BATCH_SIZE = 10
+# GitHub links only the first 500 author addresses of a repository to accounts and lists nobody
+# past them.
+CONTRIBUTOR_PAGES = 5
+# GitHub returns at most this many repositories for one kind of contribution in one year.
+REPOSITORIES_PER_YEAR = 100
+
+# Registry, manifest key, collector and the counter its rows show.
+_REGISTRIES: tuple[tuple[str, str, Callable[..., dict[str, Any]], str], ...] = (
+    ("crates.io", "crates", collect_crate, "downloads"),
+    ("PyPI", "pypi", collect_pypi, "downloads"),
+    ("conda-forge", "conda_forge", collect_conda_forge, "downloads"),
+    ("npm", "npm", collect_npm, "last_month"),
+    ("CRAN", "cran", collect_cran, "last_month"),
+)
 
 _CREATED_AT_QUERY = """
 query($login: String!) {
@@ -46,14 +68,12 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
       pullRequestReviewContributionsByRepository(maxRepositories: 100) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
     }
@@ -72,12 +92,12 @@ def _github_headers() -> dict[str, str]:
 
 def github_merged_prs_url(repo: str, handle: str) -> str:
     q = quote_plus(f"is:pr is:merged author:{handle}")
-    return f"https://github.com/{repo}/pulls?q={q}"
+    return f"https://github.com/{quote(repo)}/pulls?q={q}"
 
 
 def github_reviewed_prs_url(repo: str, handle: str) -> str:
     q = quote_plus(f"is:pr reviewed-by:{handle} -author:{handle}")
-    return f"https://github.com/{repo}/pulls?q={q}"
+    return f"https://github.com/{quote(repo)}/pulls?q={q}"
 
 
 def is_maintainer_role(role: str) -> bool:
@@ -92,6 +112,39 @@ def display_role(entry: dict[str, Any]) -> str:
     return f"{base} ({area})" if area else base
 
 
+def _linked_fields(row: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The name and the counts of a project, each with its address.
+
+    The counts of other forges have none.
+    """
+    return (
+        (str(row["name"]), row["repo_url"]),
+        (f"{int(row['merged_prs']):,}", row["merged_prs_url"]),
+        (f"{int(row['reviewed_prs']):,}", row["reviewed_prs_url"]),
+    )
+
+
+def table_row(page: Markup, row: dict[str, Any], reach: str) -> str:
+    """One project in the contributions table of a page."""
+    name, merged, reviewed = (
+        page.link(label, url) or page.text(label) for label, url in _linked_fields(row)
+    )
+    return (
+        f"| {name} | {page.cell(display_role(row))} | {merged} | {reviewed} | "
+        f"{int(row['stars']):,} | {page.cell(reach)} |"
+    )
+
+
+def _by_activity(row: dict[str, Any]) -> tuple[int, int, int, str]:
+    """Sort key: the most merged pull requests first, then reviews, stars and the name."""
+    return (
+        -int(row["merged_prs"]),
+        -int(row["reviewed_prs"]),
+        -int(row["stars"]),
+        str(row["name"]).casefold(),
+    )
+
+
 def passes_discovery_threshold(
     merged_prs: int,
     reviewed_prs: int,
@@ -104,94 +157,70 @@ def passes_discovery_threshold(
     return ok_merged or ok_reviewed
 
 
-def _collect_packages(spec: ContributionSpec, now: str, fetcher: JsonFetcher) -> list[dict[str, Any]]:
+def _collect_packages(
+    spec: ContributionSpec,
+    prev: dict[str, Any],
+    now: str,
+    fetcher: JsonFetcher,
+) -> list[dict[str, Any]]:
+    published = {
+        (str(row.get("registry")), str(row.get("name"))): row
+        for row in _tables(prev.get("packages"))
+    }
     packages: list[dict[str, Any]] = []
-    for name in spec.crates:
-        info = collect_crate(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "crates.io",
-                "name": name,
-                "url": info.get("url", f"https://crates.io/crates/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": int(info.get("dependent_packages", 0)),
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.pypi:
-        info = collect_pypi(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "PyPI",
-                "name": name,
-                "url": info.get("url", f"https://pypi.org/project/{name}/"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.conda_forge:
-        info = collect_conda_forge(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "conda-forge",
-                "name": name,
-                "url": info.get("url", f"https://anaconda.org/conda-forge/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("downloads", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.npm:
-        info = collect_npm(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "npm",
-                "name": name,
-                "url": info.get("url", f"https://www.npmjs.com/package/{name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("last_month", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
-    for name in spec.cran:
-        info = collect_cran(name, {}, now, fetcher=fetcher)
-        packages.append(
-            {
-                "registry": "CRAN",
-                "name": name,
-                "url": info.get("url", f"https://cran.r-project.org/package={name}"),
-                "latest_version": str(info.get("latest_version", "n/a")),
-                "downloads": int(info.get("last_month", 0)),
-                "dependent_packages": 0,
-                "status": str(info.get("status", "ok")),
-            }
-        )
+    for registry, key, collect, shown in _REGISTRIES:
+        for name in getattr(spec, key):
+            before = dict(published.get((registry, name), {}))
+            if before:
+                before["downloads"] = before[shown] = _count(before.get("downloads")) or 0
+            info = collect(name, before, now, fetcher=fetcher)
+            packages.append(
+                {
+                    "registry": registry,
+                    "name": name,
+                    "url": info["url"],
+                    "latest_version": str(info["latest_version"]),
+                    "downloads": info[shown],
+                    "dependent_packages": _count(info.get("dependent_packages")) or 0,
+                    "status": info["status"],
+                }
+            )
     return packages
 
 
-def _fetch_contributor_rank(
-    repo: str,
+def _update_contributor_rank(
+    row: dict[str, Any],
     handle: str,
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> tuple[int, int, int]:
-    contribs = fetcher(
-        f"https://api.github.com/repos/{repo}/contributors?per_page=100",
-        headers,
-        20,
-    )
-    if not isinstance(contribs, list):
-        return (0, 0, 0)
-    total_contributors = len(contribs)
-    for idx, entry in enumerate(contribs, start=1):
-        if isinstance(entry, dict) and str(entry.get("login", "")).lower() == handle.lower():
-            return (idx, int(entry.get("contributions", 0)), total_contributors)
-    return (0, 0, total_contributors)
+) -> None:
+    """Look up the committer rank and the commit count of ``handle``.
+
+    The list is sorted by commits and read until the handle shows up. A list that cannot be read
+    keeps the last rank.
+    """
+    if not is_github_slug(row["repo"]):
+        return
+    listed = 0
+    for page in range(1, CONTRIBUTOR_PAGES + 1):
+        people = fetcher(
+            f"https://api.github.com/repos/{row['repo']}/contributors?per_page=100&page={page}",
+            headers,
+            20,
+        )
+        if not isinstance(people, list):
+            return
+        for above, person in enumerate(people):
+            if str(_table(person).get("login") or "").lower() == handle.lower():
+                row["contributor_rank"] = listed + above + 1
+                row["total_contributors"] = listed + len(people)
+                _update(row, "commits", person.get("contributions"))
+                return
+        listed += len(people)
+        if len(people) < 100:
+            break
+    row["contributor_rank"] = 0
+    row["total_contributors"] = listed
 
 
 def _build_discovered_specs(
@@ -220,39 +249,56 @@ def _build_discovered_specs(
                 repo=repo,
                 forge="github",
                 role="contributor",
-                track_rank=False,
             )
         )
     return out
 
 
+class _Discovered(NamedTuple):
+    """What a discovery came across, and which kinds of contribution it went through to the end."""
+
+    repos: list[str]
+    merged_complete: bool
+    reviews_complete: bool
+
+
+def _left_out(
+    handle: str, curated_repos: set[str], discovery: DiscoveryConfig
+) -> Callable[[str], bool]:
+    """What discovery skips: the contributor's own, the curated and the excluded repositories."""
+    owners = {handle.lower(), *(owner.lower() for owner in discovery.exclude_owners)}
+    repos = curated_repos | {repo.lower() for repo in discovery.exclude_repos}
+
+    def left_out(repo: str) -> bool:
+        return repo.lower() in repos or repo.lower().split("/", 1)[0] in owners
+
+    return left_out
+
+
 def _discover_via_graphql(
     handle: str,
     discovery: DiscoveryConfig,
-    curated_repos: set[str],
-    excl_owners: set[str],
-    excl_repos: set[str],
+    left_out: Callable[[str], bool],
     now: str,
     headers: dict[str, str],
     poster: JsonPoster,
-) -> list[str] | None:
+) -> _Discovered | None:
     try:
         end_year = int(now[:4])
     except ValueError:
         end_year = dt.datetime.now(dt.timezone.utc).year
 
+    def ask(query: str, variables: dict[str, str]) -> tuple[dict[str, Any], bool]:
+        """The user in the reply, and whether the reply is free of errors and so complete."""
+        body = {"query": query, "variables": {"login": handle} | variables}
+        reply = _table(poster(GITHUB_GRAPHQL_URL, body, headers, 30))
+        return _table(_table(reply.get("data")).get("user")), not reply.get("errors")
+
     if discovery.since_year is not None:
         start_year = max(2008, min(discovery.since_year, end_year))
     else:
-        resp = poster(
-            GITHUB_GRAPHQL_URL,
-            {"query": _CREATED_AT_QUERY, "variables": {"login": handle}},
-            headers,
-            30,
-        )
-        if not isinstance(resp, dict):
-            return None
-        created = ((resp.get("data") or {}).get("user") or {}).get("createdAt")
+        user, _ = ask(_CREATED_AT_QUERY, {})
+        created = user.get("createdAt")
         if not isinstance(created, str) or len(created) < 4:
             return None
         try:
@@ -260,110 +306,102 @@ def _discover_via_graphql(
         except ValueError:
             start_year = 2016
 
-    handle_lc = handle.lower()
     found: dict[str, str] = {}
+    complete = {
+        "pullRequestContributionsByRepository": True,
+        "pullRequestReviewContributionsByRepository": True,
+    }
     any_year_ok = False
 
     for year in range(start_year, end_year + 1):
-        resp = poster(
-            GITHUB_GRAPHQL_URL,
-            {
-                "query": _CONTRIBUTIONS_COLLECTION_QUERY,
-                "variables": {
-                    "login": handle,
-                    "from": f"{year}-01-01T00:00:00Z",
-                    "to": f"{year}-12-31T23:59:59Z",
-                },
-            },
-            headers,
-            30,
-        )
-        if not isinstance(resp, dict):
+        span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
+        user, whole = ask(_CONTRIBUTIONS_COLLECTION_QUERY, span)
+        kinds = user.get("contributionsCollection")
+        if not isinstance(kinds, dict):
             if not any_year_ok:
                 return None
-            continue
-        cc = ((resp.get("data") or {}).get("user") or {}).get("contributionsCollection")
-        if not isinstance(cc, dict):
-            if not any_year_ok:
-                return None
+            complete = dict.fromkeys(complete, False)
             continue
         any_year_ok = True
 
-        for key in (
-            "pullRequestContributionsByRepository",
-            "pullRequestReviewContributionsByRepository",
-        ):
-            entries = cc.get(key)
-            if not isinstance(entries, list):
-                continue
-            for entry in entries:
-                repo = entry.get("repository") if isinstance(entry, dict) else None
-                if not isinstance(repo, dict) or repo.get("isPrivate"):
-                    continue
-                slug = str(repo.get("nameWithOwner") or "").strip()
-                if not slug or "/" not in slug:
-                    continue
-                slug_lc = slug.lower()
-                owner_lc = str((repo.get("owner") or {}).get("login") or slug.split("/", 1)[0]).lower()
-                if (
-                    owner_lc == handle_lc
-                    or slug_lc in curated_repos
-                    or owner_lc in excl_owners
-                    or slug_lc in excl_repos
-                ):
-                    continue
-                found.setdefault(slug_lc, slug)
+        for key in complete:
+            entries = kinds.get(key)
+            if not whole or not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
+                complete[key] = False
+            for entry in _tables(entries):
+                repo = _table(entry.get("repository"))
+                slug = str(repo.get("nameWithOwner") or "")
+                # A token may see private repositories. Publish only what GitHub calls public.
+                if repo.get("isPrivate") is False and is_github_slug(slug) and not left_out(slug):
+                    found.setdefault(slug.lower(), slug)
 
     if not any_year_ok:
         return None
-    return [found[k] for k in sorted(found)]
+    return _Discovered([found[k] for k in sorted(found)], *complete.values())
 
 
 def _discover_via_rest(
     handle: str,
-    curated_repos: set[str],
-    excl_owners: set[str],
-    excl_repos: set[str],
+    left_out: Callable[[str], bool],
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> list[str]:
+) -> _Discovered:
     counts: dict[str, int] = {}
-    handle_lc = handle.lower()
+    seen = 0
+    merged_complete = False
+    q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle} is:public")
     for page in range(1, 4):
-        q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle}")
-        data = fetcher(
-            f"https://api.github.com/search/issues?q={q}&sort=updated&order=desc&per_page=100&page={page}",
-            headers,
-            20,
+        data = _table(
+            fetcher(
+                f"https://api.github.com/search/issues?q={q}&sort=updated&order=desc&per_page=100&page={page}",
+                headers,
+                20,
+            )
         )
-        if not isinstance(data, dict):
-            break
         items = data.get("items")
-        if not isinstance(items, list) or not items:
+        if not isinstance(items, list):
             break
-        for item in items:
-            if not isinstance(item, dict):
-                continue
+        seen += len(items)
+        total = _count(_search_total(data))
+        merged_complete = total is not None and seen >= total
+        for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
-            prefix = "https://api.github.com/repos/"
-            if not repo_api.startswith(prefix):
-                continue
-            slug = repo_api[len(prefix) :]
-            slug_lc = slug.lower()
-            owner_lc = slug_lc.split("/", 1)[0]
-            if (
-                owner_lc == handle_lc
-                or slug_lc in curated_repos
-                or owner_lc in excl_owners
-                or slug_lc in excl_repos
-            ):
-                continue
-            counts[slug] = counts.get(slug, 0) + 1
+            slug = repo_api.removeprefix("https://api.github.com/repos/")
+            if slug != repo_api and not left_out(slug):
+                counts[slug] = counts.get(slug, 0) + 1
         if len(items) < 100:
             break
 
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [slug for slug, _ in ranked]
+    # This search covers authored pull requests only.
+    return _Discovered([slug for slug, _ in ranked], merged_complete, reviews_complete=False)
+
+
+def _out_of_sight(
+    seen: _Discovered,
+    left_out: Callable[[str], bool],
+    published: dict[str, dict[str, Any]],
+) -> list[str]:
+    """The published projects that a discovery could not have come across."""
+    known = {repo.lower() for repo in seen.repos}
+    kept: list[str] = []
+    for row in published.values():
+        repo = str(row.get("repo") or "")
+        complete = seen.merged_complete if _count(row.get("merged_prs")) else seen.reviews_complete
+        if not complete and is_github_slug(repo) and repo.lower() not in known and not left_out(repo):
+            kept.append(repo)
+    return kept
+
+
+class _Batch(NamedTuple):
+    """What one lookup says about many repositories.
+
+    The keys are the names that were asked for, and every name is in lowercase.
+    """
+
+    numbers: dict[str, dict[str, Any]]
+    # The current names of the repositories that were renamed or transferred.
+    moved: dict[str, str]
 
 
 def _batch_fetch_github_graphql(
@@ -371,8 +409,12 @@ def _batch_fetch_github_graphql(
     handle: str,
     headers: dict[str, str],
     poster: JsonPoster,
-) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
+) -> _Batch:
+    """Look up many repositories at once.
+
+    A repository has no numbers unless all of them arrived, so the REST lookup can answer for it.
+    """
+    out = _Batch({}, {})
     if not repos or not handle:
         return out
 
@@ -381,7 +423,7 @@ def _batch_fetch_github_graphql(
         parts: list[str] = []
         valid: list[tuple[int, str]] = []
         for i, slug in enumerate(chunk):
-            if "/" not in slug:
+            if not is_github_slug(slug):
                 continue
             owner, name = slug.split("/", 1)
             q_merged = json.dumps(
@@ -390,6 +432,7 @@ def _batch_fetch_github_graphql(
             q_rev = json.dumps(f"repo:{slug} is:pr reviewed-by:{handle} -author:{handle}")
             parts.append(
                 f"  r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n"
+                "    nameWithOwner\n"
                 "    url\n"
                 "    stargazerCount\n"
                 "    forkCount\n"
@@ -419,194 +462,185 @@ def _batch_fetch_github_graphql(
                 break
             continue
 
+        paths = [error.get("path") for error in _tables(resp.get("errors"))]
+        if not all(isinstance(path, list) and path for path in paths):
+            # An error without a path is about the whole reply, as when GitHub cuts a query short.
+            continue
+        failed = {str(path[0]) for path in paths}
         for i, slug in valid:
-            r_obj = data.get(f"r{i}")
-            m_obj = data.get(f"m{i}")
-            v_obj = data.get(f"v{i}")
-            if not any(isinstance(x, dict) for x in (r_obj, m_obj, v_obj)):
+            aliases = (f"r{i}", f"m{i}", f"v{i}")
+            repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
+            current = str(repo.get("nameWithOwner") or "").lower()
+            if is_github_slug(current) and current != slug.lower():
+                # A search finds nothing under a former name, unlike the lookup of a repository.
+                out.moved[slug.lower()] = current
                 continue
-            r_dict = r_obj if isinstance(r_obj, dict) else {}
-            m_dict = m_obj if isinstance(m_obj, dict) else {}
-            v_dict = v_obj if isinstance(v_obj, dict) else {}
-            nodes = m_dict.get("nodes") if isinstance(m_dict.get("nodes"), list) else []
-            latest = ""
-            if nodes and isinstance(nodes[0], dict):
-                latest = str(nodes[0].get("mergedAt") or nodes[0].get("updatedAt") or "")
-            lang_obj = r_dict.get("primaryLanguage")
-            out[slug.lower()] = {
-                "repo_url": str(r_dict.get("url") or f"https://github.com/{slug}"),
-                "stars": int(r_dict.get("stargazerCount") or 0),
-                "forks": int(r_dict.get("forkCount") or 0),
-                "primary_language": str(lang_obj.get("name") or "") if isinstance(lang_obj, dict) else "",
-                "merged_prs": int(m_dict.get("issueCount") or 0),
-                "reviewed_prs": int(v_dict.get("issueCount") or 0),
-                "latest_merged_utc": latest,
+            numbers = {
+                "stars": _count(repo.get("stargazerCount")),
+                "forks": _count(repo.get("forkCount")),
+                "merged_prs": _count(merged.get("issueCount")),
+                "reviewed_prs": _count(reviewed.get("issueCount")),
+            }
+            if None in numbers.values() or not failed.isdisjoint(aliases):
+                continue
+            latest = next(iter(_tables(merged.get("nodes"))), {})
+            out.numbers[slug.lower()] = numbers | {
+                "repo_url": str(repo.get("url") or f"https://github.com/{slug}"),
+                "primary_language": str(_table(repo.get("primaryLanguage")).get("name") or ""),
+                "latest_merged_utc": str(latest.get("mergedAt") or latest.get("updatedAt") or ""),
             }
 
     return out
+
+
+def _row_from_spec(spec: ContributionSpec, handle: str, prev: dict[str, Any]) -> dict[str, Any]:
+    """The previous row under what the manifest says today. Its packages are collected anew."""
+    on_github = spec.forge == "github"
+    rank = prev if spec.track_rank else {}
+    return {
+        "name": spec.name,
+        "slug": spec.slug,
+        "repo": spec.repo,
+        "forge": spec.forge,
+        "repo_url": spec.url or (f"https://github.com/{spec.repo}" if on_github else ""),
+        "role": spec.role,
+        "area": spec.area,
+        "note": spec.note,
+        "since": spec.since,
+        "highlights": list(spec.highlights),
+        "merged_prs": _count(prev.get("merged_prs")) or 0,
+        "reviewed_prs": _count(prev.get("reviewed_prs")) or 0,
+        "commits": _count(rank.get("commits")) or 0,
+        "contributor_rank": _count(rank.get("contributor_rank")) or 0,
+        "total_contributors": _count(rank.get("total_contributors")) or 0,
+        "stars": _count(prev.get("stars")) or 0,
+        "forks": _count(prev.get("forks")) or 0,
+        "primary_language": str(prev.get("primary_language") or ""),
+        "ecosystem_downloads": 0,
+        "packages": [],
+        "merged_prs_url": github_merged_prs_url(spec.repo, handle) if on_github else "",
+        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle) if on_github else "",
+        "latest_merged_utc": str(prev.get("latest_merged_utc") or ""),
+    }
+
+
+def _update_packages(
+    row: dict[str, Any],
+    spec: ContributionSpec,
+    prev: dict[str, Any],
+    now: str,
+    fetcher: JsonFetcher,
+) -> bool:
+    """Collect the packages of a row. ``True`` when at least one registry answered."""
+    row["packages"] = _collect_packages(spec, prev, now, fetcher)
+    row["ecosystem_downloads"] = sum(p["downloads"] for p in row["packages"])
+    return any(p["status"] == "ok" for p in row["packages"])
+
+
+def _search_total(reply: dict[str, Any]) -> Any:
+    """The total of a search reply, or ``None`` when GitHub had not seen every match."""
+    return None if reply.get("incomplete_results") else reply.get("total_count")
+
+
+def _read_github(
+    row: dict[str, Any],
+    handle: str,
+    headers: dict[str, str],
+    fetcher: JsonFetcher,
+) -> tuple[bool, str]:
+    """Read the numbers of a repository through the REST API.
+
+    Returns whether all of them arrived, and the name GitHub has for the repository now.
+    """
+    current = row["repo"]
+    if not is_github_slug(current):
+        print(
+            f"[warn] GitHub is not queried: {current!r} is not an owner/name repository",
+            file=sys.stderr,
+        )
+        return False, current
+
+    repo = _table(fetcher(f"https://api.github.com/repos/{current}", headers, 20))
+    has_repo = _update(row, "stars", repo.get("stargazers_count"))
+    if has_repo:
+        # GitHub answers for a former name too, but the searches below do not.
+        full_name = str(repo.get("full_name") or "")
+        current = full_name if is_github_slug(full_name) else current
+        _update(row, "forks", repo.get("forks_count"))
+        row["primary_language"] = str(repo.get("language") or row["primary_language"])
+
+    q_merged = quote_plus(f"repo:{current} is:pr is:merged author:{handle}")
+    merged = _table(
+        fetcher(
+            f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
+            headers,
+            20,
+        )
+    )
+    has_merged = _update(row, "merged_prs", _search_total(merged))
+    if has_merged:
+        latest = next(iter(_tables(merged.get("items"))), {})
+        row["latest_merged_utc"] = str(
+            latest.get("closed_at") or latest.get("updated_at") or row["latest_merged_utc"]
+        )
+
+    q_rev = quote_plus(f"repo:{current} is:pr reviewed-by:{handle} -author:{handle}")
+    reviewed = _table(
+        fetcher(f"https://api.github.com/search/issues?q={q_rev}&per_page=1", headers, 20)
+    )
+    has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
+    measured = has_repo and has_merged and has_reviewed
+    return measured, current
 
 
 def _collect_single_rest(
     spec: ContributionSpec,
     handle: str,
     headers: dict[str, str],
-    prev_map: dict[str, dict[str, Any]],
+    prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
-) -> dict[str, Any]:
-    repo_url = f"https://github.com/{spec.repo}"
-    merged_url = github_merged_prs_url(spec.repo, handle)
-    reviewed_url = github_reviewed_prs_url(spec.repo, handle)
+) -> tuple[dict[str, Any], str]:
+    """The row of a project, and the name its forge has for the repository now.
 
-    repo_data = fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20)
-    q_merged = quote_plus(f"repo:{spec.repo} is:pr is:merged author:{handle}")
-    merged_data = fetcher(
-        f"https://api.github.com/search/issues?q={q_merged}&per_page=1&sort=updated&order=desc",
-        headers,
-        20,
+    The rows of other forges follow their packages.
+    """
+    row = _row_from_spec(spec, handle, prev)
+    on_github = spec.forge == "github"
+    measured, current = (
+        _read_github(row, handle, headers, fetcher) if on_github else (False, spec.repo)
     )
-    q_rev = quote_plus(f"repo:{spec.repo} is:pr reviewed-by:{handle} -author:{handle}")
-    rev_data = fetcher(
-        f"https://api.github.com/search/issues?q={q_rev}&per_page=1",
-        headers,
-        20,
-    )
-
-    any_live = (
-        isinstance(repo_data, dict)
-        or isinstance(merged_data, dict)
-        or isinstance(rev_data, dict)
-    )
-
-    if not any_live:
-        cached = prev_map.get(spec.repo.lower()) or prev_map.get(spec.slug.lower())
-        if isinstance(cached, dict):
-            copy = dict(cached)
-            copy["name"] = spec.name
-            copy["role"] = spec.role
-            copy["area"] = spec.area
-            copy["note"] = spec.note
-            copy["since"] = spec.since
-            copy["highlights"] = list(spec.highlights)
-            copy["merged_prs_url"] = merged_url
-            copy["reviewed_prs_url"] = reviewed_url
-            copy["status"] = "cached"
-            return copy
-        return {
-            "name": spec.name,
-            "slug": spec.slug,
-            "repo": spec.repo,
-            "forge": spec.forge,
-            "repo_url": repo_url,
-            "role": spec.role,
-            "area": spec.area,
-            "note": spec.note,
-            "since": spec.since,
-            "highlights": list(spec.highlights),
-            "merged_prs": 0,
-            "reviewed_prs": 0,
-            "commits": 0,
-            "contributor_rank": 0,
-            "total_contributors": 0,
-            "stars": 0,
-            "forks": 0,
-            "primary_language": "",
-            "ecosystem_downloads": 0,
-            "packages": [],
-            "merged_prs_url": merged_url,
-            "reviewed_prs_url": reviewed_url,
-            "latest_merged_utc": "",
-            "status": "error",
-            "fetched_at": now,
-        }
-
-    stars = int(repo_data.get("stargazers_count", 0)) if isinstance(repo_data, dict) else 0
-    forks = int(repo_data.get("forks_count", 0)) if isinstance(repo_data, dict) else 0
-    primary_language = (
-        str(repo_data.get("language") or "") if isinstance(repo_data, dict) else ""
-    )
-    merged_prs = int(merged_data.get("total_count", 0)) if isinstance(merged_data, dict) else 0
-    reviewed_prs = int(rev_data.get("total_count", 0)) if isinstance(rev_data, dict) else 0
-    latest_merged_utc = ""
-    if isinstance(merged_data, dict):
-        items = merged_data.get("items", [])
-        if isinstance(items, list) and items and isinstance(items[0], dict):
-            latest_merged_utc = str(
-                items[0].get("closed_at") or items[0].get("updated_at") or ""
-            )
-
-    rank, commits, total_contributors = (
-        _fetch_contributor_rank(spec.repo, handle, headers, fetcher)
-        if spec.track_rank
-        else (0, 0, 0)
-    )
-    packages = _collect_packages(spec, now=now, fetcher=fetcher)
-    eco_downloads = sum(int(p.get("downloads", 0)) for p in packages)
-
-    return {
-        "name": spec.name,
-        "slug": spec.slug,
-        "repo": spec.repo,
-        "forge": spec.forge,
-        "repo_url": repo_url,
-        "role": spec.role,
-        "area": spec.area,
-        "note": spec.note,
-        "since": spec.since,
-        "highlights": list(spec.highlights),
-        "merged_prs": merged_prs,
-        "reviewed_prs": reviewed_prs,
-        "commits": commits,
-        "contributor_rank": rank,
-        "total_contributors": total_contributors,
-        "stars": stars,
-        "forks": forks,
-        "primary_language": primary_language,
-        "ecosystem_downloads": eco_downloads,
-        "packages": packages,
-        "merged_prs_url": merged_url,
-        "reviewed_prs_url": reviewed_url,
-        "latest_merged_utc": latest_merged_utc,
-        "status": "ok",
-        "fetched_at": now,
-    }
+    answered = _update_packages(row, spec, prev, now, fetcher)
+    row = _ok(row, now, measured if on_github else answered, prev)
+    if row["status"] == "error" and not on_github and not row["packages"]:
+        # Another forge and no packages: nothing was asked, so nothing failed.
+        row["status"] = "skipped"
+    return row, current
 
 
 def _row_from_graphql(
     spec: ContributionSpec,
     handle: str,
     gql: dict[str, Any],
+    prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
 ) -> dict[str, Any]:
-    packages = _collect_packages(spec, now=now, fetcher=fetcher)
-    eco_downloads = sum(int(p.get("downloads", 0)) for p in packages)
+    row = _row_from_spec(spec, handle, prev)
+    row["repo_url"] = spec.url or gql["repo_url"]
+    for key in ("merged_prs", "reviewed_prs", "stars", "forks"):
+        row[key] = gql[key]
+    for key in ("primary_language", "latest_merged_utc"):
+        row[key] = gql[key] or row[key]
+    _update_packages(row, spec, prev, now, fetcher)
+    return _ok(row, now, True, prev)
+
+
+def contribution_rows(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The rows of a published snapshot or rollup, by repository or, without one, by slug."""
     return {
-        "name": spec.name,
-        "slug": spec.slug,
-        "repo": spec.repo,
-        "forge": spec.forge,
-        "repo_url": gql["repo_url"],
-        "role": spec.role,
-        "area": spec.area,
-        "note": spec.note,
-        "since": spec.since,
-        "highlights": list(spec.highlights),
-        "merged_prs": int(gql["merged_prs"]),
-        "reviewed_prs": int(gql["reviewed_prs"]),
-        "commits": 0,
-        "contributor_rank": 0,
-        "total_contributors": 0,
-        "stars": int(gql["stars"]),
-        "forks": int(gql["forks"]),
-        "primary_language": str(gql["primary_language"]),
-        "ecosystem_downloads": eco_downloads,
-        "packages": packages,
-        "merged_prs_url": github_merged_prs_url(spec.repo, handle),
-        "reviewed_prs_url": github_reviewed_prs_url(spec.repo, handle),
-        "latest_merged_utc": str(gql["latest_merged_utc"]),
-        "status": "ok",
-        "fetched_at": now,
+        str(row.get("repo") or row.get("slug") or "").lower(): row
+        for row in _tables(_table(document).get("contributions"))
     }
 
 
@@ -622,8 +656,14 @@ def collect_upstream_contributions(
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = _github_headers()
     handle = contributor.handle
-    prev_map = previous or {}
+    earlier = previous or {}
     disc = discovery or DiscoveryConfig()
+
+    def published(spec: ContributionSpec) -> dict[str, Any]:
+        # A slug decides only for a row without a repository. Two repositories under one slug are
+        # two projects, and one must not inherit the numbers of the other.
+        by_slug = earlier.get(spec.slug.lower(), {})
+        return earlier.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
 
     effective_poster: JsonPoster | None = poster
     if effective_poster is None and fetcher is fetch_json and "Authorization" in headers:
@@ -631,82 +671,80 @@ def collect_upstream_contributions(
 
     curated_repos = {s.repo.lower() for s in specs if s.repo}
     discovered: list[ContributionSpec] = []
+    kept: list[ContributionSpec] = []
     if disc.enabled and handle:
-        excl_owners = {o.lower() for o in disc.exclude_owners}
-        excl_repos = {r.lower() for r in disc.exclude_repos}
-        candidates: list[str] | None = None
+        left_out = _left_out(handle, curated_repos, disc)
+        seen: _Discovered | None = None
         if effective_poster is not None:
-            candidates = _discover_via_graphql(
-                handle, disc, curated_repos, excl_owners, excl_repos, now, headers, effective_poster
-            )
-        if candidates is None:
-            candidates = _discover_via_rest(
-                handle, curated_repos, excl_owners, excl_repos, headers, fetcher
-            )
+            seen = _discover_via_graphql(handle, disc, left_out, now, headers, effective_poster)
+        if seen is None:
+            seen = _discover_via_rest(handle, left_out, headers, fetcher)
+        candidates = [*seen.repos, *_out_of_sight(seen, left_out, earlier)]
         discovered = _build_discovered_specs(candidates, specs)
+        discovered, kept = discovered[: len(seen.repos)], discovered[len(seen.repos) :]
 
     all_gh_repos = [
-        s.repo for s in (*specs, *discovered) if s.forge == "github" and s.repo
+        s.repo for s in (*specs, *discovered, *kept) if s.forge == "github" and s.repo
     ]
-    gql_map = (
+    batch = (
         _batch_fetch_github_graphql(all_gh_repos, handle, headers, effective_poster)
         if effective_poster is not None
-        else {}
+        else _Batch({}, {})
     )
+
+    # The former and current names of the projects below. A project under both has one row.
+    listed = set(curated_repos)
 
     curated_rows: list[dict[str, Any]] = []
     for spec in specs:
-        gql = gql_map.get(spec.repo.lower()) if spec.forge == "github" else None
+        repo = spec.repo.lower()
+        gql = batch.numbers.get(repo) if spec.forge == "github" else None
         if gql is not None:
-            row = _row_from_graphql(spec, handle, gql, now, fetcher)
-            if spec.track_rank:
-                rk, cm, tot_c = _fetch_contributor_rank(spec.repo, handle, headers, fetcher)
-                row["contributor_rank"] = rk
-                row["commits"] = cm
-                row["total_contributors"] = tot_c
-            curated_rows.append(row)
+            row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            curated_rows.append(
-                _collect_single_rest(spec, handle, headers, prev_map, now, fetcher)
+            row, current = _collect_single_rest(
+                spec, handle, headers, published(spec), now, fetcher
             )
+            listed |= {current.lower(), batch.moved.get(repo, repo)}
+        if spec.forge == "github" and spec.track_rank:
+            _update_contributor_rank(row, handle, headers, fetcher)
+        curated_rows.append(row)
 
     discovered_rows: list[dict[str, Any]] = []
     for spec in discovered:
-        gql = gql_map.get(spec.repo.lower())
+        repo = spec.repo.lower()
+        if repo in listed:
+            continue
+        listed.add(repo)
+        gql = batch.numbers.get(repo)
         if gql is not None:
-            row = _row_from_graphql(spec, handle, gql, now, fetcher)
+            row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row = _collect_single_rest(spec, handle, headers, prev_map, now, fetcher)
-        if passes_discovery_threshold(int(row["merged_prs"]), int(row["reviewed_prs"]), disc):
-            discovered_rows.append(row)
+            row, _ = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+        discovered_rows.append(row)
+    for spec in kept:
+        repo = batch.moved.get(spec.repo.lower(), spec.repo.lower())
+        if repo in listed:
+            continue
+        listed.add(repo)
+        row = _row_from_spec(spec, handle, published(spec))
+        discovered_rows.append(_ok(row, now, False, published(spec)))
 
-    discovered_rows.sort(
-        key=lambda r: (
-            -int(r["merged_prs"]),
-            -int(r["reviewed_prs"]),
-            -int(r["stars"]),
-            str(r["name"]).casefold(),
-        )
-    )
+    discovered_rows = [
+        row
+        for row in discovered_rows
+        if passes_discovery_threshold(row["merged_prs"], row["reviewed_prs"], disc)
+    ]
+    discovered_rows.sort(key=_by_activity)
     if disc.max_discovered > 0 and len(discovered_rows) > disc.max_discovered:
         discovered_rows = discovered_rows[: disc.max_discovered]
 
+    found = {spec.repo for spec in discovered}
     for row in discovered_rows[: disc.track_rank_limit]:
-        if int(row["contributor_rank"]) == 0 and int(row["commits"]) == 0 and row["repo"]:
-            rk, cm, tot_c = _fetch_contributor_rank(str(row["repo"]), handle, headers, fetcher)
-            row["contributor_rank"] = rk
-            row["commits"] = cm
-            row["total_contributors"] = tot_c
+        if row["repo"] in found:
+            _update_contributor_rank(row, handle, headers, fetcher)
 
-    rows = [*curated_rows, *discovered_rows]
-    rows.sort(
-        key=lambda r: (
-            -int(r["merged_prs"]),
-            -int(r["reviewed_prs"]),
-            -int(r["stars"]),
-            str(r["name"]).casefold(),
-        )
-    )
+    rows = sorted([*curated_rows, *discovered_rows], key=_by_activity)
 
     totals = {
         "project_count": len(rows),
@@ -721,30 +759,51 @@ def collect_upstream_contributions(
     return rows, totals
 
 
-def _filter_rows(
-    snapshot: dict[str, Any], max_items: int | None = None, min_prs: int = 0
-) -> list[dict[str, Any]]:
-    rows = [
-        c
-        for c in snapshot.get("contributions", [])
-        if c.get("status") != "error" and int(c.get("merged_prs", 0)) >= min_prs
+class _Selection(NamedTuple):
+    """The projects of a CV and the numbers of its headline."""
+
+    # The projects to show, those with the most merged pull requests first.
+    rows: list[dict[str, Any]]
+    # These count every project with enough merged pull requests, shown or not.
+    project_count: int
+    merged_prs: int
+    reviewed_prs: int
+
+    @property
+    def truncated(self) -> bool:
+        return len(self.rows) < self.project_count
+
+    def scope_note(self) -> str:
+        """What the numbers of an Org or Markdown page cover."""
+        note = f"{self.project_count} upstream projects"
+        return f"{note} (top {len(self.rows)} listed below)" if self.truncated else note
+
+
+def _select(snapshot: dict[str, Any], max_items: int | None, min_prs: int) -> _Selection:
+    passing = [
+        row
+        for row in snapshot.get("contributions", [])
+        if row.get("status") != "error" and int(row["merged_prs"]) >= min_prs
     ]
-    if max_items is not None:
-        rows = rows[:max_items]
-    return rows
-
-
-def _tex_escape(s: str) -> str:
-    return (
-        s.replace("\\", "\\textbackslash{}")
-        .replace("&", "\\&")
-        .replace("%", "\\%")
-        .replace("$", "\\$")
-        .replace("#", "\\#")
-        .replace("_", "\\_")
-        .replace("{", "\\{")
-        .replace("}", "\\}")
+    passing.sort(key=_by_activity)
+    return _Selection(
+        rows=passing if max_items is None else passing[:max_items],
+        project_count=len(passing),
+        merged_prs=sum(int(row["merged_prs"]) for row in passing),
+        reviewed_prs=sum(int(row["reviewed_prs"]) for row in passing),
     )
+
+
+def _latex_link(text: str, url: str) -> str:
+    """``text`` as a link to ``url``, or alone when that is no web address."""
+    target = latex_url(url)
+    return latex(text) if target is None else f"\\href{{{target}}}{{{latex(text)}}}"
+
+
+def _html_link(text: str, url: str) -> str:
+    """``text`` as a link to ``url``, or alone when that is no web address."""
+    target = link_target(url)
+    return html(text) if target is None else f'<a href="{html(target)}">{html(text)}</a>'
 
 
 def _reach_note(c: dict[str, Any]) -> str:
@@ -768,14 +827,13 @@ def render_cv(
     min_prs: int = 0,
 ) -> str:
     """Render a ContributionsSnapshot in any CV/resume format."""
-    rows = _filter_rows(snapshot, max_items=max_items, min_prs=min_prs)
-    tot = snapshot.get("totals", {})
-    full_count = max(int(tot.get("project_count", 0)), len(rows))
-    truncated = len(rows) < full_count
+    cv = _select(snapshot, max_items, min_prs)
+    rows = cv.rows
     prof = snapshot.get("contributor", {})
-    updated = str(snapshot.get("updated_utc", ""))[:10]
+    updated = one_line(str(snapshot.get("updated_utc", ""))[:10])
     handle = str(prof.get("handle", ""))
     name = str(prof.get("name", "")) or handle
+    title = str(snapshot.get("title", "Contributions to Other Projects"))
 
     if fmt == "prose":
         maint = [
@@ -811,40 +869,38 @@ def render_cv(
         if contrib:
             clauses.append("contribute to " + ", ".join(contrib))
         body = "; ".join(clauses) + "." if clauses else ""
-        return (
-            f"{body} Across {full_count} upstream projects (verified {updated} UTC): "
-            f"{int(tot.get('merged_prs', 0)):,} merged pull requests authored and "
-            f"{int(tot.get('reviewed_prs', 0)):,} peer reviews of other contributors' pull requests.\n"
-        ).strip() + "\n"
+        summary = (
+            f"{body} Across {cv.project_count} upstream projects (verified {updated} UTC): "
+            f"{cv.merged_prs:,} merged pull requests authored and "
+            f"{cv.reviewed_prs:,} peer reviews of other contributors' pull requests."
+        )
+        return one_line(summary) + "\n"
 
     if fmt == "latex":
         lines = [
             f"% Generated by meerkat render-cv --format latex ({updated} UTC)",
-            f"% Contributor: {name} (@{handle})",
+            f"% Contributor: {one_line(name)} (@{one_line(handle)})",
             "\\begin{tabular}{llrrrl}",
             "\\hline",
             "\\textbf{Project} & \\textbf{Role} & \\textbf{Merged PRs} & \\textbf{Reviews} & \\textbf{Stars} & \\textbf{Reach} \\\\",
             "\\hline",
         ]
         for c in rows:
+            project, merged, reviewed = (_latex_link(*field) for field in _linked_fields(c))
             lines.append(
-                f"\\href{{{c['repo_url']}}}{{{_tex_escape(str(c['name']))}}} & "
-                f"{_tex_escape(display_role(c))} & "
-                f"\\href{{{c['merged_prs_url']}}}{{{int(c['merged_prs']):,}}} & "
-                f"\\href{{{c['reviewed_prs_url']}}}{{{int(c['reviewed_prs']):,}}} & "
-                f"{int(c['stars']):,} & {_tex_escape(_reach_note(c))} \\\\"
+                f"{project} & {latex(display_role(c))} & {merged} & {reviewed} & "
+                f"{int(c['stars']):,} & {latex(_reach_note(c))} \\\\"
             )
         total_lbl = (
-            f"Total ({full_count} projects; top {len(rows)} shown)"
-            if truncated
-            else f"Total ({len(rows)} projects)"
+            f"Total ({cv.project_count} projects; top {len(rows)} shown)"
+            if cv.truncated
+            else f"Total ({cv.project_count} projects)"
         )
         lines.extend(
             [
                 "\\hline",
                 f"\\textbf{{{total_lbl}}} & & "
-                f"\\textbf{{{int(tot.get('merged_prs', 0)):,}}} & "
-                f"\\textbf{{{int(tot.get('reviewed_prs', 0)):,}}} & & \\\\",
+                f"\\textbf{{{cv.merged_prs:,}}} & \\textbf{{{cv.reviewed_prs:,}}} & & \\\\",
                 "\\hline",
                 "\\end{tabular}",
                 "",
@@ -858,12 +914,15 @@ def render_cv(
             "#let contributions-data = (",
         ]
         for c in rows:
+            # The table below shows a project without a link when its address is empty.
+            url = link_target(c["repo_url"]) or ""
             lines.append(
-                f'  (name: "{c["name"]}", repo: "{c["repo"]}", url: "{c["repo_url"]}", '
-                f'role: "{display_role(c)}", merged_prs: {int(c["merged_prs"])}, '
+                f'  (name: "{typst(str(c["name"]))}", repo: "{typst(str(c["repo"]))}", '
+                f'url: "{typst(url)}", '
+                f'role: "{typst(display_role(c))}", merged_prs: {int(c["merged_prs"])}, '
                 f'reviewed_prs: {int(c["reviewed_prs"])}, stars: {int(c["stars"])}, '
                 f'rank: {int(c.get("contributor_rank", 0))}, '
-                f'reach: "{_reach_note(c)}"),'
+                f'reach: "{typst(_reach_note(c))}"),'
             )
         lines.extend(
             [
@@ -872,7 +931,7 @@ def render_cv(
                 "#let contributions-table(data: contributions-data) = table(",
                 "  columns: (auto, auto, auto, auto, auto, 1fr),",
                 "  [*Project*], [*Role*], [*Merged PRs*], [*Reviews*], [*Stars*], [*Reach*],",
-                "  ..data.map(r => (link(r.url, r.name), r.role, str(r.merged_prs), str(r.reviewed_prs), str(r.stars), r.reach)).flatten()",
+                '  ..data.map(r => (if r.url != "" { link(r.url, r.name) } else { r.name }, r.role, str(r.merged_prs), str(r.reviewed_prs), str(r.stars), r.reach)).flatten()',
                 ")",
                 "",
             ]
@@ -880,54 +939,34 @@ def render_cv(
         return "\n".join(lines)
 
     if fmt == "org":
-        scope_note = (
-            f"{full_count} upstream projects (top {len(rows)} listed below)"
-            if truncated
-            else f"{len(rows)} upstream projects"
-        )
+        page = Markup.ORG
         lines = [
-            f"* {snapshot.get('title', 'Contributions to Other Projects')}",
+            f"* {one_line(title)}",
             "",
-            f"Verified GitHub activity for ={handle}= as of *{updated} UTC*: "
-            f"*{int(tot.get('merged_prs', 0)):,} merged PRs* authored and "
-            f"*{int(tot.get('reviewed_prs', 0)):,} peer reviews* of others' PRs across {scope_note}.",
+            f"Verified GitHub activity for {page.code(f'@{handle}')} as of *{page.text(updated)} UTC*: "
+            f"*{cv.merged_prs:,} merged PRs* authored and "
+            f"*{cv.reviewed_prs:,} peer reviews* of others' PRs across {cv.scope_note()}.",
             "",
             "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
             "|---------+------+------------+------------------+---------------+---------------|",
         ]
-        for c in rows:
-            lines.append(
-                f"| [[{c['repo_url']}][{c['name']}]] | {display_role(c)} | "
-                f"[[{c['merged_prs_url']}][{int(c['merged_prs']):,}]] | "
-                f"[[{c['reviewed_prs_url']}][{int(c['reviewed_prs']):,}]] | "
-                f"{int(c['stars']):,} | {_reach_note(c)} |"
-            )
+        lines.extend(table_row(page, c, _reach_note(c)) for c in rows)
         lines.append("")
         return "\n".join(lines)
 
     if fmt == "markdown":
-        scope_note = (
-            f"{full_count} upstream projects (top {len(rows)} listed below)"
-            if truncated
-            else f"{len(rows)} upstream projects"
-        )
+        page = Markup.MARKDOWN
         lines = [
-            f"## {snapshot.get('title', 'Contributions to Other Projects')}",
+            f"## {one_line(title)}",
             "",
-            f"Verified GitHub activity for `@{handle}` as of **{updated} UTC**: "
-            f"**{int(tot.get('merged_prs', 0)):,} merged PRs** authored and "
-            f"**{int(tot.get('reviewed_prs', 0)):,} peer reviews** of others' PRs across {scope_note}.",
+            f"Verified GitHub activity for {page.code(f'@{handle}')} as of **{page.text(updated)} UTC**: "
+            f"**{cv.merged_prs:,} merged PRs** authored and "
+            f"**{cv.reviewed_prs:,} peer reviews** of others' PRs across {cv.scope_note()}.",
             "",
             "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
             "|---|---|---:|---:|---:|---|",
         ]
-        for c in rows:
-            lines.append(
-                f"| [{c['name']}]({c['repo_url']}) | {display_role(c)} | "
-                f"[{int(c['merged_prs']):,}]({c['merged_prs_url']}) | "
-                f"[{int(c['reviewed_prs']):,}]({c['reviewed_prs_url']}) | "
-                f"{int(c['stars']):,} | {_reach_note(c)} |"
-            )
+        lines.extend(table_row(page, c, _reach_note(c)) for c in rows)
         lines.extend(
             [
                 "",
@@ -940,9 +979,13 @@ def render_cv(
     if fmt == "json-resume":
         projects = []
         for c in rows:
+            merged_url = link_target(c["merged_prs_url"])
+            reviewed_url = link_target(c["reviewed_prs_url"])
             hl = [
-                f"{int(c['merged_prs']):,} merged PRs authored ({c['merged_prs_url']})",
-                f"{int(c['reviewed_prs']):,} peer reviews of others' PRs ({c['reviewed_prs_url']})",
+                f"{int(c['merged_prs']):,} merged PRs authored"
+                + (f" ({merged_url})" if merged_url else ""),
+                f"{int(c['reviewed_prs']):,} peer reviews of others' PRs"
+                + (f" ({reviewed_url})" if reviewed_url else ""),
                 f"Upstream repository reach: {int(c['stars']):,} GitHub stars",
             ]
             if int(c.get("contributor_rank", 0)) > 0:
@@ -956,7 +999,7 @@ def render_cv(
                     "description": c.get("note") or f"Upstream open-source contributions to {c['repo']}",
                     "highlights": hl,
                     "roles": [display_role(c)],
-                    "url": c["repo_url"],
+                    "url": link_target(c["repo_url"]) or "",
                     "type": "open-source",
                 }
             )
@@ -965,7 +1008,7 @@ def render_cv(
                 "$schema": "https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json",
                 "basics": {
                     "name": name,
-                    "url": prof.get("url", ""),
+                    "url": link_target(prof.get("url", "")) or "",
                     "profiles": [
                         {
                             "network": "GitHub",
@@ -982,19 +1025,20 @@ def render_cv(
     if fmt == "html":
         rows_html = []
         for c in rows:
+            project, merged, reviewed = (_html_link(*field) for field in _linked_fields(c))
             rows_html.append(
                 "<tr>"
-                f'<td><a href="{escape(c["repo_url"])}">{escape(str(c["name"]))}</a></td>'
-                f"<td>{escape(display_role(c))}</td>"
-                f'<td class="num"><a href="{escape(c["merged_prs_url"])}">{int(c["merged_prs"]):,}</a></td>'
-                f'<td class="num"><a href="{escape(c["reviewed_prs_url"])}">{int(c["reviewed_prs"]):,}</a></td>'
+                f"<td>{project}</td>"
+                f"<td>{html(display_role(c))}</td>"
+                f'<td class="num">{merged}</td>'
+                f'<td class="num">{reviewed}</td>'
                 f'<td class="num">{int(c["stars"]):,}</td>'
-                f"<td>{escape(_reach_note(c))}</td>"
+                f"<td>{html(_reach_note(c))}</td>"
                 "</tr>"
             )
         return (
             "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<title>{escape(str(snapshot.get('title', 'Contributions')))} — {escape(name)}</title>"
+            f"<title>{html(title)} — {html(name)}</title>"
             "<style>"
             "body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#0f172a}"
             "table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}"
@@ -1002,10 +1046,10 @@ def render_cv(
             ".num{text-align:right;font-family:ui-monospace,monospace}"
             "@media print{body{margin:0;color:#000}a{color:#000;text-decoration:none}}"
             "</style></head><body>"
-            f"<h1>{escape(str(snapshot.get('title', 'Contributions to Other Projects')))}</h1>"
-            f"<p>Verified GitHub activity for <strong>@{escape(handle)}</strong> ({escape(updated)} UTC): "
-            f"<strong>{int(tot.get('merged_prs', 0)):,} merged PRs</strong> authored and "
-            f"<strong>{int(tot.get('reviewed_prs', 0)):,} peer reviews</strong> across {full_count} upstream projects.</p>"
+            f"<h1>{html(title)}</h1>"
+            f"<p>Verified GitHub activity for <strong>@{html(handle)}</strong> ({html(updated)} UTC): "
+            f"<strong>{cv.merged_prs:,} merged PRs</strong> authored and "
+            f"<strong>{cv.reviewed_prs:,} peer reviews</strong> across {cv.project_count} upstream projects.</p>"
             "<table><thead><tr><th>Project</th><th>Role</th><th class=\"num\">Merged PRs</th>"
             "<th class=\"num\">Reviews</th><th class=\"num\">Stars</th><th>Reach</th></tr></thead>"
             f"<tbody>{''.join(rows_html)}</tbody></table>"
@@ -1019,23 +1063,11 @@ def render_cv(
 
 
 def write_cv_outputs(snapshot: dict[str, Any], root_dir: Path, cv_cfg: CvOutputsConfig) -> None:
-    targets = [
-        ("latex", cv_cfg.latex),
-        ("typst", cv_cfg.typst),
-        ("org", cv_cfg.org),
-        ("markdown", cv_cfg.markdown),
-        ("json-resume", cv_cfg.json_resume),
-        ("html", cv_cfg.html),
-        ("prose", cv_cfg.prose),
-    ]
-    for fmt, rel in targets:
-        if rel is None:
-            continue
-        abs_path = root_dir / rel
-        abs_path.parent.mkdir(parents=True, exist_ok=True)
-        abs_path.write_text(
+    """Write every configured CV file, all of them below ``root_dir``."""
+    for fmt, path in cv_cfg.targets():
+        atomic_write_text(
+            inside(root_dir, path),
             render_cv(snapshot, fmt, max_items=cv_cfg.max_items, min_prs=cv_cfg.min_prs),
-            encoding="utf-8",
         )
 
 
@@ -1062,21 +1094,12 @@ def run_contributions(
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
-    prev_map: dict[str, dict[str, Any]] = {}
-    if json_abs.is_file():
-        try:
-            old = json.loads(json_abs.read_text(encoding="utf-8"))
-            for item in old.get("contributions", []):
-                if isinstance(item, dict) and item.get("repo"):
-                    prev_map[str(item["repo"]).lower()] = item
-        except Exception:
-            prev_map = {}
 
     rows, totals = collect_upstream_contributions(
         contributor=cfg.contributor,
         specs=cfg.contributions,
         fetcher=fetcher,
-        previous=prev_map,
+        previous=contribution_rows(read_json_object(json_abs)),
         now_utc=now,
         discovery=cfg.discovery,
         poster=poster,
@@ -1097,20 +1120,15 @@ def run_contributions(
         "totals": totals,
     }
 
-    json_abs.parent.mkdir(parents=True, exist_ok=True)
-    json_abs.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(json_abs, json.dumps(snapshot, indent=2) + "\n")
 
     if cfg.svg_path is not None:
-        svg_abs = cfg.root_dir / cfg.svg_path
-        svg_abs.parent.mkdir(parents=True, exist_ok=True)
-        svg_abs.write_text(render_contributions_svg(snapshot), encoding="utf-8")
+        atomic_write_text(cfg.root_dir / cfg.svg_path, render_contributions_svg(snapshot))
 
     if cfg.page_path is not None and cfg.format != "json":
         from meerkat.render import render_contributions_page
 
-        page_abs = cfg.root_dir / cfg.page_path
-        page_abs.parent.mkdir(parents=True, exist_ok=True)
-        page_abs.write_text(render_contributions_page(cfg, snapshot), encoding="utf-8")
+        atomic_write_text(cfg.root_dir / cfg.page_path, render_contributions_page(cfg, snapshot))
 
     if cfg.cv is not None:
         write_cv_outputs(snapshot, cfg.root_dir, cfg.cv)

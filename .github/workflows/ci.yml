@@ -31,6 +31,19 @@ jobs:
       - name: Run Python test suite (v1 compatibility + codegen smoke tests)
         run: pytest -v
 
+      - name: Write a manifest that needs no network
+        run: |
+          mkdir "$RUNNER_TEMP/demo"
+          printf '[project]\nname = "demo"\n' > "$RUNNER_TEMP/demo/meerkat.toml"
+
+      - name: Run the composite action
+        uses: ./
+        with:
+          config: ${{ runner.temp }}/demo/meerkat.toml
+
+      - name: Check that the action wrote the snapshot
+        run: test -s "$RUNNER_TEMP/demo/docs/source/_static/stats.json"
+
   test-rust-capnp:
     runs-on: ubuntu-latest
     timeout-minutes: 25

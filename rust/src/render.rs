@@ -4,11 +4,13 @@
 
 use crate::config::{ContributionsConfig, ProjectConfig, RollupConfig};
 use crate::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
+use crate::markup::{Markup, html, link_target, one_line, rst_code, rst_text, yaml_string};
 use crate::model::{
     AnticsMetrics, CitationManifest, CodebaseMetrics, CollectorStatus, ContributionsSnapshot,
-    FairnessReport, GitHealthMetrics, PortfolioRollup, StatsSnapshot, SustainabilityMetrics,
+    FairnessReport, GitHealthMetrics, PortfolioRollup, ScholarlyMetrics, StatsSnapshot,
+    SustainabilityMetrics,
 };
-use crate::svg::format_commas;
+use crate::svg::{format_commas, kept_note};
 
 struct ChannelRow {
     channel: String,
@@ -19,7 +21,22 @@ struct ChannelRow {
     notes: String,
 }
 
-fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
+impl ChannelRow {
+    fn line(&self, page: Markup) -> String {
+        let channel = page
+            .link(&self.channel, &self.url)
+            .unwrap_or_else(|| page.cell(&self.channel));
+        format!(
+            "| {channel} | {} | {} | {} | {} |",
+            page.code(&self.artifact),
+            page.code(&self.latest),
+            page.cell(&self.downloads),
+            page.cell(&self.notes)
+        )
+    }
+}
+
+fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
     let mut rows = Vec::new();
     for (name, info) in &stats.crates {
         let mut notes = format!(
@@ -28,7 +45,10 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             info.versions
         );
         if info.dependent_packages > 0 {
-            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+            notes.push_str(&format!(
+                ", {} dependents",
+                format_commas(info.dependent_packages)
+            ));
         }
         rows.push(ChannelRow {
             channel: "crates.io".into(),
@@ -50,7 +70,10 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
             info.releases
         );
         if info.dependent_packages > 0 {
-            notes.push_str(&format!(", {} dependents", format_commas(info.dependent_packages)));
+            notes.push_str(&format!(
+                ", {} dependents",
+                format_commas(info.dependent_packages)
+            ));
         }
         rows.push(ChannelRow {
             channel: "PyPI".into(),
@@ -76,7 +99,7 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
         let notes = if plats.is_empty() {
             format!("{} versions", info.versions)
         } else {
-            format!("{} versions ({plats})", info.versions)
+            format!("{} versions ({})", info.versions, page.text(&plats))
         };
         rows.push(ChannelRow {
             channel: "conda-forge".into(),
@@ -142,6 +165,31 @@ fn channel_rows(stats: &StatsSnapshot) -> Vec<ChannelRow> {
     rows
 }
 
+/// Table rows of the publications and archives.
+fn scholarly_rows(scholarly: &ScholarlyMetrics, page: Markup) -> Vec<String> {
+    let works = scholarly.works.iter().map(|w| {
+        format!(
+            "| {} | {} | {} (Crossref) / {} (OpenAlex) | {} |",
+            page.cell(&w.label),
+            page.doi(&format!("doi:{}", w.doi), &w.doi),
+            format_commas(w.crossref_citations),
+            format_commas(w.openalex_citations),
+            page.cell(&w.kind)
+        )
+    });
+    let archives = scholarly.zenodo.iter().map(|z| {
+        let views = format!("{} unique views {}", format_commas(z.unique_views), z.note);
+        format!(
+            "| {} | {} | {} unique downloads | {} |",
+            page.cell(&z.label),
+            page.doi(&format!("doi:{}", z.doi), &z.doi),
+            format_commas(z.unique_downloads),
+            page.cell(&views)
+        )
+    });
+    works.chain(archives).collect()
+}
+
 fn channel_summary_label(stats: &StatsSnapshot) -> String {
     let mut parts = Vec::new();
     if !stats.crates.is_empty() {
@@ -203,18 +251,18 @@ fn render_codebase_org(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> S
     if let Some(g) = gh {
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: *{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest ={}=), *{}* CI workflow(s){}.",
+            "Repository health: *{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest {}), *{}* CI workflow(s){}.",
             format_commas(g.total_commits),
             format_commas(g.commits_90d as u64),
             format_commas(g.commits_365d as u64),
             g.author_count,
             g.tag_count,
-            g.latest_tag,
+            Markup::Org.code(&g.latest_tag),
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()
             } else {
-                format!(", license ={}= ", g.license)
+                format!(", license {}", Markup::Org.code(&g.license))
             }
         ));
     }
@@ -252,18 +300,18 @@ fn render_codebase_md(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> St
     if let Some(g) = gh {
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: **{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest `{}`), **{}** CI workflow(s){}.",
+            "Repository health: **{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest {}), **{}** CI workflow(s){}.",
             format_commas(g.total_commits),
             format_commas(g.commits_90d as u64),
             format_commas(g.commits_365d as u64),
             g.author_count,
             g.tag_count,
-            g.latest_tag,
+            Markup::Markdown.code(&g.latest_tag),
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()
             } else {
-                format!(", license `{}`", g.license)
+                format!(", license {}", Markup::Markdown.code(&g.license))
             }
         ));
     }
@@ -294,7 +342,8 @@ fn render_sustainability_fair_org(
         if s.openssf_score >= 0.0 {
             lines.push(format!(
                 "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
-                s.openssf_score, s.openssf_date
+                s.openssf_score,
+                Markup::Org.text(&s.openssf_date)
             ));
         }
         if s.total_deps > 0 {
@@ -304,22 +353,20 @@ fn render_sustainability_fair_org(
             ));
         }
         if let Some(g) = gh
-            && !g.swhid.is_empty() {
-                lines.push(format!(
-                    "| Software Heritage Archive | ={}= | archive.softwareheritage.org |",
-                    g.swhid
-                ));
-            }
+            && !g.swhid.is_empty()
+        {
+            lines.push(format!(
+                "| Software Heritage Archive | {} | archive.softwareheritage.org |",
+                Markup::Org.code(&g.swhid)
+            ));
+        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {
             lines.push(String::new());
         }
         lines.extend([
-            format!(
-                "* FAIR4RS Readiness ({}/{})",
-                f.passed_count, f.total_count
-            ),
+            format!("* FAIR4RS Readiness ({}/{})", f.passed_count, f.total_count),
             String::new(),
             "| Check | Status | Detail |".into(),
             "|-------+--------+--------|".into(),
@@ -327,8 +374,10 @@ fn render_sustainability_fair_org(
         for c in &f.checks {
             let st = if c.passed { "PASS" } else { "MISSING" };
             lines.push(format!(
-                "| {} ({}) | {} | {} |",
-                c.id, c.label, st, c.detail
+                "| {} ({}) | {st} | {} |",
+                Markup::Org.cell(&c.id),
+                Markup::Org.cell(&c.label),
+                Markup::Org.cell(&c.detail)
             ));
         }
     }
@@ -359,7 +408,8 @@ fn render_sustainability_fair_md(
         if s.openssf_score >= 0.0 {
             lines.push(format!(
                 "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
-                s.openssf_score, s.openssf_date
+                s.openssf_score,
+                Markup::Markdown.text(&s.openssf_date)
             ));
         }
         if s.total_deps > 0 {
@@ -369,12 +419,13 @@ fn render_sustainability_fair_md(
             ));
         }
         if let Some(g) = gh
-            && !g.swhid.is_empty() {
-                lines.push(format!(
-                    "| Software Heritage Archive | `{}` | archive.softwareheritage.org |",
-                    g.swhid
-                ));
-            }
+            && !g.swhid.is_empty()
+        {
+            lines.push(format!(
+                "| Software Heritage Archive | {} | archive.softwareheritage.org |",
+                Markup::Markdown.code(&g.swhid)
+            ));
+        }
     }
     if let Some(f) = fair {
         if !lines.is_empty() {
@@ -392,41 +443,63 @@ fn render_sustainability_fair_md(
         for c in &f.checks {
             let st = if c.passed { "PASS" } else { "MISSING" };
             lines.push(format!(
-                "| {} ({}) | {} | {} |",
-                c.id, c.label, st, c.detail
+                "| {} ({}) | {st} | {} |",
+                Markup::Markdown.cell(&c.id),
+                Markup::Markdown.cell(&c.label),
+                Markup::Markdown.cell(&c.detail)
             ));
         }
     }
     lines.join("\n")
 }
 
+/// The live widget of the dashboard: a page without scripts, whose password form keeps an unlock
+/// cookie. The frame allows no more than that.
+fn widget_lines(antics: &AnticsMetrics) -> Option<Vec<String>> {
+    if !antics.embed {
+        return None;
+    }
+    let src = html(&link_target(&antics.widget_url)?);
+    Some(vec![
+        "<details>".into(),
+        "<summary>Show live Antics zero-JS traffic widget</summary>".into(),
+        format!(
+            r#"<iframe src="{src}" title="Antics public traffic widget" width="320" height="140" style="border:0" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-forms allow-same-origin"></iframe>"#
+        ),
+        "</details>".into(),
+    ])
+}
+
 fn render_antics_org(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
+    let page = Markup::Org;
     let domain = if !antics.domain.is_empty() {
-        antics.domain.clone()
+        antics.domain.as_str()
     } else {
         cfg.docs_url
             .trim_start_matches("https://")
             .trim_start_matches("http://")
-            .to_string()
     };
+    let domain = page.code(domain);
     let mut lines = vec!["* Documentation Traffic".to_string(), String::new()];
-    if !antics.dashboard_url.is_empty() {
+    if let Some(dashboard) = page.link("Antics public dashboard", &antics.dashboard_url) {
         lines.push(format!(
-            "Documentation pages on ={domain}= use cookieless, privacy-respecting [[https://antics.turtletech.us/][Antics]] analytics."
+            "Documentation pages on {domain} use cookieless, privacy-respecting [[https://antics.turtletech.us/][Antics]] analytics."
         ));
         lines.push(format!(
-            "View the live read-only public dashboard: [[{}][Antics public dashboard]].",
-            antics.dashboard_url
+            "View the live read-only public dashboard: {dashboard}."
         ));
     } else {
         lines.push(format!(
-            "Documentation pages on ={domain}= use cookieless, privacy-respecting [[https://antics.turtletech.us/][Antics]] analytics (aggregate counts only; no cookies)."
+            "Documentation pages on {domain} use cookieless, privacy-respecting [[https://antics.turtletech.us/][Antics]] analytics (aggregate counts only; no cookies)."
         ));
     }
     if antics.visitor_days > 0 || antics.pageviews > 0 {
         lines.extend([
             String::new(),
-            format!("| Metric ({} snapshot) | Count |", antics.period),
+            format!(
+                "| Metric ({} snapshot) | Count |",
+                page.text(&antics.period)
+            ),
             "|---+---|".into(),
             format!("| Visitor-days | {} |", format_commas(antics.visitor_days)),
             format!("| Pageviews | {} |", format_commas(antics.pageviews)),
@@ -440,54 +513,48 @@ fn render_antics_org(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
         ]);
         for r in &antics.top_pages {
             lines.push(format!(
-                "| ={}= | {} | {} |",
-                r.label,
+                "| {} | {} | {} |",
+                page.code(&r.label),
                 format_commas(r.visitors),
                 format_commas(r.pageviews)
             ));
         }
     }
-    if antics.embed && !antics.widget_url.is_empty() {
-        lines.extend([
-            String::new(),
-            "#+begin_export html".into(),
-            "<details>".into(),
-            "<summary>Show live Antics zero-JS traffic widget</summary>".into(),
-            format!(
-                r#"<iframe src="{}" title="Antics public traffic widget" width="320" height="140" style="border:0" loading="lazy" referrerpolicy="no-referrer"></iframe>"#,
-                antics.widget_url
-            ),
-            "</details>".into(),
-            "#+end_export".into(),
-        ]);
+    if let Some(widget) = widget_lines(antics) {
+        lines.extend([String::new(), "#+begin_export html".into()]);
+        lines.extend(widget);
+        lines.push("#+end_export".into());
     }
     lines.join("\n")
 }
 
 fn render_antics_md(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
+    let page = Markup::Markdown;
     let domain = if !antics.domain.is_empty() {
-        antics.domain.clone()
+        antics.domain.as_str()
     } else {
         cfg.docs_url
             .trim_start_matches("https://")
             .trim_start_matches("http://")
-            .to_string()
     };
+    let domain = page.code(domain);
     let mut lines = vec!["## Documentation Traffic".to_string(), String::new()];
-    if !antics.dashboard_url.is_empty() {
+    if let Some(dashboard) = page.link("Antics public dashboard", &antics.dashboard_url) {
         lines.push(format!(
-            "Documentation pages on `{domain}` use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics. View the live read-only public dashboard: [Antics public dashboard]({}).",
-            antics.dashboard_url
+            "Documentation pages on {domain} use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics. View the live read-only public dashboard: {dashboard}."
         ));
     } else {
         lines.push(format!(
-            "Documentation pages on `{domain}` use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics (aggregate counts only; no cookies)."
+            "Documentation pages on {domain} use cookieless, privacy-respecting [Antics](https://antics.turtletech.us/) analytics (aggregate counts only; no cookies)."
         ));
     }
     if antics.visitor_days > 0 || antics.pageviews > 0 {
         lines.extend([
             String::new(),
-            format!("| Metric ({} snapshot) | Count |", antics.period),
+            format!(
+                "| Metric ({} snapshot) | Count |",
+                page.text(&antics.period)
+            ),
             "|---|---:|".into(),
             format!("| Visitor-days | {} |", format_commas(antics.visitor_days)),
             format!("| Pageviews | {} |", format_commas(antics.pageviews)),
@@ -501,65 +568,59 @@ fn render_antics_md(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
         ]);
         for r in &antics.top_pages {
             lines.push(format!(
-                "| `{}` | {} | {} |",
-                r.label,
+                "| {} | {} | {} |",
+                page.code(&r.label),
                 format_commas(r.visitors),
                 format_commas(r.pageviews)
             ));
         }
     }
-    if antics.embed && !antics.widget_url.is_empty() {
-        lines.extend([
-            String::new(),
-            "<details>".into(),
-            "<summary>Show live Antics zero-JS traffic widget</summary>".into(),
-            format!(
-                r#"<iframe src="{}" title="Antics public traffic widget" width="320" height="140" style="border:0" loading="lazy" referrerpolicy="no-referrer"></iframe>"#,
-                antics.widget_url
-            ),
-            "</details>".into(),
-        ]);
+    if let Some(widget) = widget_lines(antics) {
+        lines.push(String::new());
+        lines.extend(widget);
     }
     lines.join("\n")
 }
 
 fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
+    let page = Markup::Org;
     let out = &cfg.output;
     let tot = &stats.totals;
     let updated = stats.updated_utc.get(..10).unwrap_or(&stats.updated_utc);
-    let channels = channel_rows(stats);
     let ch_label = channel_summary_label(stats);
 
     let privacy = if !out.privacy_note.is_empty() {
-        out.privacy_note.clone()
+        one_line(&out.privacy_note)
     } else {
         format!(
-            "``{}`` binaries and libraries contain **zero** runtime telemetry and never phone home. All figures below come exclusively from public package registries, GitHub Releases, open bibliographic indexes, and cookieless Antics documentation aggregates.",
-            cfg.name
+            "{} binaries and libraries contain **zero** runtime telemetry and never phone home. All figures below come exclusively from public package registries, GitHub Releases, open bibliographic indexes, and cookieless Antics documentation aggregates.",
+            rst_code(&cfg.name)
         )
     };
 
-    let mut lines = vec!["#+OPTIONS: author:nil".into(), format!("#+TITLE: {}", out.title)];
+    let mut lines = vec![
+        "#+OPTIONS: author:nil".into(),
+        format!("#+TITLE: {}", one_line(&out.title)),
+    ];
     if !out.author.is_empty() {
-        lines.push(format!("#+AUTHOR: {}", out.author));
+        lines.push(format!("#+AUTHOR: {}", one_line(&out.author)));
     }
     lines.push(String::new());
 
-    let json_link = if !out.stats_json_url.is_empty() {
-        format!("[[{}][stats.json]]", out.stats_json_url)
-    } else {
-        "=stats.json=".into()
-    };
-    let capnp_part = if out.capnp_path.is_some() && !out.stats_capnp_url.is_empty() {
-        format!(" / [[{}][stats.capnp.bin]]", out.stats_capnp_url)
-    } else {
-        String::new()
-    };
+    let json_link = page
+        .link("stats.json", &out.stats_json_url)
+        .unwrap_or_else(|| page.code("stats.json"));
+    let capnp_part = out
+        .capnp_path
+        .as_ref()
+        .and_then(|_| page.link("stats.capnp.bin", &out.stats_capnp_url))
+        .map(|link| format!(" / {link}"))
+        .unwrap_or_default();
 
     lines.extend([
         format!(
-            "Public, aggregate adoption and distribution metrics for ~{}~ are refreshed automatically each week from public registry and scholarly APIs.",
-            cfg.name
+            "Public, aggregate adoption and distribution metrics for {} are refreshed automatically each week from public registry and scholarly APIs.",
+            page.code(&cfg.name)
         ),
         format!(
             "Machine-readable snapshot (including longitudinal history): {json_link}{capnp_part}."
@@ -597,7 +658,11 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
                     format_commas(gh.forks)
                 ),
                 String::new(),
-                format!("      {} releases ({})", gh.release_count, gh.latest_tag),
+                format!(
+                    "      {} releases ({})",
+                    gh.release_count,
+                    rst_text(&gh.latest_tag)
+                ),
                 String::new(),
             ]);
         }
@@ -631,7 +696,11 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
                     format_commas(gh.stars),
                     format_commas(gh.forks)
                 ),
-                format!("     - {} releases ({})", gh.release_count, gh.latest_tag),
+                format!(
+                    "     - {} releases ({})",
+                    gh.release_count,
+                    rst_text(&gh.latest_tag)
+                ),
             ]);
         }
         lines.extend([
@@ -654,10 +723,10 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
     }
 
     lines.extend([
-        format!(".. figure:: {}", out.svg_doc_path),
+        format!(".. figure:: {}", one_line(&out.svg_doc_path)),
         format!(
             "   :alt: Bar chart of {} cumulative downloads by distribution channel",
-            cfg.name
+            one_line(&cfg.name)
         ),
         "   :align: center".into(),
         "   :width: 100%".into(),
@@ -673,17 +742,7 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         "|---------+--------------------+--------+-----------------+----------------|".into(),
     ]);
 
-    for row in &channels {
-        let ch = if !row.url.is_empty() {
-            format!("[[{}][{}]]", row.url, row.channel)
-        } else {
-            row.channel.clone()
-        };
-        lines.push(format!(
-            "| {ch} | ={}= | ={}= | {} | {} |",
-            row.artifact, row.latest, row.downloads, row.notes
-        ));
-    }
+    lines.extend(channel_rows(stats, page).iter().map(|row| row.line(page)));
 
     if !stats.scholarly.works.is_empty() || !stats.scholarly.zenodo.is_empty() {
         lines.extend([
@@ -693,33 +752,7 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
             "| Source | Identifier | Citations / Downloads | Views / Notes |".into(),
             "|--------+------------+-----------------------+---------------|".into(),
         ]);
-        for w in &stats.scholarly.works {
-            lines.push(format!(
-                "| {} | [[https://doi.org/{}][doi:{}]] | {} (Crossref) / {} (OpenAlex) | {} |",
-                w.label,
-                w.doi,
-                w.doi,
-                format_commas(w.crossref_citations),
-                format_commas(w.openalex_citations),
-                w.kind
-            ));
-        }
-        for z in &stats.scholarly.zenodo {
-            let note_suffix = if z.note.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", z.note)
-            };
-            lines.push(format!(
-                "| {} | [[https://doi.org/{}][doi:{}]] | {} unique downloads | {} unique views{} |",
-                z.label,
-                z.doi,
-                z.doi,
-                format_commas(z.unique_downloads),
-                format_commas(z.unique_views),
-                note_suffix
-            ));
-        }
+        lines.extend(scholarly_rows(&stats.scholarly, page));
     }
 
     if let Some(ref cb) = stats.codebase {
@@ -746,9 +779,9 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         "* Updating These Statistics".into(),
         String::new(),
         format!(
-            "This page and ={}= are regenerated automatically each week by ={}= using =TurtleTech-ehf/meerkat=.",
-            out.json_path.display(),
-            out.workflow_path
+            "This page and {} are regenerated automatically each week by {} using =TurtleTech-ehf/meerkat=.",
+            page.code(&out.json_path.display().to_string()),
+            page.code(&out.workflow_path)
         ),
         format!("Last updated: *{}*.", stats.updated_utc),
         String::new(),
@@ -758,48 +791,47 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
 }
 
 fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
+    let page = Markup::Markdown;
     let out = &cfg.output;
     let tot = &stats.totals;
     let updated = stats.updated_utc.get(..10).unwrap_or(&stats.updated_utc);
-    let channels = channel_rows(stats);
     let ch_label = channel_summary_label(stats);
 
     let privacy = if !out.privacy_note.is_empty() {
-        out.privacy_note.clone()
+        one_line(&out.privacy_note)
     } else {
         format!(
-            "`{}` binaries and libraries contain **zero** runtime telemetry and never phone home. All figures below come exclusively from public package registries, GitHub Releases, open bibliographic indexes, and cookieless Antics documentation aggregates.",
-            cfg.name
+            "{} binaries and libraries contain **zero** runtime telemetry and never phone home. All figures below come exclusively from public package registries, GitHub Releases, open bibliographic indexes, and cookieless Antics documentation aggregates.",
+            page.code(&cfg.name)
         )
     };
-    let json_link = if !out.stats_json_url.is_empty() {
-        format!("[stats.json]({})", out.stats_json_url)
-    } else {
-        "`stats.json`".into()
-    };
-    let capnp_part = if out.capnp_path.is_some() && !out.stats_capnp_url.is_empty() {
-        format!(" / [stats.capnp.bin]({})", out.stats_capnp_url)
-    } else {
-        String::new()
-    };
+    let json_link = page
+        .link("stats.json", &out.stats_json_url)
+        .unwrap_or_else(|| page.code("stats.json"));
+    let capnp_part = out
+        .capnp_path
+        .as_ref()
+        .and_then(|_| page.link("stats.capnp.bin", &out.stats_capnp_url))
+        .map(|link| format!(" / {link}"))
+        .unwrap_or_default();
 
     let mut lines = Vec::new();
     if out.format == "hugo" {
         lines.extend([
             "---".into(),
-            format!("title: {:?}", out.title),
-            format!("date: {:?}", stats.updated_utc),
+            format!("title: {}", yaml_string(&out.title)),
+            format!("date: {}", yaml_string(&stats.updated_utc)),
             "---".into(),
             String::new(),
         ]);
     } else {
-        lines.extend([format!("# {}", out.title), String::new()]);
+        lines.extend([format!("# {}", one_line(&out.title)), String::new()]);
     }
 
     lines.extend([
         format!(
-            "Public, aggregate adoption and distribution metrics for `{}`, refreshed automatically each week from public registry and scholarly APIs. Machine-readable snapshot (including longitudinal history): {json_link}{capnp_part}.",
-            cfg.name
+            "Public, aggregate adoption and distribution metrics for {}, refreshed automatically each week from public registry and scholarly APIs. Machine-readable snapshot (including longitudinal history): {json_link}{capnp_part}.",
+            page.code(&cfg.name)
         ),
         String::new(),
     ]);
@@ -824,7 +856,7 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
                 format_commas(gh.stars),
                 format_commas(gh.forks),
                 gh.release_count,
-                gh.latest_tag
+                page.text(&gh.latest_tag)
             ));
         }
         lines.push(format!(
@@ -841,10 +873,10 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         }
         lines.extend([
             String::new(),
-            format!("```{{figure}} {}", out.svg_doc_path),
+            format!("```{{figure}} {}", one_line(&out.svg_doc_path)),
             format!(
                 ":alt: Bar chart of {} cumulative downloads by distribution channel",
-                cfg.name
+                one_line(&cfg.name)
             ),
             ":align: center".into(),
             ":width: 100%".into(),
@@ -856,12 +888,13 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
             String::new(),
         ]);
     } else {
-        lines.extend([
-            format!("> **Privacy guarantee**: {privacy}"),
-            String::new(),
-            format!("![{} cumulative downloads]({})", cfg.name, out.svg_doc_path),
-            String::new(),
-        ]);
+        lines.extend([format!("> **Privacy guarantee**: {privacy}"), String::new()]);
+        if let Some(chart) = page.link(
+            &format!("{} cumulative downloads", cfg.name),
+            &out.svg_doc_path,
+        ) {
+            lines.extend([format!("!{chart}"), String::new()]);
+        }
     }
 
     lines.extend([
@@ -870,17 +903,7 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         "| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |".into(),
         "|---|---|---|---:|---|".into(),
     ]);
-    for row in &channels {
-        let ch = if !row.url.is_empty() {
-            format!("[{}]({})", row.channel, row.url)
-        } else {
-            row.channel.clone()
-        };
-        lines.push(format!(
-            "| {ch} | `{}` | `{}` | {} | {} |",
-            row.artifact, row.latest, row.downloads, row.notes
-        ));
-    }
+    lines.extend(channel_rows(stats, page).iter().map(|row| row.line(page)));
 
     if !stats.scholarly.works.is_empty() || !stats.scholarly.zenodo.is_empty() {
         lines.extend([
@@ -890,33 +913,7 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
             "| Source | Identifier | Citations / Downloads | Views / Notes |".into(),
             "|---|---|---|---|".into(),
         ]);
-        for w in &stats.scholarly.works {
-            lines.push(format!(
-                "| {} | [doi:{}](https://doi.org/{}) | {} (Crossref) / {} (OpenAlex) | {} |",
-                w.label,
-                w.doi,
-                w.doi,
-                format_commas(w.crossref_citations),
-                format_commas(w.openalex_citations),
-                w.kind
-            ));
-        }
-        for z in &stats.scholarly.zenodo {
-            let note_suffix = if z.note.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", z.note)
-            };
-            lines.push(format!(
-                "| {} | [doi:{}](https://doi.org/{}) | {} unique downloads | {} unique views{} |",
-                z.label,
-                z.doi,
-                z.doi,
-                format_commas(z.unique_downloads),
-                format_commas(z.unique_views),
-                note_suffix
-            ));
-        }
+        lines.extend(scholarly_rows(&stats.scholarly, page));
     }
 
     if let Some(ref cb) = stats.codebase {
@@ -943,9 +940,9 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         "## Updating These Statistics".into(),
         String::new(),
         format!(
-            "This page and `{}` are regenerated automatically each week by `{}` using `TurtleTech-ehf/meerkat`. Last updated: **{}**.",
-            out.json_path.display(),
-            out.workflow_path,
+            "This page and {} are regenerated automatically each week by {} using `TurtleTech-ehf/meerkat`. Last updated: **{}**.",
+            page.code(&out.json_path.display().to_string()),
+            page.code(&out.workflow_path),
             stats.updated_utc
         ),
         String::new(),
@@ -965,38 +962,31 @@ pub fn render_project_page(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String
 pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> String {
     let tot = &rollup.totals;
     let updated = &rollup.updated_utc;
-    let mut reporting: Vec<_> = rollup
-        .projects
-        .iter()
-        .filter(|r| r.status == CollectorStatus::Ok)
-        .collect();
-    reporting.sort_by(|a, b| {
+    let (mut ranked, missing): (Vec<_>, Vec<_>) =
+        rollup.projects.iter().partition(|r| r.has_figures());
+    ranked.sort_by(|a, b| {
         b.all_downloads
             .cmp(&a.all_downloads)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    let missing: Vec<_> = rollup
-        .projects
+    let reported = ranked
         .iter()
-        .filter(|r| r.status != CollectorStatus::Ok)
-        .collect();
+        .filter(|r| r.status == CollectorStatus::Ok)
+        .count();
 
     let org = cfg.format == "org";
-    let (heading, subheading, bold) = if org {
-        ("*", "**", "*")
+    let (page, heading, subheading, bold) = if org {
+        (Markup::Org, "*", "**", "*")
     } else {
-        ("##", "###", "**")
-    };
-    let link = |label: &str, url: &str| -> String {
-        if org {
-            format!("[[{url}][{label}]]")
-        } else {
-            format!("[{label}]({url})")
-        }
+        (Markup::Markdown, "##", "###", "**")
     };
 
     let mut lines = if org {
-        vec!["#+OPTIONS: author:nil".into(), format!("#+TITLE: {}", cfg.title), String::new()]
+        vec![
+            "#+OPTIONS: author:nil".into(),
+            format!("#+TITLE: {}", one_line(&cfg.title)),
+            String::new(),
+        ]
     } else if cfg.format == "hugo" {
         let desc = if cfg.description.is_empty() {
             &cfg.title
@@ -1005,14 +995,14 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
         };
         vec![
             "---".into(),
-            format!("title: {}", serde_json::to_string(&cfg.title).unwrap_or_default()),
-            format!("date: {}", serde_json::to_string(updated).unwrap_or_default()),
-            format!("description: {}", serde_json::to_string(desc).unwrap_or_default()),
+            format!("title: {}", yaml_string(&cfg.title)),
+            format!("date: {}", yaml_string(updated)),
+            format!("description: {}", yaml_string(desc)),
             "---".into(),
             String::new(),
         ]
     } else {
-        vec![format!("# {}", cfg.title), String::new()]
+        vec![format!("# {}", one_line(&cfg.title)), String::new()]
     };
 
     if !cfg.description.is_empty() {
@@ -1021,14 +1011,14 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
     let date_only = updated.get(..10).unwrap_or(updated);
     lines.extend([
         format!(
-            "{} of {} projects reporting on {date_only} UTC.",
-            reporting.len(),
-            rollup.projects.len()
+            "{reported} of {} projects reporting on {date_only} UTC{}.",
+            rollup.projects.len(),
+            kept_note(rollup)
         ),
         String::new(),
     ]);
 
-    if !reporting.is_empty() {
+    if !ranked.is_empty() {
         if tot.antics_pageviews > 0 {
             lines.extend([
                 format!(
@@ -1040,17 +1030,28 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
             ]);
         }
         let sloc_part = if tot.total_code > 0 {
-            format!(" / {} SLOC across {} files", format_commas(tot.total_code), format_commas(tot.total_files as u64))
+            format!(
+                " / {} SLOC across {} files",
+                format_commas(tot.total_code),
+                format_commas(tot.total_files as u64)
+            )
+        } else {
+            String::new()
+        };
+        let doi_part = if tot.unique_doi_count > 0 {
+            format!(
+                " across {} distinct DOIs",
+                format_commas(tot.unique_doi_count as u64)
+            )
         } else {
             String::new()
         };
         lines.extend([
             format!(
-                "{bold}{} downloads{bold}, {} GitHub stars and {} citations across {} distinct DOIs{sloc_part}.",
+                "{bold}{} downloads{bold}, {} GitHub stars and {} citations{doi_part}{sloc_part}.",
                 format_commas(tot.all_downloads),
                 format_commas(tot.stars),
-                format_commas(tot.citations),
-                format_commas(tot.unique_doi_count as u64)
+                format_commas(tot.citations)
             ),
             String::new(),
             "Projects can share a paper. The portfolio counts the highest reported citation count for each DOI once. Downloads can include repeat installations.".into(),
@@ -1059,7 +1060,7 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
             String::new(),
         ]);
 
-        for row in &reporting {
+        for row in &ranked {
             let mut counts = format!(
                 "{} downloads / {} citations / {} GitHub stars",
                 format_commas(row.all_downloads),
@@ -1070,7 +1071,7 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
                 let lang = if row.primary_language.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", row.primary_language)
+                    format!(" ({})", page.text(&row.primary_language))
                 };
                 counts.push_str(&format!(" / {} SLOC{lang}", format_commas(row.total_code)));
             }
@@ -1080,36 +1081,39 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
                     format_commas(row.antics_pageviews)
                 ));
             }
-            lines.push(format!("{subheading} {}", row.name));
+            lines.push(format!("{subheading} {}", one_line(&row.name)));
             lines.push(String::new());
             if let Some(role_label) = row.display_role() {
-                let mut meta_bits = vec![format!("{bold}{role_label}{bold}")];
+                let mut meta_bits = vec![format!("{bold}{}{bold}", one_line(&role_label))];
                 if !row.since.is_empty() {
-                    meta_bits.push(format!("since {}", row.since));
+                    meta_bits.push(format!("since {}", one_line(&row.since)));
                 }
                 if !row.note.is_empty() {
-                    meta_bits.push(row.note.clone());
+                    meta_bits.push(one_line(&row.note));
                 }
                 lines.push(meta_bits.join(" — "));
                 lines.push(String::new());
             }
             lines.extend([counts, String::new()]);
+            if row.status == CollectorStatus::Cached {
+                let report = match row.updated_utc.get(..10) {
+                    Some(date) => format!("the report of {} UTC", page.text(date)),
+                    None => "an earlier report".into(),
+                };
+                lines.extend([format!("Figures kept from {report}."), String::new()]);
+            }
 
-            let mut targets = Vec::new();
-            if !row.docs_url.is_empty() {
-                targets.push(link("Documentation", &row.docs_url));
-            }
-            if !row.repo_url.is_empty() {
-                targets.push(link("Repository", &row.repo_url));
-            }
-            if !row.stats_json_url.is_empty() {
-                targets.push(link("Report (JSON)", &row.stats_json_url));
-            }
-            if !row.stats_capnp_url.is_empty() {
-                targets.push(link("Report (Cap'n Proto)", &row.stats_capnp_url));
-            }
-            if row.antics_pageviews > 0 && !row.antics_dashboard_url.is_empty() {
-                targets.push(link("Antics", &row.antics_dashboard_url));
+            let mut targets: Vec<String> = [
+                ("Documentation", &row.docs_url),
+                ("Repository", &row.repo_url),
+                ("Report (JSON)", &row.stats_json_url),
+                ("Report (Cap'n Proto)", &row.stats_capnp_url),
+            ]
+            .into_iter()
+            .filter_map(|(label, url)| page.link(label, url))
+            .collect();
+            if row.antics_pageviews > 0 {
+                targets.extend(page.link("Antics", &row.antics_dashboard_url));
             }
             if !targets.is_empty() {
                 lines.extend([targets.join(" / "), String::new()]);
@@ -1120,18 +1124,16 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
     if !missing.is_empty() {
         lines.extend([format!("{heading} Report unavailable"), String::new()]);
         for row in missing {
-            let mut targets = Vec::new();
-            if !row.docs_url.is_empty() {
-                targets.push(link("Documentation", &row.docs_url));
+            let mut entry = format!("- {}", one_line(&row.name));
+            for (label, url) in [
+                ("Documentation", &row.docs_url),
+                ("Repository", &row.repo_url),
+            ] {
+                if let Some(link) = page.link(label, url) {
+                    entry.push_str(&format!(" / {link}"));
+                }
             }
-            if !row.repo_url.is_empty() {
-                targets.push(link("Repository", &row.repo_url));
-            }
-            if targets.is_empty() {
-                lines.push(format!("- {}", row.name));
-            } else {
-                lines.push(format!("- {} / {}", row.name, targets.join(" / ")));
-            }
+            lines.push(entry);
         }
         lines.push(String::new());
     }
@@ -1163,7 +1165,7 @@ pub fn render_contributions_page(
     let mut lines = if org {
         vec![
             "#+OPTIONS: author:nil".into(),
-            format!("#+TITLE: {}", cfg.title),
+            format!("#+TITLE: {}", one_line(&cfg.title)),
             String::new(),
         ]
     } else if cfg.format == "hugo" {
@@ -1174,14 +1176,14 @@ pub fn render_contributions_page(
         };
         vec![
             "---".into(),
-            format!("title: {}", serde_json::to_string(&cfg.title).unwrap_or_default()),
-            format!("date: {}", serde_json::to_string(updated).unwrap_or_default()),
-            format!("description: {}", serde_json::to_string(desc).unwrap_or_default()),
+            format!("title: {}", yaml_string(&cfg.title)),
+            format!("date: {}", yaml_string(updated)),
+            format!("description: {}", yaml_string(desc)),
             "---".into(),
             String::new(),
         ]
     } else {
-        vec![format!("# {}", cfg.title), String::new()]
+        vec![format!("# {}", one_line(&cfg.title)), String::new()]
     };
 
     if !cfg.description.is_empty() {
@@ -1211,126 +1213,400 @@ pub fn render_citing_page(cfg: &CitationManifest, fmt: &str) -> String {
         base
     };
 
-    if fmt == "org" {
-        let mut lines = vec![
+    let (page, heading, bold, rule) = if fmt == "org" {
+        let rule = "|--------+------------+-----------+-----|";
+        (Markup::Org, "*", "*", rule)
+    } else {
+        (Markup::Markdown, "##", "**", "|---|---|---|---|")
+    };
+    let title = one_line(&cfg.software);
+    let mut lines = match page {
+        Markup::Org => vec![
             "#+OPTIONS: author:nil".into(),
-            format!("#+TITLE: Citing {}", cfg.software),
-            String::new(),
-            format!(
-                "If you use ={}= in published research, please cite the base software reference together with any specific methods invoked in your runs.",
-                cfg.software
-            ),
-            String::new(),
-            format!(
-                "At runtime, ={}= automatically lists the exact references for methods used during execution and can export BibTeX (={}=). To suppress runtime citation reminders in batch scripts, pass =--no-cite= or set ={}=1= (or =NO_CITE=1=).",
-                cfg.software, cfg.bibtex_filename, cfg.env_disable
-            ),
-            String::new(),
-            "* Base Citation".into(),
-            String::new(),
-        ];
-        for e in base_show {
-            let doi_link = if e.doi.is_empty() {
-                String::new()
-            } else {
-                format!(" ([[https://doi.org/{}][doi:{}]])", e.doi, e.doi)
-            };
-            lines.extend([
-                format!("- *{}*: {}{doi_link}", e.label, e.citation),
-                String::new(),
-                "#+begin_src bibtex".into(),
-                e.bibtex.clone(),
-                "#+end_src".into(),
-                String::new(),
-            ]);
-        }
-        if !methods.is_empty() {
-            lines.extend([
-                "* Method-Specific Citations".into(),
-                String::new(),
-                "| Method | When Cited | Reference | DOI |".into(),
-                "|--------+------------+-----------+-----|".into(),
-            ]);
-            for e in methods {
-                let doi_col = if e.doi.is_empty() {
-                    "n/a".into()
-                } else {
-                    format!("[[https://doi.org/{}][{}]]", e.doi, e.doi)
-                };
-                let trig = if e.trigger.is_empty() {
-                    "Method invoked"
-                } else {
-                    &e.trigger
-                };
-                lines.push(format!("| {} | {trig} | {} | {doi_col} |", e.label, e.citation));
-            }
-            lines.extend([String::new(), "* Full BibTeX Registry".into(), String::new(), "#+begin_src bibtex".into()]);
-            for e in &cfg.entries {
-                lines.push(e.bibtex.clone());
-                lines.push(String::new());
-            }
-            lines.push("#+end_src".into());
-        }
-        return lines.join("\n").trim_end().to_string() + "\n";
-    }
-
-    let mut lines = vec![
-        format!("# Citing {}", cfg.software),
+            format!("#+TITLE: Citing {title}"),
+        ],
+        Markup::Markdown => vec![format!("# Citing {title}")],
+    };
+    let software = page.code(&cfg.software);
+    lines.extend([
         String::new(),
         format!(
-            "If you use `{}` in published research, please cite the base software reference together with any specific methods invoked in your runs.",
-            cfg.software
+            "If you use {software} in published research, please cite the base software reference together with any specific methods invoked in your runs."
         ),
         String::new(),
         format!(
-            "At runtime, `{}` automatically lists the exact references for methods used during execution and can export BibTeX (`{}`). To suppress runtime citation reminders in batch scripts, pass `--no-cite` or set `{}=1` (or `NO_CITE=1`).",
-            cfg.software, cfg.bibtex_filename, cfg.env_disable
+            "At runtime, {software} automatically lists the exact references for methods used during execution and can export BibTeX ({}). To suppress runtime citation reminders in batch scripts, pass {} or set {} (or {}).",
+            page.code(&cfg.bibtex_filename),
+            page.code("--no-cite"),
+            page.code(&format!("{}=1", cfg.env_disable)),
+            page.code("NO_CITE=1")
         ),
         String::new(),
-        "## Base Citation".into(),
+        format!("{heading} Base Citation"),
         String::new(),
-    ];
+    ]);
     for e in base_show {
-        let doi_link = if e.doi.is_empty() {
+        let doi = if e.doi.is_empty() {
             String::new()
         } else {
-            format!(" ([doi:{}](https://doi.org/{}))", e.doi, e.doi)
+            format!(" ({})", page.doi(&format!("doi:{}", e.doi), &e.doi))
         };
         lines.extend([
-            format!("- **{}**: {}{doi_link}", e.label, e.citation),
+            format!(
+                "- {bold}{}{bold}: {}{doi}",
+                one_line(&e.label),
+                one_line(&e.citation)
+            ),
             String::new(),
-            "```bibtex".into(),
-            e.bibtex.clone(),
-            "```".into(),
+            page.code_block("bibtex", &e.bibtex),
             String::new(),
         ]);
     }
     if !methods.is_empty() {
         lines.extend([
-            "## Method-Specific Citations".into(),
+            format!("{heading} Method-Specific Citations"),
             String::new(),
             "| Method | When Cited | Reference | DOI |".into(),
-            "|---|---|---|---|".into(),
+            rule.into(),
         ]);
         for e in methods {
-            let doi_col = if e.doi.is_empty() {
-                "n/a".into()
-            } else {
-                format!("[{}](https://doi.org/{})", e.doi, e.doi)
-            };
-            let trig = if e.trigger.is_empty() {
+            let trigger = if e.trigger.is_empty() {
                 "Method invoked"
             } else {
                 &e.trigger
             };
-            lines.push(format!("| {} | {trig} | {} | {doi_col} |", e.label, e.citation));
+            let doi = if e.doi.is_empty() {
+                "n/a".into()
+            } else {
+                page.doi(&e.doi, &e.doi)
+            };
+            lines.push(format!(
+                "| {} | {} | {} | {doi} |",
+                page.cell(&e.label),
+                page.cell(trigger),
+                page.cell(&e.citation)
+            ));
         }
-        lines.extend([String::new(), "## Full BibTeX Registry".into(), String::new(), "```bibtex".into()]);
-        for e in &cfg.entries {
-            lines.push(e.bibtex.clone());
-            lines.push(String::new());
-        }
-        lines.push("```".into());
+        let registry: Vec<&str> = cfg.entries.iter().map(|e| e.bibtex.trim_end()).collect();
+        lines.extend([
+            String::new(),
+            format!("{heading} Full BibTeX Registry"),
+            String::new(),
+            page.code_block("bibtex", &registry.join("\n\n")),
+        ]);
     }
     lines.join("\n").trim_end().to_string() + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{load_project_config, load_rollup_config};
+    use crate::model::{
+        AnticsBreakdownRow, CitationEntry, EcosystemNote, GitHubMetrics, PackageMetrics,
+        RollupProject, ScholarlyWork, ZenodoRecord,
+    };
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn manifest(dir: &tempfile::TempDir, text: &str) -> PathBuf {
+        let path = dir.path().join("manifest.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn project(format: &str) -> ProjectConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("[project]\nname = \"Demo\"\n[output]\nformat = \"{format}\"\n");
+        load_project_config(&manifest(&dir, &text)).unwrap()
+    }
+
+    fn package(info: PackageMetrics) -> BTreeMap<String, PackageMetrics> {
+        BTreeMap::from([("demo".to_string(), info)])
+    }
+
+    #[track_caller]
+    fn assert_lines(page: &str, lines: &[&str]) {
+        for line in lines {
+            assert!(
+                page.lines().any(|l| l == *line),
+                "no line {line:?} in\n{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_values_stay_in_their_cells() {
+        let stats = StatsSnapshot {
+            crates: package(PackageMetrics {
+                url: "javascript:alert(1)".into(),
+                latest_version: "1|0` = \n* x".into(),
+                ..Default::default()
+            }),
+            conda_forge: package(PackageMetrics {
+                platforms: vec!["linux_64".into(), "<b>|x".into()],
+                ..Default::default()
+            }),
+            ecosystems: vec![EcosystemNote {
+                channel: "R | *Bioc*".into(),
+                downloads_label: "n/a".into(),
+                notes: "by\nus | *all*".into(),
+                ..Default::default()
+            }],
+            scholarly: ScholarlyMetrics {
+                works: vec![ScholarlyWork {
+                    doi: "10.1000/a_b(1)<c>]]".into(),
+                    label: "Paper | *2026*".into(),
+                    kind: "paper".into(),
+                    ..Default::default()
+                }],
+                zenodo: vec![ZenodoRecord {
+                    doi: "10.5281/zenodo.1".into(),
+                    label: "Archive".into(),
+                    note: "(all | any)".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        assert_lines(
+            &render_project_page(&project("org"), &stats),
+            &[
+                "| crates.io | =demo= | ~1%7C0%60 = * x~ | 0 | 0 (90d), 0 versions |",
+                "| [[https://anaconda.org/conda-forge/demo][conda-forge]] | =demo= |  | 0 | 0 versions (=linux_64, <b>%7Cx=) |",
+                r"| R \vert{} *Bioc* |  |  | n/a | by us \vert{} *all* |",
+                r"| Paper \vert{} *2026* | [[https://doi.org/10.1000/a_b%281%29%3Cc%3E%5D%5D][=doi:10.1000/a_b(1)<c>%5D%5D=]] | 0 (Crossref) / 0 (OpenAlex) | paper |",
+                r"| Archive | [[https://doi.org/10.5281/zenodo.1][doi:10.5281/zenodo.1]] | 0 unique downloads | 0 unique views (all \vert{} any) |",
+            ],
+        );
+        for format in ["myst", "hugo", "mkdocs"] {
+            assert_lines(
+                &render_project_page(&project(format), &stats),
+                &[
+                    "| crates.io | `demo` | `1%7C0%60 = * x` | 0 | 0 (90d), 0 versions |",
+                    r"| [conda-forge](https://anaconda.org/conda-forge/demo) | `demo` |  | 0 | 0 versions (linux\_64, &lt;b&gt;\|x) |",
+                    r"| R \| *Bioc* |  |  | n/a | by us \| *all* |",
+                    r"| Paper \| *2026* | [doi:10.1000/a\_b(1)&lt;c&gt;\]\]](https://doi.org/10.1000/a_b%281%29%3Cc%3E%5D%5D) | 0 (Crossref) / 0 (OpenAlex) | paper |",
+                    r"| Archive | [doi:10.5281/zenodo.1](https://doi.org/10.5281/zenodo.1) | 0 unique downloads | 0 unique views (all \| any) |",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_does_not_leave_its_block() {
+        let raw = "\n#+end_export\n.. raw:: html\n\n   <b>";
+        let mut cfg = project("org");
+        cfg.output.privacy_note = format!("None.{raw}");
+        cfg.output.svg_doc_path = format!("chart.svg{raw}");
+        let stats = StatsSnapshot {
+            github: Some(GitHubMetrics {
+                latest_tag: format!("v1|{raw}"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for sphinx_design in [false, true] {
+            cfg.output.sphinx_design = sphinx_design;
+            let page = render_project_page(&cfg, &stats);
+            assert_lines(
+                &page,
+                &[
+                    "   **Privacy guarantee**: None. #+end_export .. raw:: html <b>",
+                    ".. figure:: chart.svg #+end_export .. raw:: html <b>",
+                ],
+            );
+            assert!(page.contains(r" 0 releases (v1\| #+end\_export .. raw\:\: html \<b\>)"));
+            assert_eq!(page.matches("\n#+end_export").count(), 1, "{page}");
+        }
+
+        cfg.output.format = "myst".into();
+        cfg.output.privacy_note = "None.\n:::\n<b>".into();
+        cfg.output.svg_doc_path = "chart.svg\n```\n<b>".into();
+        assert_lines(
+            &render_project_page(&cfg, &stats),
+            &[
+                "**Privacy guarantee**: None. ::: <b>",
+                "```{figure} chart.svg ``` <b>",
+            ],
+        );
+
+        cfg.output.format = "hugo".into();
+        cfg.output.title = "A \"b\"\n---\u{301}".into();
+        let page = render_project_page(&cfg, &stats);
+        assert!(
+            page.starts_with("---\ntitle: \"A \\\"b\\\"\\n---\u{301}\"\ndate: "),
+            "{page}"
+        );
+        assert_lines(
+            &page,
+            &["![Demo cumulative downloads](chart.svg%20%60%60%60%20%3Cb%3E)"],
+        );
+        cfg.output.svg_doc_path = "javascript:alert(1)".into();
+        assert!(!render_project_page(&cfg, &stats).contains("!["));
+    }
+
+    #[test]
+    fn traffic_numbers_carry_no_markup() {
+        let antics = AnticsMetrics {
+            embed: true,
+            domain: "docs`|=".into(),
+            period: "30d|[[x]]".into(),
+            pageviews: 3,
+            dashboard_url: "javascript:alert(1)".into(),
+            widget_url: "https://antics.example.org/d/t/widget?a=1&b=\"><script>".into(),
+            top_pages: vec![AnticsBreakdownRow {
+                label: "/a|b = \n@@html:<script>@@".into(),
+                visitors: 1,
+                pageviews: 2,
+            }],
+            ..Default::default()
+        };
+        let frame = r#"<iframe src="https://antics.example.org/d/t/widget?a=1&amp;b=%22%3E%3Cscript%3E" title="Antics public traffic widget" width="320" height="140" style="border:0" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-forms allow-same-origin"></iframe>"#;
+        let org = render_antics_org(&project("org"), &antics);
+        assert_lines(
+            &org,
+            &[
+                "| Metric (=30d%7C[[x]]= snapshot) | Count |",
+                "| ~/a%7Cb = @@html:<script>@@~ | 1 | 2 |",
+                frame,
+            ],
+        );
+        assert!(org.contains("Documentation pages on ~docs%60%7C=~ use"));
+        let md = render_antics_md(&project("myst"), &antics);
+        assert_lines(
+            &md,
+            &[
+                r"| Metric (30d\|\[\[x\]\] snapshot) | Count |",
+                "| `/a%7Cb = @@html:<script>@@` | 1 | 2 |",
+                frame,
+            ],
+        );
+        assert!(md.contains("Documentation pages on `docs%60%7C=` use"));
+
+        let antics = AnticsMetrics {
+            widget_url: "javascript:alert(1)".into(),
+            ..antics
+        };
+        for page in [
+            org,
+            md,
+            render_antics_org(&project("org"), &antics),
+            render_antics_md(&project("myst"), &antics),
+        ] {
+            assert!(!page.contains("javascript:"), "{page}");
+        }
+        assert_eq!(widget_lines(&antics), None);
+    }
+
+    #[test]
+    fn a_portfolio_page_links_to_web_pages_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[rollup]\n[[projects]]\nname = \"Demo\"\nstats_json_url = \"stats.json\"\n";
+        let mut cfg = load_rollup_config(&manifest(&dir, text)).unwrap();
+        let row = RollupProject {
+            name: "Demo\n* x".into(),
+            docs_url: "javascript:alert(1)".into(),
+            repo_url: "https://example.org/a b".into(),
+            ..Default::default()
+        };
+        let rollup = PortfolioRollup {
+            projects: vec![
+                RollupProject {
+                    note: "All\nof *it*".into(),
+                    role: "creator".into(),
+                    status: CollectorStatus::Cached,
+                    updated_utc: "2026-[[x]]".into(),
+                    total_code: 5,
+                    primary_language: "C_[x](y)".into(),
+                    ..row.clone()
+                },
+                RollupProject {
+                    status: CollectorStatus::Error,
+                    ..row
+                },
+            ],
+            ..Default::default()
+        };
+
+        cfg.format = "org".into();
+        let page = render_rollup_page(&cfg, &rollup);
+        assert_lines(
+            &page,
+            &[
+                "** Demo * x",
+                "*Creator* — All of *it*",
+                "0 downloads / 0 citations / 0 GitHub stars / 5 SLOC (=C_[x](y)=)",
+                "Figures kept from the report of =2026-[[x]]= UTC.",
+                "[[https://example.org/a%20b][Repository]]",
+                "- Demo * x / [[https://example.org/a%20b][Repository]]",
+            ],
+        );
+        cfg.format = "myst".into();
+        assert_lines(
+            &render_rollup_page(&cfg, &rollup),
+            &[
+                "### Demo * x",
+                "**Creator** — All of *it*",
+                r"0 downloads / 0 citations / 0 GitHub stars / 5 SLOC (C\_\[x\](y))",
+                r"Figures kept from the report of 2026-\[\[x\]\] UTC.",
+                "[Repository](https://example.org/a%20b)",
+                "- Demo * x / [Repository](https://example.org/a%20b)",
+            ],
+        );
+    }
+
+    #[test]
+    fn citations_stay_in_their_cells_and_blocks() {
+        let entry = CitationEntry {
+            label: "Demo | 1".into(),
+            citation: "A | B,\n*J. X*".into(),
+            doi: "10.1000/a_b".into(),
+            bibtex: "@misc{a,\n* b\n```\n}\n".into(),
+            ..Default::default()
+        };
+        let manifest = CitationManifest {
+            software: "Demo".into(),
+            env_disable: "DEMO_NO_CITE".into(),
+            bibtex_filename: "demo_citations.bib".into(),
+            entries: vec![
+                CitationEntry {
+                    always: true,
+                    ..entry.clone()
+                },
+                entry,
+            ],
+            ..Default::default()
+        };
+
+        let org = render_citing_page(&manifest, "org");
+        let link = r"[[https://doi.org/10.1000/a_b][10.1000/a\under{}b]]";
+        assert_lines(
+            &org,
+            &[
+                "#+TITLE: Citing Demo",
+                r"- *Demo | 1*: A | B, *J. X* ([[https://doi.org/10.1000/a_b][doi:10.1000/a\under{}b]])",
+                &format!(r"| Demo \vert{{}} 1 | Method invoked | A \vert{{}} B, *J. X* | {link} |"),
+            ],
+        );
+        assert!(org.contains("set ~DEMO_NO_CITE=1~ (or ~NO_CITE=1~)."));
+        assert!(org.ends_with(
+            "#+begin_src bibtex\n@misc{a,\n,* b\n```\n}\n\n@misc{a,\n,* b\n```\n}\n#+end_src\n"
+        ));
+
+        let md = render_citing_page(&manifest, "myst");
+        let link = r"[10.1000/a\_b](https://doi.org/10.1000/a_b)";
+        assert_lines(
+            &md,
+            &[
+                "# Citing Demo",
+                r"- **Demo | 1**: A | B, *J. X* ([doi:10.1000/a\_b](https://doi.org/10.1000/a_b))",
+                &format!(r"| Demo \| 1 | Method invoked | A \| B, *J. X* | {link} |"),
+            ],
+        );
+        assert!(md.contains("set `DEMO_NO_CITE=1` (or `NO_CITE=1`)."));
+        assert!(md.ends_with("````bibtex\n@misc{a,\n* b\n```\n}\n\n@misc{a,\n* b\n```\n}\n````\n"));
+    }
 }

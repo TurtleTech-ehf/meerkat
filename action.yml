@@ -6,7 +6,7 @@ branding:
 
 inputs:
   mode:
-    description: "Subcommand to run: fetch, rollup, contributions, check-cite, or render-citing"
+    description: "Subcommand to run: fetch, rollup, contributions, or check-cite"
     required: false
     default: "fetch"
   config:
@@ -29,14 +29,16 @@ runs:
       shell: bash
       env:
         PYTHONPATH: ${{ github.action_path }}/src
+        MEERKAT_MODE: ${{ inputs.mode }}
+        MEERKAT_CONFIG: ${{ inputs.config }}
       run: |
         set -euo pipefail
-        if [[ "${{ inputs.mode }}" == "rollup" ]]; then
-          python3 -m meerkat rollup --manifest "${{ inputs.config }}"
-        elif [[ "${{ inputs.mode }}" == "contributions" ]]; then
-          python3 -m meerkat contributions --manifest "${{ inputs.config }}"
-        elif [[ "${{ inputs.mode }}" == "check-cite" ]]; then
-          python3 -m meerkat check-cite --config "${{ inputs.config }}"
-        else
-          python3 -m meerkat fetch --config "${{ inputs.config }}"
-        fi
+        case "$MEERKAT_MODE" in
+          fetch | check-cite) option=--config ;;
+          rollup | contributions) option=--manifest ;;
+          *)
+            echo "::error::unknown mode '$MEERKAT_MODE'"
+            exit 1
+            ;;
+        esac
+        python3 -m meerkat "$MEERKAT_MODE" "$option" "$MEERKAT_CONFIG"

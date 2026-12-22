@@ -62,7 +62,7 @@ svg_doc_path = "/_static/adoption_summary.svg"
 page = "docs/orgmode/stats.org"
 ```
 
-Add `.github/workflows/update_stats.yml`:
+Add this step to a job in `.github/workflows/update_stats.yml`. It writes the files named under `[output]` into the checkout and commits nothing, so the job has to commit or deploy them afterwards.
 
 ```yaml
 - uses: TurtleTech-ehf/meerkat@v1

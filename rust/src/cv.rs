@@ -15,14 +15,17 @@
 
 use anyhow::{Context, Result};
 use serde_json::json;
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::CvOutputsConfig;
+use crate::contributions::{by_activity, compute_contributions_totals};
+use crate::fetch::atomic_write;
+use crate::markup::{Markup, html, latex, latex_url, link_target, one_line, typst};
 use crate::model::{
     ContributionsSnapshot, ContributionsTotals, ContributorProfile, PortfolioRollup,
-    UpstreamContribution,
+    UpstreamContribution, saturating_sum,
 };
+use crate::paths::inside;
 use crate::svg::format_commas;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,9 +59,10 @@ impl Default for CvRenderOptions {
 /// Construct a `ContributionsSnapshot` view from a `PortfolioRollup`.
 pub fn contributions_from_rollup(rollup: &PortfolioRollup) -> ContributionsSnapshot {
     let contributor = rollup.contributor.clone().unwrap_or_default();
-    let totals = rollup.contributions_totals.clone().unwrap_or_else(|| {
-        crate::contributions::compute_contributions_totals(&rollup.contributions)
-    });
+    let totals = rollup
+        .contributions_totals
+        .clone()
+        .unwrap_or_else(|| compute_contributions_totals(&rollup.contributions));
     ContributionsSnapshot {
         schema_version: rollup.schema_version,
         updated_utc: rollup.updated_utc.clone(),
@@ -74,51 +78,83 @@ pub fn contributions_from_rollup(rollup: &PortfolioRollup) -> ContributionsSnaps
     }
 }
 
-fn filtered_items<'a>(
-    snap: &'a ContributionsSnapshot,
-    opts: &CvRenderOptions,
-) -> Vec<&'a UpstreamContribution> {
-    let mut rows: Vec<&UpstreamContribution> = snap
-        .contributions
-        .iter()
-        .filter(|c| c.merged_prs >= opts.min_merged_prs)
-        .collect();
-    if let Some(limit) = opts.max_items {
-        rows.truncate(limit);
-    }
-    rows
+/// The projects of a CV and the numbers of its headline.
+struct Selection<'a> {
+    /// The projects to show, those with the most merged pull requests first.
+    rows: Vec<&'a UpstreamContribution>,
+    /// These count every project with enough merged pull requests, shown or not.
+    project_count: usize,
+    merged_prs: u64,
+    reviewed_prs: u64,
+    maintainer_count: usize,
 }
 
-fn escape_latex(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str(r"\textbackslash{}"),
-            '&' => out.push_str(r"\&"),
-            '%' => out.push_str(r"\%"),
-            '$' => out.push_str(r"\$"),
-            '#' => out.push_str(r"\#"),
-            '_' => out.push_str(r"\_"),
-            '{' => out.push_str(r"\{"),
-            '}' => out.push_str(r"\}"),
-            '~' => out.push_str(r"\textasciitilde{}"),
-            '^' => out.push_str(r"\textasciicircum{}"),
-            _ => out.push(ch),
+impl<'a> Selection<'a> {
+    fn new(snap: &'a ContributionsSnapshot, opts: &CvRenderOptions) -> Self {
+        let mut rows: Vec<&UpstreamContribution> = snap
+            .contributions
+            .iter()
+            .filter(|c| c.merged_prs >= opts.min_merged_prs)
+            .collect();
+        rows.sort_by(|a, b| by_activity(a, b));
+        let project_count = rows.len();
+        let merged_prs = saturating_sum(rows.iter().map(|c| c.merged_prs));
+        let reviewed_prs = saturating_sum(rows.iter().map(|c| c.reviewed_prs));
+        let maintainer_count = rows.iter().filter(|c| c.is_maintainer_role()).count();
+        if let Some(limit) = opts.max_items {
+            rows.truncate(limit);
+        }
+        Self {
+            rows,
+            project_count,
+            merged_prs,
+            reviewed_prs,
+            maintainer_count,
         }
     }
-    out
+
+    fn truncated(&self) -> bool {
+        self.rows.len() < self.project_count
+    }
+
+    /// What the numbers of an Org or Markdown page cover.
+    fn scope_note(&self) -> String {
+        let mut note = format!("{} upstream open-source projects", self.project_count);
+        if self.truncated() {
+            note.push_str(&format!(" (top {} listed below)", self.rows.len()));
+        }
+        note
+    }
 }
 
-fn escape_typst(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+/// `label`, which is LaTeX, as a link to `url`, or alone when that is no web address.
+fn latex_link(label: &str, url: &str) -> String {
+    match latex_url(url) {
+        Some(url) => format!(r"\meerkatHref{{{url}}}{{{label}}}"),
+        None => label.to_string(),
+    }
 }
 
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
+/// `label`, which is HTML, as a link to `url`, or alone when that is no web address.
+fn html_link(label: &str, url: &str) -> String {
+    match link_target(url) {
+        Some(url) => format!(r#"<a href="{}" rel="noopener">{label}</a>"#, html(&url)),
+        None => label.to_string(),
+    }
+}
+
+/// One project in the table of an Org or Markdown page.
+fn table_row(page: Markup, c: &UpstreamContribution) -> String {
+    let link = |label: &str, url: &str| page.link(label, url).unwrap_or_else(|| page.text(label));
+    format!(
+        "| {} | {} | {} | {} | {} | {} |",
+        link(&c.name, &c.repo_url),
+        page.cell(&c.display_role()),
+        link(&format_commas(c.merged_prs), &c.merged_prs_url),
+        link(&format_commas(c.reviewed_prs), &c.reviewed_prs_url),
+        format_commas(c.stars),
+        page.cell(&format_reach_notes(c)),
+    )
 }
 
 fn format_reach_notes(c: &UpstreamContribution) -> String {
@@ -166,22 +202,25 @@ fn format_project_clause(c: &UpstreamContribution) -> String {
         details.push(format!("{} {noun}", format_commas(c.reviewed_prs)));
     }
     if let Some(rank) = c.rank_label()
-        && c.contributor_rank <= 5 {
-            details.push(rank);
-        }
+        && c.contributor_rank <= 5
+    {
+        details.push(rank);
+    }
     if let Some(top_pkg) = c.packages.iter().max_by_key(|p| p.downloads)
-        && top_pkg.downloads >= 10_000 {
-            details.push(format!(
-                "{} {} downloads",
-                format_commas(top_pkg.downloads),
-                top_pkg.registry
-            ));
-        }
-    if details.is_empty() {
+        && top_pkg.downloads >= 10_000
+    {
+        details.push(format!(
+            "{} {} downloads",
+            format_commas(top_pkg.downloads),
+            top_pkg.registry
+        ));
+    }
+    let clause = if details.is_empty() {
         target
     } else {
         format!("{target} ({})", details.join(", "))
-    }
+    };
+    one_line(&clause)
 }
 
 fn join_english(items: &[String]) -> String {
@@ -199,8 +238,8 @@ fn join_english(items: &[String]) -> String {
 /// Generate a crisp, factual, non-hyped 1-paragraph CV / cover-letter summary
 /// directly from verified snapshot numbers. Never equates downloads to users.
 pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
-    if rows.is_empty() {
+    let cv = Selection::new(snap, opts);
+    if cv.rows.is_empty() {
         return "No upstream open-source contributions recorded.\n".into();
     }
 
@@ -208,7 +247,7 @@ pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
     let mut co_maintainers = Vec::new();
     let mut contributors = Vec::new();
 
-    for c in &rows {
+    for c in &cv.rows {
         let r = c.role.to_lowercase();
         if r.contains("co-maintainer") {
             co_maintainers.push(format_project_clause(c));
@@ -241,55 +280,35 @@ pub fn render_cv_prose(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
     }
 
     let first_sentence = format!("{}.", join_english(&clauses));
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let total_merged: u64 = if rows.len() < full_count && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if rows.len() < full_count && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
 
     let second_sentence = format!(
         "Across {} tracked upstream open-source projects (verified {} UTC): {} merged pull requests authored and {} pull requests by other contributors reviewed.",
-        full_count,
-        date_only,
-        format_commas(total_merged),
-        format_commas(total_reviewed),
+        cv.project_count,
+        one_line(date_only),
+        format_commas(cv.merged_prs),
+        format_commas(cv.reviewed_prs),
     );
 
     if !snap.contributor.summary.is_empty() {
-        format!("{}\n\n{first_sentence} {second_sentence}\n", snap.contributor.summary)
+        format!(
+            "{}\n\n{first_sentence} {second_sentence}\n",
+            snap.contributor.summary
+        )
     } else {
         format!("{first_sentence} {second_sentence}\n")
     }
 }
 
 pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
+    let cv = Selection::new(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let truncated = rows.len() < full_count;
-    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
     let handle = &snap.contributor.handle;
 
     let mut lines = vec![
         format!(
             "% Generated by TurtleTech-ehf/meerkat on {} UTC (zero-telemetry public GitHub/registry data)",
-            snap.updated_utc
+            one_line(&snap.updated_utc)
         ),
         "% Drop-in CV component: \\input{cv_contributions.tex}".into(),
         "% Optional packages: booktabs, hyperref (graceful fallback if hyperref is absent)".into(),
@@ -297,10 +316,10 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         String::new(),
         format!(
             r"\newcommand{{\meerkatContribSummary}}{{{} merged pull requests authored and {} peer reviews of others' pull requests across {} upstream open-source projects (as of {} UTC).}}",
-            format_commas(total_merged),
-            format_commas(total_reviewed),
-            full_count,
-            escape_latex(date_only)
+            format_commas(cv.merged_prs),
+            format_commas(cv.reviewed_prs),
+            cv.project_count,
+            latex(date_only)
         ),
         String::new(),
         r"\newcommand{\meerkatContribTable}{%".into(),
@@ -310,50 +329,34 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         r"\hline".into(),
     ];
 
-    for c in &rows {
-        let proj = if !c.repo_url.is_empty() {
-            format!(r"\meerkatHref{{{}}}{{{}}}", c.repo_url, escape_latex(&c.name))
-        } else {
-            escape_latex(&c.name)
-        };
-        let merged = if !c.merged_prs_url.is_empty() {
-            format!(
-                r"\meerkatHref{{{}}}{{{}}}",
-                c.merged_prs_url,
-                format_commas(c.merged_prs)
-            )
-        } else {
-            format_commas(c.merged_prs)
-        };
-        let reviewed = if !c.reviewed_prs_url.is_empty() {
-            format!(
-                r"\meerkatHref{{{}}}{{{}}}",
-                c.reviewed_prs_url,
-                format_commas(c.reviewed_prs)
-            )
-        } else {
-            format_commas(c.reviewed_prs)
-        };
-        let reach = escape_latex(&format_reach_notes(c));
+    for c in &cv.rows {
         lines.push(format!(
-            "{proj} & {} & {merged} & {reviewed} & {} & {reach} \\\\",
-            escape_latex(&c.display_role()),
+            "{} & {} & {} & {} & {} & {} \\\\",
+            latex_link(&latex(&c.name), &c.repo_url),
+            latex(&c.display_role()),
+            latex_link(&format_commas(c.merged_prs), &c.merged_prs_url),
+            latex_link(&format_commas(c.reviewed_prs), &c.reviewed_prs_url),
             format_commas(c.stars),
+            latex(&format_reach_notes(c)),
         ));
     }
 
-    let total_label = if truncated {
-        format!("Total ({full_count} projects; top {} shown)", rows.len())
+    let total_label = if cv.truncated() {
+        format!(
+            "Total ({} projects; top {} shown)",
+            cv.project_count,
+            cv.rows.len()
+        )
     } else {
-        format!("Total ({} projects)", rows.len())
+        format!("Total ({} projects)", cv.project_count)
     };
     lines.extend([
         r"\hline".into(),
         format!(
             r"\textbf{{{total_label}}} & --- & \textbf{{{}}} & \textbf{{{}}} & --- & \emph{{Public GitHub (@{})}} \\",
-            format_commas(total_merged),
-            format_commas(total_reviewed),
-            escape_latex(handle)
+            format_commas(cv.merged_prs),
+            format_commas(cv.reviewed_prs),
+            latex(handle)
         ),
         r"\hline".into(),
         r"\end{tabular}".into(),
@@ -363,12 +366,8 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         r"\begin{itemize}".into(),
     ]);
 
-    for c in &rows {
-        let proj = if !c.repo_url.is_empty() {
-            format!(r"\meerkatHref{{{}}}{{\textbf{{{}}}}}", c.repo_url, escape_latex(&c.name))
-        } else {
-            format!(r"\textbf{{{}}}", escape_latex(&c.name))
-        };
+    for c in &cv.rows {
+        let proj = latex_link(&format!(r"\textbf{{{}}}", latex(&c.name)), &c.repo_url);
         let mut stats_bits = vec![
             format!("{} merged PRs", format_commas(c.merged_prs)),
             format!("{} reviews of others' PRs", format_commas(c.reviewed_prs)),
@@ -376,15 +375,15 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         ];
         let reach = format_reach_notes(c);
         if !reach.is_empty() {
-            stats_bits.push(escape_latex(&reach));
+            stats_bits.push(latex(&reach));
         }
         lines.push(format!(
             r"  \item {proj} --- {}: {}.",
-            escape_latex(&c.display_role()),
+            latex(&c.display_role()),
             stats_bits.join("; ")
         ));
         for hl in &c.highlights {
-            lines.push(format!(r"    \\ \emph{{Highlight:}} {}", escape_latex(hl)));
+            lines.push(format!(r"    \\ \emph{{Highlight:}} {}", latex(hl)));
         }
     }
 
@@ -394,7 +393,7 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
         String::new(),
         format!(
             r"% Note: Project stars and package downloads reflect upstream project reach (downloads include repeat installations), not individual ownership. Verified via GitHub handle @{}.",
-            escape_latex(handle)
+            latex(handle)
         ),
         String::new(),
     ]);
@@ -403,59 +402,57 @@ pub fn render_cv_latex(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 }
 
 pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
+    let cv = Selection::new(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let truncated = rows.len() < full_count;
-    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
 
     let mut lines = vec![
         format!(
             "// Generated by TurtleTech-ehf/meerkat on {} UTC (zero-telemetry public GitHub/registry data)",
-            snap.updated_utc
+            one_line(&snap.updated_utc)
         ),
         "// Import in any Typst CV: #import \"cv_contributions.typ\": contributions-table, contributions-bullets, contributions-data".into(),
         String::new(),
         "#let contributions-meta = (".into(),
-        format!("  updated: \"{}\",", escape_typst(date_only)),
-        format!("  handle: \"{}\",", escape_typst(&snap.contributor.handle)),
-        format!("  name: \"{}\",", escape_typst(&snap.contributor.name)),
-        format!("  orcid: \"{}\",", escape_typst(&snap.contributor.orcid)),
-        format!("  project_count: {},", full_count),
-        format!("  shown_count: {},", rows.len()),
-        format!("  merged_prs: {},", total_merged),
-        format!("  reviewed_prs: {},", total_reviewed),
+        format!("  updated: \"{}\",", typst(date_only)),
+        format!("  handle: \"{}\",", typst(&snap.contributor.handle)),
+        format!("  name: \"{}\",", typst(&snap.contributor.name)),
+        format!("  orcid: \"{}\",", typst(&snap.contributor.orcid)),
+        format!("  project_count: {},", cv.project_count),
+        format!("  shown_count: {},", cv.rows.len()),
+        format!("  merged_prs: {},", cv.merged_prs),
+        format!("  reviewed_prs: {},", cv.reviewed_prs),
         ")".into(),
         String::new(),
         "#let contributions-data = (".into(),
     ];
 
-    for c in &rows {
-        let reach = format_reach_notes(c);
+    // The table and the list below show a project without a link when its address is empty.
+    let url = |address: &str| typst(&link_target(address).unwrap_or_default());
+    for c in &cv.rows {
         lines.push("  (".into());
-        lines.push(format!("    name: \"{}\",", escape_typst(&c.name)));
-        lines.push(format!("    repo: \"{}\",", escape_typst(&c.repo)));
-        lines.push(format!("    repo_url: \"{}\",", escape_typst(&c.repo_url)));
-        lines.push(format!("    role: \"{}\",", escape_typst(&c.display_role())));
-        lines.push(format!("    area: \"{}\",", escape_typst(&c.area)));
+        lines.push(format!("    name: \"{}\",", typst(&c.name)));
+        lines.push(format!("    repo: \"{}\",", typst(&c.repo)));
+        lines.push(format!("    repo_url: \"{}\",", url(&c.repo_url)));
+        lines.push(format!("    role: \"{}\",", typst(&c.display_role())));
+        lines.push(format!("    area: \"{}\",", typst(&c.area)));
         lines.push(format!("    merged_prs: {},", c.merged_prs));
         lines.push(format!("    reviewed_prs: {},", c.reviewed_prs));
         lines.push(format!("    commits: {},", c.commits));
         lines.push(format!("    contributor_rank: {},", c.contributor_rank));
         lines.push(format!("    stars: {},", c.stars));
-        lines.push(format!("    ecosystem_downloads: {},", c.ecosystem_downloads));
-        lines.push(format!("    merged_prs_url: \"{}\",", escape_typst(&c.merged_prs_url)));
-        lines.push(format!("    reviewed_prs_url: \"{}\",", escape_typst(&c.reviewed_prs_url)));
-        lines.push(format!("    reach: \"{}\",", escape_typst(&reach)));
+        lines.push(format!(
+            "    ecosystem_downloads: {},",
+            c.ecosystem_downloads
+        ));
+        lines.push(format!(
+            "    merged_prs_url: \"{}\",",
+            url(&c.merged_prs_url)
+        ));
+        lines.push(format!(
+            "    reviewed_prs_url: \"{}\",",
+            url(&c.reviewed_prs_url)
+        ));
+        lines.push(format!("    reach: \"{}\",", typst(&format_reach_notes(c))));
         lines.push("  ),".into());
     }
 
@@ -492,79 +489,37 @@ pub fn render_cv_typst(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> 
 }
 
 pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
+    let page = Markup::Org;
+    let handle = &snap.contributor.handle;
+    let cv = Selection::new(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let truncated = rows.len() < full_count;
-    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
 
     let mut lines = Vec::new();
     if opts.include_header {
-        lines.extend([
-            "* Contributions to Other Projects".into(),
-            String::new(),
-        ]);
+        lines.extend(["* Contributions to Other Projects".into(), String::new()]);
     }
-    let scope_note = if truncated {
-        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
-    } else {
-        format!("{} upstream open-source projects", rows.len())
-    };
+    let scope_note = cv.scope_note();
     lines.extend([
         format!(
-            "*{total_m} merged pull requests* authored and *{total_r} peer reviews* of other contributors' pull requests across *{scope_note}* (verified {date_only} UTC via GitHub =@{}=).",
-            snap.contributor.handle,
-            total_m = format_commas(total_merged),
-            total_r = format_commas(total_reviewed),
+            "*{} merged pull requests* authored and *{} peer reviews* of other contributors' pull requests across *{scope_note}* (verified {} UTC via GitHub {}).",
+            format_commas(cv.merged_prs),
+            format_commas(cv.reviewed_prs),
+            page.text(date_only),
+            page.code(&format!("@{handle}")),
         ),
         String::new(),
         "| Project | Role | Merged PRs | Other People's Reviewed | Project Stars | Ecosystem Reach / Notes |".into(),
         "|---------+------+------------+-------------------------+---------------+-------------------------|".into(),
     ]);
 
-    for c in &rows {
-        let proj = if !c.repo_url.is_empty() {
-            format!("[[{}][{}]]", c.repo_url, c.name)
-        } else {
-            c.name.clone()
-        };
-        let merged = if !c.merged_prs_url.is_empty() {
-            format!("[[{}][{}]]", c.merged_prs_url, format_commas(c.merged_prs))
-        } else {
-            format_commas(c.merged_prs)
-        };
-        let reviewed = if !c.reviewed_prs_url.is_empty() {
-            format!(
-                "[[{}][{}]]",
-                c.reviewed_prs_url,
-                format_commas(c.reviewed_prs)
-            )
-        } else {
-            format_commas(c.reviewed_prs)
-        };
-        lines.push(format!(
-            "| {proj} | {} | {merged} | {reviewed} | {} | {} |",
-            c.display_role(),
-            format_commas(c.stars),
-            format_reach_notes(c),
-        ));
-    }
+    lines.extend(cv.rows.iter().map(|c| table_row(page, c)));
 
     lines.extend([
         String::new(),
         format!(
-            "/Note: Counts reflect merged pull requests authored by =@{}= and peer reviews of others' pull requests (=reviewed-by:{handle} -author:{handle}=). Project stars and package downloads measure upstream project reach (downloads include repeat installations), not individual ownership./",
-            snap.contributor.handle,
-            handle = snap.contributor.handle
+            "/Note: Counts reflect merged pull requests authored by {} and peer reviews of others' pull requests ({}). Project stars and package downloads measure upstream project reach (downloads include repeat installations), not individual ownership./",
+            page.code(&format!("@{handle}")),
+            page.code(&format!("reviewed-by:{handle} -author:{handle}")),
         ),
         String::new(),
     ]);
@@ -573,75 +528,41 @@ pub fn render_cv_org(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> St
 }
 
 pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
+    let page = Markup::Markdown;
+    let handle = &snap.contributor.handle;
+    let cv = Selection::new(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let truncated = rows.len() < full_count;
-    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
 
     let mut lines = Vec::new();
     if opts.include_header {
-        lines.extend([
-            "## Contributions to Other Projects".into(),
-            String::new(),
-        ]);
+        lines.extend(["## Contributions to Other Projects".into(), String::new()]);
     }
-    let scope_note = if truncated {
-        format!("{full_count} upstream open-source projects (top {} listed below)", rows.len())
-    } else {
-        format!("{} upstream open-source projects", rows.len())
-    };
+    let scope_note = cv.scope_note();
     lines.extend([
         format!(
-            "**{} merged pull requests** authored and **{} peer reviews** of other contributors' pull requests across **{scope_note}** (verified {date_only} UTC via GitHub `@{}`).",
-            format_commas(total_merged),
-            format_commas(total_reviewed),
-            snap.contributor.handle,
+            "**{} merged pull requests** authored and **{} peer reviews** of other contributors' pull requests across **{scope_note}** (verified {} UTC via GitHub {}).",
+            format_commas(cv.merged_prs),
+            format_commas(cv.reviewed_prs),
+            page.text(date_only),
+            page.code(&format!("@{handle}")),
         ),
         String::new(),
         "| Project | Role | Merged PRs | Other People's Reviewed | Project Stars | Ecosystem Reach / Notes |".into(),
         "|---|---|---:|---:|---:|---|".into(),
     ]);
 
-    for c in &rows {
-        let proj = if !c.repo_url.is_empty() {
-            format!("[{}]({})", c.name, c.repo_url)
-        } else {
-            c.name.clone()
-        };
-        let merged = if !c.merged_prs_url.is_empty() {
-            format!("[{}]({})", format_commas(c.merged_prs), c.merged_prs_url)
-        } else {
-            format_commas(c.merged_prs)
-        };
-        let reviewed = if !c.reviewed_prs_url.is_empty() {
-            format!("[{}]({})", format_commas(c.reviewed_prs), c.reviewed_prs_url)
-        } else {
-            format_commas(c.reviewed_prs)
-        };
-        lines.push(format!(
-            "| {proj} | {} | {merged} | {reviewed} | {} | {} |",
-            c.display_role(),
-            format_commas(c.stars),
-            format_reach_notes(c),
-        ));
-    }
+    lines.extend(cv.rows.iter().map(|c| table_row(page, c)));
 
-    let has_highlights = rows.iter().any(|c| !c.highlights.is_empty());
+    let has_highlights = cv.rows.iter().any(|c| !c.highlights.is_empty());
     if has_highlights {
-        lines.extend([String::new(), "### Selected Highlights".into(), String::new()]);
-        for c in &rows {
+        lines.extend([
+            String::new(),
+            "### Selected Highlights".into(),
+            String::new(),
+        ]);
+        for c in &cv.rows {
             for hl in &c.highlights {
-                lines.push(format!("- **{}**: {hl}", c.name));
+                lines.push(format!("- **{}**: {}", page.text(&c.name), one_line(hl)));
             }
         }
     }
@@ -649,8 +570,9 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
     lines.extend([
         String::new(),
         format!(
-            "*Counts reflect merged pull requests authored by `@{h}` and peer reviews on others' pull requests (`reviewed-by:{h} -author:{h}`). Project stars and registry downloads represent upstream project reach (downloads include repeat installations and CI), kept strictly separate from owned project totals.*",
-            h = snap.contributor.handle
+            "*Counts reflect merged pull requests authored by {} and peer reviews on others' pull requests ({}). Project stars and registry downloads represent upstream project reach (downloads include repeat installations and CI), kept strictly separate from owned project totals.*",
+            page.code(&format!("@{handle}")),
+            page.code(&format!("reviewed-by:{handle} -author:{handle}")),
         ),
         String::new(),
     ]);
@@ -659,8 +581,9 @@ pub fn render_cv_markdown(snap: &ContributionsSnapshot, opts: &CvRenderOptions) 
 }
 
 pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
-    let projects: Vec<serde_json::Value> = rows
+    let cv = Selection::new(snap, opts);
+    let projects: Vec<serde_json::Value> = cv
+        .rows
         .iter()
         .map(|c| {
             let mut highlights = vec![format!(
@@ -701,15 +624,13 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
                 },
                 "highlights": highlights,
                 "keywords": keywords,
-                "url": c.repo_url,
+                "url": link_target(&c.repo_url).unwrap_or_default(),
                 "roles": [c.display_role()],
                 "entity": c.repo,
                 "type": "open-source",
             });
             if !c.since.is_empty() {
-                obj.as_object_mut()
-                    .unwrap()
-                    .insert("startDate".into(), json!(c.since));
+                obj["startDate"] = json!(c.since);
             }
             obj
         })
@@ -719,7 +640,7 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
         "$schema": "https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json",
         "basics": {
             "name": snap.contributor.name,
-            "url": snap.contributor.url,
+            "url": link_target(&snap.contributor.url).unwrap_or_default(),
             "summary": render_cv_prose(snap, opts).trim(),
             "profiles": [
                 {
@@ -740,30 +661,12 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
         }
     });
 
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()) + "\n"
+    format!("{payload:#}\n")
 }
 
 pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
-    let rows = filtered_items(snap, opts);
+    let cv = Selection::new(snap, opts);
     let date_only = snap.updated_utc.get(..10).unwrap_or(&snap.updated_utc);
-    let full_count = snap.totals.project_count.max(rows.len() as u32) as usize;
-    let truncated = rows.len() < full_count;
-    let total_merged: u64 = if truncated && snap.totals.merged_prs > 0 {
-        snap.totals.merged_prs
-    } else {
-        rows.iter().map(|c| c.merged_prs).sum()
-    };
-    let total_reviewed: u64 = if truncated && snap.totals.reviewed_prs > 0 {
-        snap.totals.reviewed_prs
-    } else {
-        rows.iter().map(|c| c.reviewed_prs).sum()
-    };
-    let maintainer_count = if truncated && snap.totals.maintainer_count > 0 {
-        snap.totals.maintainer_count as usize
-    } else {
-        rows.iter().filter(|c| c.is_maintainer_role()).count()
-    };
-
     let mut out = String::new();
     out.push_str(
         r#"<section class="meerkat-contributions" aria-labelledby="mk-contrib-heading">
@@ -836,52 +739,28 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
   <thead><tr><th>Project</th><th>Role</th><th class="num">Merged PRs</th><th class="num">Reviews (Others)</th><th class="num">Project Stars</th><th>Scope / Ecosystem Reach</th></tr></thead>
   <tbody>
 "#,
-        escape_html(date_only),
-        escape_html(&snap.contributor.handle),
-        format_commas(total_merged),
-        format_commas(total_reviewed),
-        full_count,
-        maintainer_count,
+        html(date_only),
+        html(&snap.contributor.handle),
+        format_commas(cv.merged_prs),
+        format_commas(cv.reviewed_prs),
+        cv.project_count,
+        cv.maintainer_count,
     ));
 
-    for c in &rows {
-        let proj = if !c.repo_url.is_empty() {
-            format!(
-                r#"<a href="{}" rel="noopener">{}</a>"#,
-                escape_html(&c.repo_url),
-                escape_html(&c.name)
-            )
-        } else {
-            escape_html(&c.name)
-        };
-        let merged = if !c.merged_prs_url.is_empty() {
-            format!(
-                r#"<a href="{}" rel="noopener">{}</a>"#,
-                escape_html(&c.merged_prs_url),
-                format_commas(c.merged_prs)
-            )
-        } else {
-            format_commas(c.merged_prs)
-        };
-        let reviewed = if !c.reviewed_prs_url.is_empty() {
-            format!(
-                r#"<a href="{}" rel="noopener">{}</a>"#,
-                escape_html(&c.reviewed_prs_url),
-                format_commas(c.reviewed_prs)
-            )
-        } else {
-            format_commas(c.reviewed_prs)
-        };
+    for c in &cv.rows {
         let rank_html = c
             .rank_label()
-            .map(|r| format!(r#"<span class="mk-badge rank">{}</span>"#, escape_html(&r)))
+            .map(|r| format!(r#"<span class="mk-badge rank">{}</span>"#, html(&r)))
             .unwrap_or_default();
-        let reach = escape_html(&format_reach_notes(c));
         out.push_str(&format!(
-            r#"    <tr><td>{proj}</td><td><span class="mk-badge">{}</span>{rank_html}</td><td class="num">{merged}</td><td class="num">{reviewed}</td><td class="num">{}</td><td>{reach}</td></tr>
+            r#"    <tr><td>{}</td><td><span class="mk-badge">{}</span>{rank_html}</td><td class="num">{}</td><td class="num">{}</td><td class="num">{}</td><td>{}</td></tr>
 "#,
-            escape_html(&c.display_role()),
+            html_link(&html(&c.name), &c.repo_url),
+            html(&c.display_role()),
+            html_link(&format_commas(c.merged_prs), &c.merged_prs_url),
+            html_link(&format_commas(c.reviewed_prs), &c.reviewed_prs_url),
             format_commas(c.stars),
+            html(&format_reach_notes(c)),
         ));
     }
 
@@ -892,17 +771,13 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
 <p class="mk-note">Counts reflect merged pull requests authored by @{h} and peer reviews on others' pull requests (<code>reviewed-by:{h} -author:{h}</code>). Project stars and package downloads indicate upstream project reach (downloads include repeat installs and CI) and are never added to owned-project totals.</p>
 </section>
 "#,
-        h = escape_html(&snap.contributor.handle),
+        h = html(&snap.contributor.handle),
     ));
 
     out
 }
 
-pub fn render_cv(
-    snap: &ContributionsSnapshot,
-    fmt: CvFormat,
-    opts: &CvRenderOptions,
-) -> String {
+pub fn render_cv(snap: &ContributionsSnapshot, fmt: CvFormat, opts: &CvRenderOptions) -> String {
     match fmt {
         CvFormat::Latex => render_cv_latex(snap, opts),
         CvFormat::Typst => render_cv_typst(snap, opts),
@@ -914,6 +789,24 @@ pub fn render_cv(
     }
 }
 
+impl CvOutputsConfig {
+    /// Every configured file with the format it receives.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = (CvFormat, &PathBuf)> {
+        [
+            (CvFormat::Latex, &self.latex),
+            (CvFormat::Typst, &self.typst),
+            (CvFormat::Org, &self.org),
+            (CvFormat::Markdown, &self.markdown),
+            (CvFormat::JsonResume, &self.json_resume),
+            (CvFormat::Html, &self.html),
+            (CvFormat::Prose, &self.prose),
+        ]
+        .into_iter()
+        .filter_map(|(format, path)| Some((format, path.as_ref()?)))
+    }
+}
+
+/// Write every configured CV file, all of them below `root_dir`.
 pub fn write_cv_outputs(
     snap: &ContributionsSnapshot,
     cv: &CvOutputsConfig,
@@ -924,24 +817,10 @@ pub fn write_cv_outputs(
         min_merged_prs: cv.min_prs,
         include_header: true,
     };
-    let targets: [(&Option<std::path::PathBuf>, CvFormat); 7] = [
-        (&cv.latex, CvFormat::Latex),
-        (&cv.typst, CvFormat::Typst),
-        (&cv.org, CvFormat::Org),
-        (&cv.markdown, CvFormat::Markdown),
-        (&cv.json_resume, CvFormat::JsonResume),
-        (&cv.html, CvFormat::Html),
-        (&cv.prose, CvFormat::Prose),
-    ];
-    for (opt_path, fmt) in targets {
-        if let Some(rel) = opt_path {
-            let abs = root_dir.join(rel);
-            if let Some(parent) = abs.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&abs, render_cv(snap, fmt, &opts))
-                .with_context(|| format!("writing CV output {}", abs.display()))?;
-        }
+    for (format, path) in cv.targets() {
+        let file = inside(root_dir, path)?;
+        atomic_write(&file, render_cv(snap, format, &opts).as_bytes())
+            .with_context(|| format!("writing CV output {}", file.display()))?;
     }
     Ok(())
 }
@@ -963,5 +842,218 @@ pub fn build_contributions_snapshot(
         contributor,
         contributions,
         totals,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn cv_files_are_written_below_the_given_directory_only() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let snap = ContributionsSnapshot::default();
+
+        let own = CvOutputsConfig {
+            org: Some("cv/contributions.org".into()),
+            ..Default::default()
+        };
+        write_cv_outputs(&snap, &own, &root).unwrap();
+        assert!(root.join("cv/contributions.org").is_file());
+
+        for path in [dir.path().join("prose.txt"), "../prose.txt".into()] {
+            let cv = CvOutputsConfig {
+                prose: Some(path),
+                ..Default::default()
+            };
+            assert!(write_cv_outputs(&snap, &cv, &root).is_err(), "{cv:?}");
+            assert!(!dir.path().join("prose.txt").exists());
+        }
+    }
+
+    #[test]
+    fn headline_numbers_cover_the_projects_that_pass_the_filter() {
+        let project = |name: &str, merged_prs: u64, reviewed_prs: u64| UpstreamContribution {
+            name: name.into(),
+            role: "maintainer".into(),
+            merged_prs,
+            reviewed_prs,
+            ..Default::default()
+        };
+        let contributions = vec![
+            project("small", 10, 1),
+            project("medium", 20, 2),
+            project("large", 1000, 4),
+        ];
+        let snap = ContributionsSnapshot {
+            totals: compute_contributions_totals(&contributions),
+            contributions,
+            ..Default::default()
+        };
+        let render = |format, min_merged_prs, max_items| {
+            let opts = CvRenderOptions {
+                max_items,
+                min_merged_prs,
+                include_header: true,
+            };
+            render_cv(&snap, format, &opts)
+        };
+
+        let prose = render(CvFormat::Prose, 50, None);
+        assert!(
+            prose.starts_with("Maintain large (1,000 merged PRs, 4 reviews). Across 1 tracked")
+        );
+        assert!(prose.contains(" 1,000 merged pull requests authored and 4 pull requests by"));
+
+        // The shown projects are the largest ones, and the total still covers the others.
+        let latex = render(CvFormat::Latex, 0, Some(1));
+        assert!(latex.contains(r"\textbf{Total (3 projects; top 1 shown)} & --- & \textbf{1,030}"));
+        assert!(latex.contains("large & Maintainer") && !latex.contains("small"));
+        let latex = render(CvFormat::Latex, 50, None);
+        assert!(latex.contains(r"\textbf{Total (1 projects)} & --- & \textbf{1,000}"));
+
+        let typst = render(CvFormat::Typst, 20, Some(1));
+        assert!(typst.contains(
+            "  project_count: 2,\n  shown_count: 1,\n  merged_prs: 1020,\n  reviewed_prs: 6,\n"
+        ));
+        for (format, headline) in [
+            (
+                CvFormat::Org,
+                "*1,020 merged pull requests* authored and *6 peer reviews* of other contributors' \
+                 pull requests across *2 upstream open-source projects (top 1 listed below)*",
+            ),
+            (
+                CvFormat::Markdown,
+                "across **2 upstream open-source projects (top 1 listed below)**",
+            ),
+            (
+                CvFormat::Html,
+                "<strong>2</strong><span>Upstream projects</span></div>\n  \
+                 <div class=\"mk-kpi\"><strong>2</strong><span>Maintainer roles</span>",
+            ),
+        ] {
+            let text = render(format, 20, Some(1));
+            assert!(text.contains(headline), "{format:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_resume_project_starts_only_when_the_year_is_known() {
+        let project = |since: &str, merged_prs| UpstreamContribution {
+            since: since.into(),
+            merged_prs,
+            ..Default::default()
+        };
+        let snap = ContributionsSnapshot {
+            contributions: vec![project("2021", 2), project("", 1)],
+            ..Default::default()
+        };
+        let text = render_cv(&snap, CvFormat::JsonResume, &CvRenderOptions::default());
+        let resume: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(resume["projects"][0]["startDate"], "2021");
+        assert_eq!(resume["projects"][1].get("startDate"), None);
+    }
+
+    #[test]
+    fn headline_numbers_do_not_wrap_around() {
+        let project = UpstreamContribution {
+            merged_prs: u64::MAX,
+            reviewed_prs: u64::MAX,
+            ..Default::default()
+        };
+        let snap = ContributionsSnapshot {
+            contributions: vec![project.clone(), project],
+            ..Default::default()
+        };
+        let prose = render_cv(&snap, CvFormat::Prose, &CvRenderOptions::default());
+        assert!(prose.contains(" 18,446,744,073,709,551,615 merged pull requests authored"));
+    }
+
+    #[test]
+    fn values_do_not_become_code_in_any_format() {
+        let snap = ContributionsSnapshot {
+            updated_utc: "2026\n\\write18{x}".into(),
+            contributor: ContributorProfile {
+                handle: "octo`=\ncat".into(),
+                url: "javascript:alert(1)".into(),
+                ..Default::default()
+            },
+            contributions: vec![UpstreamContribution {
+                name: "A\"]|<b>\n#let x = 1".into(),
+                role: "lead | one\ntwo".into(),
+                repo_url: "https://example.org/a}b\n\\write18{x}".into(),
+                merged_prs: 1234,
+                merged_prs_url: "javascript:alert(1)".into(),
+                reviewed_prs: 5,
+                reviewed_prs_url: "https://example.org/pulls?q=is%3Apr&p=1#top".into(),
+                highlights: vec!["first\n# second".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let expected: [(CvFormat, &[&str]); 7] = [
+            (
+                CvFormat::Latex,
+                &[
+                    r"% Generated by TurtleTech-ehf/meerkat on 2026 \write18{x} UTC (zero",
+                    r#"\meerkatHref{https://example.org/a\%7Db\%20\%5Cwrite18\%7Bx\%7D}{A"]|<b> \#let x = 1} & Lead | one two & 1,234 & \meerkatHref{https://example.org/pulls?q=is\%3Apr\&p=1\#top}{5} & 0 &  \\"#,
+                    r"\emph{Highlight:} first \# second",
+                ],
+            ),
+            (
+                CvFormat::Typst,
+                &[
+                    r"// Generated by TurtleTech-ehf/meerkat on 2026 \write18{x} UTC (zero",
+                    r#"  updated: "2026 \\writ","#,
+                    r#"    name: "A\"]|<b> #let x = 1","#,
+                    r#"    repo_url: "https://example.org/a%7Db%20%5Cwrite18%7Bx%7D","#,
+                    r#"    merged_prs_url: "","#,
+                ],
+            ),
+            (
+                CvFormat::Org,
+                &[
+                    r"(verified =2026 \writ= UTC via GitHub ~@octo%60= cat~).",
+                    r#"| [[https://example.org/a%7Db%20%5Cwrite18%7Bx%7D][~A"%5D%7C<b> #let x = 1~]] | Lead \vert{} one two | 1,234 | [[https://example.org/pulls?q=is%3Apr&p=1#top][5]] | 0 |  |"#,
+                ],
+            ),
+            (
+                CvFormat::Markdown,
+                &[
+                    r"(verified 2026 \\writ UTC via GitHub `@octo%60= cat`).",
+                    r#"| [A"\]\|&lt;b&gt; #let x &#61; 1](https://example.org/a%7Db%20%5Cwrite18%7Bx%7D) | Lead \| one two | 1,234 | [5](https://example.org/pulls?q=is%3Apr&p=1#top) | 0 |  |"#,
+                    r#"- **A"\]\|&lt;b&gt; #let x &#61; 1**: first # second"#,
+                ],
+            ),
+            (
+                CvFormat::JsonResume,
+                &[
+                    r#""url": """#,
+                    r#""url": "https://example.org/a%7Db%20%5Cwrite18%7Bx%7D""#,
+                ],
+            ),
+            (
+                CvFormat::Html,
+                &[
+                    r#"<td><a href="https://example.org/a%7Db%20%5Cwrite18%7Bx%7D" rel="noopener">A&quot;]|&lt;b&gt; #let x = 1</a></td>"#,
+                    r#"<td class="num">1,234</td><td class="num"><a href="https://example.org/pulls?q=is%3Apr&amp;p=1#top" rel="noopener">5</a></td>"#,
+                ],
+            ),
+            (
+                CvFormat::Prose,
+                &[r#"A"]|<b> #let x = 1 (1,234 merged PRs, 5 reviews)"#],
+            ),
+        ];
+        for (format, parts) in expected {
+            let text = render_cv(&snap, format, &CvRenderOptions::default());
+            for part in parts {
+                assert!(text.contains(part), "{format:?}: {part}\n{text}");
+            }
+            assert!(!text.contains("javascript:"), "{format:?}: {text}");
+        }
     }
 }

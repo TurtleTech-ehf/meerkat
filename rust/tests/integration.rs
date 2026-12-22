@@ -300,7 +300,10 @@ fn capnp_snapshot_packed_and_unpacked_roundtrip() {
         (packed.len() as f64 / json_bytes.len() as f64) * 100.0
     );
 
-    assert!(packed.len() < unpacked.len(), "packed should be smaller than unpacked");
+    assert!(
+        packed.len() < unpacked.len(),
+        "packed should be smaller than unpacked"
+    );
     assert!(
         packed.len() < json_bytes.len(),
         "packed Cap'n Proto ({}) should beat compact JSON ({})",
@@ -337,6 +340,7 @@ fn capnp_rollup_roundtrip() {
             all_downloads: 22_000,
             stars: 87,
             citations: 18,
+            citations_by_doi: BTreeMap::from([("10.1021/acs.jctc.5c00866".into(), 18)]),
             antics_visitor_days: 420,
             antics_pageviews: 1_337,
             antics_dashboard_url: "https://antics.turtletech.us/d/tok123".into(),
@@ -366,6 +370,36 @@ fn capnp_rollup_roundtrip() {
     assert_eq!(rollup, decoded);
     let svg = render_rollup_svg(&decoded);
     assert!(svg.contains("<svg") && svg.contains("Meerkat"));
+}
+
+#[test]
+fn rollup_omitted_contribution_totals_stay_absent() {
+    let rollup = PortfolioRollup {
+        contributions: vec![UpstreamContribution {
+            name: "one".into(),
+            slug: "one".into(),
+            ..Default::default()
+        }],
+        contributions_totals: None,
+        ..Default::default()
+    };
+    let decoded = decode_rollup_packed(&encode_rollup_packed(&rollup).unwrap()).unwrap();
+    assert_eq!(decoded, rollup);
+}
+
+#[test]
+fn rollup_zero_project_contribution_totals_roundtrip() {
+    let rollup = PortfolioRollup {
+        contributions_totals: Some(ContributionsTotals {
+            project_count: 0,
+            merged_prs: 7,
+            commits: 3,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let decoded = decode_rollup_packed(&encode_rollup_packed(&rollup).unwrap()).unwrap();
+    assert_eq!(decoded, rollup);
 }
 
 #[test]
@@ -517,11 +551,212 @@ stats_capnp_url = "https://example.org/b/stats.capnp.bin"
 
     assert_eq!(rollup.totals.ok_count, 2);
     assert_eq!(rollup.totals.unique_doi_count, 1);
-    assert_eq!(rollup.totals.citations, 25, "shared DOI must be deduplicated at max(18, 25)");
+    assert_eq!(
+        rollup.totals.citations, 25,
+        "shared DOI must be deduplicated at max(18, 25)"
+    );
     assert_eq!(rollup.totals.all_downloads, 44_000);
     assert_eq!(rollup.totals.total_code, 9_700);
     assert!(root.join("rollup.capnp.bin").exists());
     assert!(root.join("rollup.md").exists());
+}
+
+#[test]
+fn rollup_keeps_the_last_report_of_a_project_that_does_not_answer() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("rollup.toml"),
+        r#"
+[rollup]
+title = "Shared Paper Portfolio"
+scope = "test-lab"
+
+[output]
+format = "myst"
+json = "rollup.json"
+capnp = "rollup.capnp.bin"
+svg = "rollup.svg"
+page = "rollup.md"
+
+[[projects]]
+name = "Meerkat"
+slug = "meerkat"
+stats_json_url = "https://example.org/a/stats.json"
+stats_capnp_url = "https://example.org/a/stats.capnp.bin"
+
+[[projects]]
+name = "SiblingTool"
+slug = "sibling"
+stats_json_url = "https://example.org/b/stats.json"
+
+[[projects]]
+name = "Silent"
+slug = "silent"
+stats_json_url = "https://example.org/c/stats.json"
+docs_url = "https://example.org/c/"
+"#,
+    )
+    .unwrap();
+    let cfg = load_rollup_config(&root.join("rollup.toml")).unwrap();
+    let report = |citations: u64| {
+        let mut snap = sample_snapshot();
+        snap.scholarly.works[0].citations = citations;
+        snap
+    };
+    let meerkat = |citations: u64| {
+        MockFetcher::new().with_bytes(
+            "example.org/a/stats.capnp.bin",
+            encode_snapshot_packed(&report(citations)).unwrap(),
+        )
+    };
+    let run =
+        |fetcher: &MockFetcher, now: &str| run_rollup(&cfg, fetcher, Some(now), None).unwrap();
+    let statuses = |rollup: &PortfolioRollup| -> Vec<&'static str> {
+        let rows = rollup.projects.iter();
+        rows.map(|row| row.status.as_str()).collect()
+    };
+    let kept = |row: &RollupProject| RollupProject {
+        status: CollectorStatus::Cached,
+        ..row.clone()
+    };
+
+    let both = meerkat(20).with_json(
+        "example.org/b/stats.json",
+        serde_json::to_value(report(25)).unwrap(),
+    );
+    let first = run(&both, "2026-12-14T06:00:00Z");
+    let first_capnp = fs::read(root.join("rollup.capnp.bin")).unwrap();
+    assert_eq!(statuses(&first), ["ok", "ok", "error"]);
+    assert_eq!((first.totals.ok_count, first.totals.citations), (2, 25));
+
+    // The sibling publishes an empty document: its figures stay and a shared DOI counts once
+    let one = meerkat(30).with_json("example.org/b/stats.json", json!({}));
+    let second = run(&one, "2026-12-21T06:00:00Z");
+    assert_eq!(statuses(&second), ["ok", "cached", "error"]);
+    assert_eq!(second.projects[1], kept(&first.projects[1]));
+    assert_eq!((second.totals.ok_count, second.totals.citations), (1, 30));
+    assert_eq!(second.totals.unique_doi_count, 1);
+    assert_eq!(second.totals.all_downloads, 44_000);
+    let packed = fs::read(root.join("rollup.capnp.bin")).unwrap();
+    assert_eq!(decode_rollup_packed(&packed).unwrap(), second);
+
+    let page = fs::read_to_string(root.join("rollup.md")).unwrap();
+    assert!(
+        page.contains(
+            "1 of 3 projects reporting on 2026-12-21 UTC, 1 more from an earlier report."
+        )
+    );
+    assert!(page.contains("Figures kept from the report of 2026-12-13 UTC."));
+    let (_, unavailable) = page.split_once("Report unavailable").unwrap();
+    assert!(unavailable.contains("Silent") && !unavailable.contains("SiblingTool"));
+    let chart = fs::read_to_string(root.join("rollup.svg")).unwrap();
+    assert!(chart.contains("1 of 3 projects reporting, 1 more from an earlier report"));
+
+    // Nobody answers, and an older Cap'n Proto copy does not bring its figures back
+    fs::write(root.join("rollup.capnp.bin"), first_capnp).unwrap();
+    let third = run(&MockFetcher::new(), "2026-12-28T06:00:00Z");
+    assert_eq!(statuses(&third), ["cached", "cached", "error"]);
+    assert_eq!(third.projects[0], kept(&second.projects[0]));
+    assert_eq!(third.projects[1], second.projects[1]);
+    assert_eq!((third.totals.ok_count, third.totals.citations), (0, 30));
+}
+
+#[test]
+fn rollup_continues_contributions_from_the_newest_copy() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("rollup.toml"),
+        r#"
+[rollup]
+title = "Portfolio"
+
+[contributor]
+handle = "octocat"
+
+[output]
+format = "json"
+json = "rollup.json"
+capnp = "rollup.capnp.bin"
+
+[[projects]]
+name = "Meerkat"
+slug = "meerkat"
+stats_json_url = "https://example.org/a/stats.json"
+
+[[contributions]]
+name = "Widgets"
+repo = "acme/widgets"
+"#,
+    )
+    .unwrap();
+    let cfg = load_rollup_config(&root.join("rollup.toml")).unwrap();
+    let published = |updated_utc: &str, merged_prs: u64| PortfolioRollup {
+        updated_utc: updated_utc.into(),
+        contributions: vec![UpstreamContribution {
+            slug: "widgets".into(),
+            repo: "acme/widgets".into(),
+            merged_prs,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let newer = published("2026-12-14T06:00:00Z", 9);
+    let older = published("2026-12-07T06:00:00Z", 4);
+    for (json, capnp) in [(&newer, &older), (&older, &newer)] {
+        fs::write(root.join("rollup.json"), serde_json::to_vec(json).unwrap()).unwrap();
+        fs::write(
+            root.join("rollup.capnp.bin"),
+            encode_rollup_packed(capnp).unwrap(),
+        )
+        .unwrap();
+        let offline = MockFetcher::new();
+        let rollup = run_rollup(&cfg, &offline, Some("2026-12-21T06:00:00Z"), None).unwrap();
+        assert_eq!(rollup.contributions.len(), 1);
+        let row = &rollup.contributions[0];
+        assert_eq!((row.status, row.merged_prs), (CollectorStatus::Cached, 9));
+    }
+}
+
+#[test]
+fn rollup_takes_only_reports_with_figures() {
+    let dir = TempDir::new().unwrap();
+    let replies = [
+        ("empty", json!({})),
+        ("refused", json!({ "error": "not found" })),
+        ("garbled", json!({ "totals": { "all_downloads": "many" } })),
+        ("zero", json!({ "totals": { "all_downloads": 0 } })),
+    ];
+    let mut manifest = String::from(
+        "[rollup]\ntitle = \"Portfolio\"\n[output]\nformat = \"json\"\njson = \"rollup.json\"\ncapnp = false\n",
+    );
+    let mut fetcher = MockFetcher::new().with_bytes(
+        "example.org/blank.capnp.bin",
+        encode_snapshot_packed(&StatsSnapshot::default()).unwrap(),
+    );
+    for (name, reply) in replies {
+        manifest.push_str(&format!(
+            "[[projects]]\nname = \"{name}\"\nstats_json_url = \"https://example.org/{name}.json\"\n"
+        ));
+        fetcher = fetcher.with_json(&format!("example.org/{name}.json"), reply);
+    }
+    manifest.push_str(
+        "[[projects]]\nname = \"blank\"\nstats_json_url = \"https://example.org/blank.json\"\nstats_capnp_url = \"https://example.org/blank.capnp.bin\"\n",
+    );
+    let path = dir.path().join("rollup.toml");
+    fs::write(&path, manifest).unwrap();
+
+    let cfg = load_rollup_config(&path).unwrap();
+    let rollup = run_rollup(&cfg, &fetcher, Some("2026-12-21T06:00:00Z"), None).unwrap();
+    let reported: Vec<&str> = rollup
+        .projects
+        .iter()
+        .filter(|row| row.status == CollectorStatus::Ok)
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(reported, ["zero"]);
+    assert_eq!(rollup.totals.ok_count, 1);
 }
 
 #[test]
@@ -576,11 +811,11 @@ bibtex = """
     let errs = check_citations(&cfg, false, &MockFetcher::new());
     assert!(errs.is_empty(), "unexpected errors: {errs:?}");
 
-    let cpp = generate_cpp_header(&cfg, Some("eon::cite"));
+    let cpp = generate_cpp_header(&cfg, Some("eon::cite")).unwrap();
     assert!(cpp.contains("namespace eon::cite") && cpp.contains("GprDimer"));
     let rs = generate_rust_module(&cfg).unwrap();
     assert!(rs.contains("AtomicU64") && rs.contains("pub fn please_cite"));
-    let py = generate_python_module(&cfg);
+    let py = generate_python_module(&cfg).unwrap();
     assert!(py.contains("please_cite = cite") && py.contains("enable_atexit_citations"));
     let org = render_citing_page(&cfg, "org");
     assert!(org.contains("#+TITLE: Citing eOn"));
@@ -600,7 +835,11 @@ fn self_repo_tokei_and_git_health_scan() {
         &exclude,
         "2026-12-13T18:00:00Z",
     );
-    assert!(cb.total_code > 1_000, "expected >1000 SLOC, got {}", cb.total_code);
+    assert!(
+        cb.total_code > 1_000,
+        "expected >1000 SLOC, got {}",
+        cb.total_code
+    );
     assert!(
         cb.languages.iter().any(|l| l.name == "Rust"),
         "expected Rust in language list: {:?}",
@@ -860,23 +1099,38 @@ crates = ["dlpk"]
     assert!(typst.contains("#let contributions-table()") && typst.contains("merged_prs: 88"));
 
     let org = fs::read_to_string(root.join("cv/contributions.org")).unwrap();
-    assert!(org.contains("* Contributions to Other Projects") && org.contains("reviewed-by:HaoZeke -author:HaoZeke"));
+    assert!(
+        org.contains("* Contributions to Other Projects")
+            && org.contains("reviewed-by:HaoZeke -author:HaoZeke")
+    );
 
     let md = fs::read_to_string(root.join("cv/contributions.md")).unwrap();
-    assert!(md.contains("https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke"));
+    assert!(
+        md.contains("https://github.com/numpy/numpy/pulls?q=is%3Apr+is%3Amerged+author%3AHaoZeke")
+    );
 
     let json_resume: Value =
         serde_json::from_str(&fs::read_to_string(root.join("cv/resume_projects.json")).unwrap())
             .unwrap();
     assert_eq!(json_resume["projects"].as_array().unwrap().len(), 6);
-    assert_eq!(json_resume["meta"]["meerkat"]["orcid"], "0000-0002-2393-8056");
+    assert_eq!(
+        json_resume["meta"]["meerkat"]["orcid"],
+        "0000-0002-2393-8056"
+    );
 
     let html = fs::read_to_string(root.join("cv/contributions.html")).unwrap();
     assert!(html.contains("meerkat-contributions") && html.contains("#2 committer"));
 
     let prose = fs::read_to_string(root.join("cv/contributions.txt")).unwrap();
-    assert!(prose.contains("NumPy's f2py") && prose.contains("88 merged PRs") && prose.contains("Airspeed Velocity"));
-    assert!(!prose.to_lowercase().contains("million users"), "must never equate downloads with users");
+    assert!(
+        prose.contains("NumPy's f2py")
+            && prose.contains("88 merged PRs")
+            && prose.contains("Airspeed Velocity")
+    );
+    assert!(
+        !prose.to_lowercase().contains("million users"),
+        "must never equate downloads with users"
+    );
 
     let svg = fs::read_to_string(root.join("contributions.svg")).unwrap();
     assert!(svg.contains("<svg") && svg.contains("NumPy") && svg.contains("607,151 dl"));
@@ -888,8 +1142,13 @@ crates = ["dlpk"]
 
     // Verify graceful cached fallback when GitHub API is offline / rate-limited
     let empty_fetcher = MockFetcher::new();
-    let cached_snap = run_contributions(&cfg, &empty_fetcher, Some("2026-12-15T03:00:00Z")).unwrap();
-    let numpy_cached = cached_snap.contributions.iter().find(|c| c.name == "NumPy").unwrap();
+    let cached_snap =
+        run_contributions(&cfg, &empty_fetcher, Some("2026-12-15T03:00:00Z")).unwrap();
+    let numpy_cached = cached_snap
+        .contributions
+        .iter()
+        .find(|c| c.name == "NumPy")
+        .unwrap();
     assert_eq!(numpy_cached.merged_prs, 88);
     assert_eq!(numpy_cached.reviewed_prs, 86);
     assert_eq!(numpy_cached.status, CollectorStatus::Cached);
@@ -1011,10 +1270,22 @@ fn v040_downstream_datacite_field_radar_chaoss_fair_sbom_and_standards_roundtrip
 
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
-    fs::write(root.join("LICENSE"), "MIT License\nPermission is hereby granted").unwrap();
+    fs::write(
+        root.join("LICENSE"),
+        "MIT License\nPermission is hereby granted",
+    )
+    .unwrap();
     fs::write(root.join("README.md"), "# DemoRSE\n").unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demorse\"\nversion = \"0.4.0\"\n").unwrap();
-    fs::write(root.join("CITATION.cff"), "cff-version: 1.2.0\ntitle: Demo\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demorse\"\nversion = \"0.4.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("CITATION.cff"),
+        "cff-version: 1.2.0\ntitle: Demo\n",
+    )
+    .unwrap();
     fs::write(root.join("codemeta.json"), "{}\n").unwrap();
     fs::create_dir_all(root.join(".github/workflows")).unwrap();
     fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
@@ -1135,7 +1406,10 @@ format = "myst"
     assert_eq!(snap.scholarly.works[0].datacite_citations, 18);
     assert_eq!(snap.scholarly.works[0].citations, 18);
     assert_eq!(snap.scholarly.citing_fields.len(), 4);
-    assert_eq!(snap.scholarly.citing_fields[0].field, "Physics and Astronomy");
+    assert_eq!(
+        snap.scholarly.citing_fields[0].field,
+        "Physics and Astronomy"
+    );
     let radar = render_field_radar_svg("DemoRSE", &snap.scholarly.citing_fields);
     assert!(radar.contains("<polygon") && radar.contains("Physics and Astronomy"));
     assert!(root.join("out/stats_fields.svg").exists());
@@ -1186,8 +1460,19 @@ format = "myst"
         swhid: "swh:1:snp:0123456789abcdef0123456789abcdef01234567".into(),
         ..Default::default()
     };
+    let archived = evaluate_fair4rs(root, None, Some(&gh_swh), "2026-12-14T03:00:00Z");
+    assert!(archived.checks[0].passed);
+    assert_eq!(
+        archived.checks[0].detail,
+        "Software Heritage SWHID (swh:1:snp:0123456789abcdef0123456789abcdef01234567)"
+    );
+
     let cff = export_citation_cff(&cfg, Some(&cite_manifest), Some(&gh_swh), "0.4.0");
-    assert!(cff.contains("cff-version: 1.2.0") && cff.contains("swh:1:snp:") && cff.contains("10.5281/zenodo.1234567"));
+    assert!(
+        cff.contains("cff-version: 1.2.0")
+            && cff.contains("swh:1:snp:")
+            && cff.contains("10.5281/zenodo.1234567")
+    );
 
     let cm = export_codemeta_json(
         &cfg,
@@ -1198,6 +1483,14 @@ format = "myst"
     );
     assert_eq!(cm["@type"], "SoftwareSourceCode");
     assert_eq!(cm["version"], "0.4.0");
+    assert_eq!(cm["codeRepository"], "https://github.com/org/demorse");
+    assert_eq!(cm["issueTracker"], "https://github.com/org/demorse/issues");
+    assert_eq!(cm["url"], "https://demorse.example.org");
+    assert_eq!(
+        cm["identifier"],
+        json!(["https://doi.org/10.5281/zenodo.1234567", gh_swh.swhid])
+    );
+    assert_eq!(cm["referencePublication"][0]["name"], "DemoRSE");
 
     let bib = format_biblatex_software(&cfg, Some(&gh_swh), "0.4.0", "2026");
     assert!(bib.contains("@software{") && bib.contains("swhid"));
@@ -1205,6 +1498,10 @@ format = "myst"
     let rocrate = export_rocrate_jsonld(&snap, Some(&cite_manifest));
     assert_eq!(rocrate["@context"], "https://w3id.org/ro/crate/1.1/context");
     assert!(rocrate["@graph"].as_array().unwrap().len() >= 3);
+    assert_eq!(
+        rocrate["@graph"][1]["codeRepository"],
+        "https://github.com/org/demorse"
+    );
 
     // Deterministic CycloneDX 1.6 SBOM (stackhands/attest-sbom format)
     let lock = r#"
@@ -1248,6 +1545,24 @@ checksum = "cafebabe"
     assert_eq!(sbom1["bomFormat"], "CycloneDX");
     assert_eq!(sbom1["specVersion"], "1.6");
     assert_eq!(sbom1["components"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        sbom1["components"][0]["hashes"],
+        json!([{ "alg": "SHA-256", "content": "deadbeef" }])
+    );
+    assert_eq!(
+        sbom1["components"][0]["externalReferences"][0]["url"],
+        "registry+https://github.com/rust-lang/crates.io-index"
+    );
+    let app = &sbom1["metadata"]["component"];
+    assert_eq!(
+        app["hashes"],
+        json!([{ "alg": "SHA-256", "content": "0000" }])
+    );
+    assert_eq!(
+        app["externalReferences"][0]["url"],
+        "https://github.com/TurtleTech-ehf/meerkat"
+    );
+    assert_eq!(app["properties"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -1339,7 +1654,10 @@ fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
     assert_eq!(total, 4);
     assert_eq!(c90, 2);
     assert_eq!(c365, 3);
-    assert_eq!(authors, 3, "Alice/alice emails should deduplicate case-insensitively");
+    assert_eq!(
+        authors, 3,
+        "Alice/alice emails should deduplicate case-insensitively"
+    );
     assert_eq!(last, "2026-12-01T10:00:00Z");
     assert_eq!(first, "2025-07-01T10:00:00Z");
 
@@ -1380,16 +1698,26 @@ fn hardening_url_validation_wire_dos_guards_atomic_write_and_git_parsers() {
 
     let fetcher = UreqFetcher::with_timeout(5);
     let url = format!("http://{addr}/probe.json");
-    let first = fetcher.get_json(&url, None).expect("503 should retry and succeed");
+    let first = fetcher
+        .get_json(&url, None)
+        .expect("503 should retry and succeed");
     assert_eq!(first["ok"], 123);
     // Second call must hit the in-memory URL dedup cache (no 3rd TCP request)
     let second = fetcher.get_json(&url, None).expect("cached response");
     assert_eq!(second["ok"], 123);
     srv.join().unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "expected 1 retry + 0 cache-miss requests");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "expected 1 retry + 0 cache-miss requests"
+    );
 
     // Non-HTTPS remote URL must be blocked locally before hitting network
-    assert!(fetcher.get_bytes("http://example.org/blocked", None).is_none());
+    assert!(
+        fetcher
+            .get_bytes("http://example.org/blocked", None)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1696,6 +2024,7 @@ repo_url = "https://github.com/TheochemUI/eOn"
     let rollup = run_rollup(&cfg, &mock, Some("2026-12-14T00:00:00Z"), None).unwrap();
 
     assert_eq!(rollup.totals.maintainer_count, 2);
+    assert_eq!(rollup.totals.citations, 170, "neither report names a DOI");
     assert_eq!(rollup.projects[0].role, "creator & maintainer");
     assert_eq!(rollup.projects[0].area, "C++ / Lua / Python");
     assert_eq!(rollup.projects[0].since, "2019");
@@ -1718,6 +2047,3 @@ repo_url = "https://github.com/TheochemUI/eOn"
     assert!(page.contains("since 2019"));
     assert!(page.contains("Co-maintainer (C++ / Meson / AKMC)"));
 }
-
-
-

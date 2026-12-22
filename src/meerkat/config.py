@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from meerkat.files import inside
+from meerkat.http import is_path_segment, validate_remote_url
+
+# Upper bound of a citation manifest, far above any real one.
+MAX_CITATIONS_BYTES = 4 * 1024 * 1024
 
 
 class ConfigError(ValueError):
@@ -134,6 +141,7 @@ class ContributionSpec:
     npm: tuple[str, ...] = ()
     cran: tuple[str, ...] = ()
     track_rank: bool = True
+    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -159,6 +167,19 @@ class CvOutputsConfig:
     prose: Path | None = None
     max_items: int | None = None
     min_prs: int = 0
+
+    def targets(self) -> list[tuple[str, Path]]:
+        """Every configured file with the format it receives."""
+        files = {
+            "latex": self.latex,
+            "typst": self.typst,
+            "org": self.org,
+            "markdown": self.markdown,
+            "json-resume": self.json_resume,
+            "html": self.html,
+            "prose": self.prose,
+        }
+        return [(fmt, path) for fmt, path in files.items() if path is not None]
 
 
 @dataclass(frozen=True)
@@ -217,7 +238,11 @@ def _require_schema_v1(raw: dict[str, Any], path: Path) -> None:
 def load_citations_config(path: Path) -> CitationsConfig:
     if not path.exists():
         raise ConfigError(f"citations config not found: {path}")
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    with path.open("rb") as handle:
+        data = handle.read(MAX_CITATIONS_BYTES + 1)
+    if len(data) > MAX_CITATIONS_BYTES:
+        raise ConfigError(f"{path}: larger than {MAX_CITATIONS_BYTES} bytes")
+    raw = tomllib.loads(data.decode("utf-8"))
     _require_schema_v1(raw, path)
     meta = raw.get("meta")
     if not isinstance(meta, dict):
@@ -285,7 +310,41 @@ def _str_list(table: dict[str, Any], key: str) -> tuple[str, ...]:
     val = table.get(key, [])
     if not isinstance(val, list):
         raise ConfigError(f"expected list for {key!r}")
-    return tuple(str(x).strip() for x in val if str(x).strip())
+    for idx, item in enumerate(val):
+        if not isinstance(item, str):
+            raise ConfigError(f"{key}[{idx}] must be a string")
+    return tuple(item.strip() for item in val if item.strip())
+
+
+def _own_file(manifest: Path, root_dir: Path, what: str, configured: Path) -> Path:
+    """Join a path of the manifest, which has to stay below its own directory."""
+    try:
+        return inside(root_dir, configured)
+    except ValueError as exc:
+        raise ConfigError(f"{manifest}: {what}: {exc}") from exc
+
+
+def _check_outputs(manifest: Path, root_dir: Path, *outputs: Path | None) -> None:
+    """Refuse a manifest that would write outside its own directory."""
+    for output in outputs:
+        if output is not None:
+            _own_file(manifest, root_dir, "output path", output)
+
+
+def _is_widget_url(url: str, bases: tuple[str, str]) -> bool:
+    """Whether ``url`` is the widget page of one dashboard below one of the configured bases.
+
+    A share page is not: it polls, and its address gives access to the live figures.
+    """
+    below = "|".join(re.escape(base) for base in bases)
+    page = re.fullmatch(rf"(?:{below})/d/([^/?#]+)/widget(?:[?#].*)?", url)
+    if page is None or not is_path_segment(page[1]) or not url.startswith("https://"):
+        return False
+    try:
+        validate_remote_url(url)
+    except ValueError:
+        return False
+    return True
 
 
 def load_project_config(path: Path) -> ProjectConfig:
@@ -306,7 +365,11 @@ def load_project_config(path: Path) -> ProjectConfig:
     repo = str(proj.get("repo", "")).strip()
 
     citations_rel = str(proj.get("citations_file", "")).strip()
-    citations_file = (root_dir / citations_rel) if citations_rel else None
+    citations_file = (
+        _own_file(path, root_dir, "[project].citations_file", Path(citations_rel))
+        if citations_rel
+        else None
+    )
 
     reg = raw.get("registries", {})
     if not isinstance(reg, dict):
@@ -384,7 +447,7 @@ def load_project_config(path: Path) -> ProjectConfig:
             raise ConfigError(f"{path}: [antics].mode must be 'dashboard' or 'share'")
         embed = bool(raw_antics.get("embed", False))
         widget_url = str(raw_antics.get("widget_url", "")).strip()
-        if embed and mode != "dashboard" and not widget_url:
+        if embed and (mode != "dashboard" or not widget_url):
             raise ConfigError(
                 f"{path}: [antics].embed=true requires mode='dashboard' with a signed widget_url "
                 "(never iframe /share/{token})"
@@ -402,6 +465,12 @@ def load_project_config(path: Path) -> ProjectConfig:
             dashboard_url=str(raw_antics.get("dashboard_url", "")).strip(),
             domain=str(raw_antics.get("domain", "")).strip(),
         )
+        bases = (antics_cfg.api_base, antics_cfg.dashboard_base)
+        if widget_url and not _is_widget_url(widget_url, bases):
+            raise ConfigError(
+                f"{path}: [antics].widget_url must be {bases[0]}/d/{{token}}/widget over https "
+                "(never iframe /share/{token})"
+            )
 
     out_raw = raw.get("output", {})
     if not isinstance(out_raw, dict):
@@ -424,6 +493,9 @@ def load_project_config(path: Path) -> ProjectConfig:
         workflow_path=str(out_raw.get("workflow_path", ".github/workflows/update_stats.yml")),
         stats_json_url=str(out_raw.get("stats_json_url", default_json_url)),
         sphinx_design=bool(out_raw.get("sphinx_design", False)),
+    )
+    _check_outputs(
+        path, root_dir, output_cfg.json_path, output_cfg.svg_path, output_cfg.page_path
     )
 
     return ProjectConfig(
@@ -497,6 +569,7 @@ def _parse_contributions(raw: dict[str, Any], path: Path) -> tuple[ContributionS
                 npm=_str_list(item, "npm"),
                 cran=_str_list(item, "cran"),
                 track_rank=bool(item.get("track_rank", True)),
+                url=str(item.get("url", "")).strip(),
             )
         )
     return tuple(out)
@@ -606,7 +679,7 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
     svg_raw = str(out.get("svg", "")).strip()
     page_raw = str(out.get("page", "")).strip()
 
-    return ContributionsConfig(
+    cfg = ContributionsConfig(
         title=title,
         description=description,
         contributor=contributor,
@@ -619,6 +692,9 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
         cv=_parse_cv_outputs(raw, path),
         root_dir=root_dir,
     )
+    cv_paths = [output for _, output in cfg.cv.targets()] if cfg.cv else []
+    _check_outputs(path, root_dir, cfg.json_path, cfg.svg_path, cfg.page_path, *cv_paths)
+    return cfg
 
 
 def load_rollup_config(path: Path) -> RollupConfig:
@@ -679,7 +755,7 @@ def load_rollup_config(path: Path) -> RollupConfig:
     if (contributions or discovery.enabled) and contributor is None:
         raise ConfigError(f"{path}: [[contributions]] / [discovery] requires a [contributor] table")
 
-    return RollupConfig(
+    cfg = RollupConfig(
         title=title,
         scope=scope,
         description=description,
@@ -695,3 +771,14 @@ def load_rollup_config(path: Path) -> RollupConfig:
         contributions_svg_path=Path(c_svg_raw) if c_svg_raw else None,
         cv=_parse_cv_outputs(raw, path),
     )
+    cv_paths = [output for _, output in cfg.cv.targets()] if cfg.cv else []
+    _check_outputs(
+        path,
+        root_dir,
+        cfg.json_path,
+        cfg.svg_path,
+        cfg.contributions_svg_path,
+        cfg.page_path,
+        *cv_paths,
+    )
+    return cfg

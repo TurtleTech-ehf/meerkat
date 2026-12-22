@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from pathlib import Path
 from typing import Any
 
 from meerkat.collectors import (
@@ -18,19 +17,10 @@ from meerkat.collectors import (
     collect_scholarly,
 )
 from meerkat.config import ProjectConfig
+from meerkat.files import atomic_write_text, read_json_object
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_project_page
 from meerkat.svg import render_project_svg
-
-
-def _load_previous(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
 
 
 def _migrate_prev_map(prev: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
@@ -59,7 +49,7 @@ def run_fetch(
     svg_abs = cfg.root_dir / cfg.output.svg_path
     page_abs = cfg.root_dir / cfg.output.page_path
 
-    prev = _load_previous(json_abs)
+    prev = read_json_object(json_abs) or {}
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     today = now[:10]
 
@@ -185,6 +175,8 @@ def run_fetch(
             "crates_downloads": crates_downloads,
             "pypi_downloads": pypi_downloads,
             "conda_forge_downloads": conda_downloads,
+            "npm_downloads": npm_downloads,
+            "cran_downloads": cran_downloads,
             "github_release_downloads": gh_release_downloads,
             "zenodo_downloads": zenodo_downloads,
             "citations": int(scholarly.get("total_citations", 0)),
@@ -192,11 +184,7 @@ def run_fetch(
         "history": history,
     }
 
-    json_abs.parent.mkdir(parents=True, exist_ok=True)
-    svg_abs.parent.mkdir(parents=True, exist_ok=True)
-    page_abs.parent.mkdir(parents=True, exist_ok=True)
-
-    json_abs.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
-    svg_abs.write_text(render_project_svg(stats), encoding="utf-8")
-    page_abs.write_text(render_project_page(cfg, stats), encoding="utf-8")
+    atomic_write_text(json_abs, json.dumps(stats, indent=2) + "\n")
+    atomic_write_text(svg_abs, render_project_svg(stats))
+    atomic_write_text(page_abs, render_project_page(cfg, stats))
     return stats

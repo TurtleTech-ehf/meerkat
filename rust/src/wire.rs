@@ -182,13 +182,11 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
             &snap.pypi,
         );
         write_package_list(
-            root.reborrow().init_conda_forge(snap.conda_forge.len() as u32),
+            root.reborrow()
+                .init_conda_forge(snap.conda_forge.len() as u32),
             &snap.conda_forge,
         );
-        write_package_list(
-            root.reborrow().init_npm(snap.npm.len() as u32),
-            &snap.npm,
-        );
+        write_package_list(root.reborrow().init_npm(snap.npm.len() as u32), &snap.npm);
         write_package_list(
             root.reborrow().init_cran(snap.cran.len() as u32),
             &snap.cran,
@@ -240,7 +238,9 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                 }
             }
             {
-                let mut zens = sch.reborrow().init_zenodo(snap.scholarly.zenodo.len() as u32);
+                let mut zens = sch
+                    .reborrow()
+                    .init_zenodo(snap.scholarly.zenodo.len() as u32);
                 for (i, z) in snap.scholarly.zenodo.iter().enumerate() {
                     let mut b = zens.reborrow().get(i as u32);
                     b.set_record_id(&z.record_id);
@@ -291,7 +291,8 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
                     &a.top_sources,
                 );
                 write_breakdown_list(
-                    ant.reborrow().init_top_countries(a.top_countries.len() as u32),
+                    ant.reborrow()
+                        .init_top_countries(a.top_countries.len() as u32),
                     &a.top_countries,
                 );
             } else {
@@ -300,7 +301,9 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
         }
 
         {
-            let mut ecos = root.reborrow().init_ecosystems(snap.ecosystems.len() as u32);
+            let mut ecos = root
+                .reborrow()
+                .init_ecosystems(snap.ecosystems.len() as u32);
             for (i, e) in snap.ecosystems.iter().enumerate() {
                 let mut b = ecos.reborrow().get(i as u32);
                 b.set_channel(&e.channel);
@@ -433,9 +436,7 @@ fn build_snapshot_message(snap: &StatsSnapshot) -> Builder<capnp::message::HeapA
     message
 }
 
-fn read_snapshot_reader(
-    root: meerkat_capnp::stats_snapshot::Reader<'_>,
-) -> Result<StatsSnapshot> {
+fn read_snapshot_reader(root: meerkat_capnp::stats_snapshot::Reader<'_>) -> Result<StatsSnapshot> {
     let p = root.get_project()?;
     let project = ProjectMeta {
         name: text_or_empty(p.get_name())?,
@@ -971,6 +972,12 @@ pub fn encode_rollup_packed(rollup: &PortfolioRollup) -> Result<Vec<u8>> {
                 b.set_area(&p.area);
                 b.set_since(&p.since);
                 b.set_note(&p.note);
+                let mut by_doi = b.init_citations_by_doi(p.citations_by_doi.len() as u32);
+                for (j, (doi, &citations)) in p.citations_by_doi.iter().enumerate() {
+                    let mut entry = by_doi.reborrow().get(j as u32);
+                    entry.set_doi(doi);
+                    entry.set_citations(citations);
+                }
             }
         }
         {
@@ -1029,6 +1036,11 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
             all_downloads: p.get_all_downloads(),
             stars: p.get_stars(),
             citations: p.get_citations(),
+            citations_by_doi: p
+                .get_citations_by_doi()?
+                .iter()
+                .map(|entry| Ok((text_or_empty(entry.get_doi())?, entry.get_citations())))
+                .collect::<Result<_>>()?,
             antics_visitor_days: p.get_antics_visitor_days(),
             antics_pageviews: p.get_antics_pageviews(),
             antics_dashboard_url: text_or_empty(p.get_antics_dashboard_url())?,
@@ -1051,9 +1063,10 @@ pub fn decode_rollup_packed(bytes: &[u8]) -> Result<PortfolioRollup> {
     let t = root.get_totals()?;
     let contributor = read_contributor_profile(root.get_contributor()?)?;
     let contributions = read_contributions_list(root.get_contributions()?)?;
-    let ct_raw = read_contributions_totals(root.get_contributions_totals()?);
-    let contributions_totals = if !contributions.is_empty() || ct_raw.project_count > 0 {
-        Some(ct_raw)
+    // An omitted struct reads back as all zeros, so only the pointer tells an
+    // absent record from one that really counted zero projects.
+    let contributions_totals = if root.has_contributions_totals() {
+        Some(read_contributions_totals(root.get_contributions_totals()?))
     } else {
         None
     };

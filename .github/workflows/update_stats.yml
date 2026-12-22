@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: update-stats
@@ -16,13 +16,47 @@ concurrency:
 jobs:
   stats:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: ./
+          persist-credentials: false
+
+      - name: Install Cap'n Proto compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          config: meerkat.toml
-          commit: "true"
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: stable
+
+      # The composite action runs the Python client, which writes neither the
+      # Cap'n Proto copy nor the codebase sections of the published page.
+      - name: Build the Rust client
+        run: cargo build --release --locked --bin meerkat
+
+      - name: Fetch public adoption metrics
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: target/release/meerkat fetch --config meerkat.toml
+
+      - name: Commit the refreshed snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git add docs/source/stats.md \
+            docs/source/_static/stats.json \
+            docs/source/_static/stats.capnp.bin \
+            docs/source/_static/adoption_summary.svg \
+            docs/source/_static/codebase_languages.svg
+          if git diff --cached --quiet; then
+            echo "The published numbers are current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(stats): refresh public adoption metrics"
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF}"

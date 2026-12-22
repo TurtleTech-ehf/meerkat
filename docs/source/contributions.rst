@@ -78,6 +78,11 @@ Standalone manifest (``contributions.toml``)
 
 See ``examples/contributions.toml`` for a full working manifest.
 
+Pull requests are counted on GitHub. For a project that lives elsewhere, set
+``forge`` (for example ``"gitlab"``) and ``url``: its row links to that page and
+carries its package reach only. Without packages there is nothing to look up, and
+the row says ``status = "skipped"``.
+
 CLI usage
 ---------
 
@@ -115,7 +120,9 @@ Auto-discovery (opt-in)
 
 Add a ``[discovery]`` table in either ``contributions.toml`` or ``rollup.toml``
 to automatically discover your full multi-year public upstream contribution
-history (both merged pull requests and peer reviews of others' pull requests):
+history (both merged pull requests and peer reviews of others' pull requests).
+Only repositories that GitHub reports as public are published, whatever the
+token can read:
 
 .. code-block:: toml
 
@@ -141,6 +148,13 @@ GraphQL pipeline:
    30 req/min REST Search rate limit. Repositories with zero merged PRs and zero
    peer reviews (for example, closed unmerged PRs) are automatically filtered out.
 
+A project that an earlier run published stays on the page with
+``status = "cached"`` when a run could not look for it: a year that failed, a
+search that GitHub cut short, or a run without a token, which finds merged pull
+requests only. List it under ``exclude_repos`` to take it off the page.
+
 Use ``[cv] max_items = 15`` to keep generated LaTeX/Typst/Markdown CV snippets
 crisp while retaining the full verified project, PR, and review totals in the
-summary line and JSON/Cap'n Proto snapshot.
+summary line and JSON/Cap'n Proto snapshot. ``[cv] min_prs = 5`` leaves projects
+with fewer merged pull requests out of the CV files altogether, also out of
+their totals.

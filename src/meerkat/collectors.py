@@ -3,17 +3,55 @@
 from __future__ import annotations
 
 import os
+import sys
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 from meerkat.config import AnticsConfig, DoiSpec, ZenodoSpec
-from meerkat.http import JsonFetcher, fetch_json
+from meerkat.http import JsonFetcher, fetch_json, is_path_segment, validate_remote_url
 
 
-def _ok(data: dict[str, Any], now: str, ok: bool) -> dict[str, Any]:
+def _ok(data: dict[str, Any], now: str, ok: bool, prev: dict[str, Any]) -> dict[str, Any]:
+    """Stamp a row: ``ok`` when measured now, ``cached`` while ``prev`` was, else ``error``."""
+    kept = bool(prev) and prev.get("status", "ok") in ("ok", "cached")
     out = dict(data)
-    out["status"] = "ok" if ok else ("cached" if data else "error")
-    out["fetched_at"] = now if ok else data.get("fetched_at", now)
+    out["status"] = "ok" if ok else ("cached" if kept else "error")
+    out["fetched_at"] = now if ok else (prev.get("fetched_at") or now)
     return out
+
+
+def _count(value: Any) -> int | None:
+    """A counter of a reply, or ``None`` when the reply does not carry it."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return max(value, 0)
+
+
+def _update(row: dict[str, Any], key: str, value: Any) -> bool:
+    """Take over a counter the reply carries. A reply without it keeps the last measured value."""
+    fresh = _count(value)
+    if fresh is None:
+        return False
+    row[key] = fresh
+    return True
+
+
+def _table(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _tables(value: Any) -> list[dict[str, Any]]:
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def is_github_slug(repo: str) -> bool:
+    """Whether ``repo`` names one GitHub repository as ``owner/name``.
+
+    Anything else could lead a request that carries the token to another endpoint of the API.
+    """
+    owner, slash, name = repo.partition("/")
+    return bool(slash) and is_path_segment(owner) and is_path_segment(name)
 
 
 def collect_crate(
@@ -22,31 +60,27 @@ def collect_crate(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    data = fetcher(f"https://crates.io/api/v1/crates/{name}", None, 20)
-    if not isinstance(data, dict) or "crate" not in data:
-        out = dict(prev)
-        out.setdefault("name", name)
-        out.setdefault("url", f"https://crates.io/crates/{name}")
-        out.setdefault("latest_version", "n/a")
-        out.setdefault("downloads", 0)
-        out.setdefault("recent_downloads", 0)
-        out.setdefault("versions", 0)
-        return _ok(out, now, False)
-    c = data["crate"]
-    return _ok(
-        {
-            "name": name,
-            "latest_version": c.get("max_stable_version")
-            or c.get("newest_version")
-            or prev.get("latest_version", "n/a"),
-            "downloads": int(c.get("downloads", 0)),
-            "recent_downloads": int(c.get("recent_downloads") or 0),
-            "versions": len(data.get("versions", [])),
-            "url": f"https://crates.io/crates/{name}",
-        },
-        now,
-        True,
-    )
+    data = _table(fetcher(f"https://crates.io/api/v1/crates/{name}", None, 20))
+    out = dict(prev)
+    out["name"] = name
+    out["url"] = f"https://crates.io/crates/{name}"
+    crate = data.get("crate")
+    ok = isinstance(crate, dict)
+    if ok:
+        out["latest_version"] = (
+            crate.get("max_stable_version")
+            or crate.get("newest_version")
+            or out.get("latest_version", "n/a")
+        )
+        _update(out, "downloads", crate.get("downloads"))
+        _update(out, "recent_downloads", crate.get("recent_downloads"))
+        if isinstance(data.get("versions"), list):
+            out["versions"] = len(data["versions"])
+
+    out.setdefault("latest_version", "n/a")
+    for key in ("downloads", "recent_downloads", "versions"):
+        out.setdefault(key, 0)
+    return _ok(out, now, ok, prev)
 
 
 def collect_pypi(
@@ -55,40 +89,38 @@ def collect_pypi(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    meta = fetcher(f"https://pypi.org/pypi/{pkg}/json", None, 20)
-    recent = fetcher(f"https://pypistats.org/api/packages/{pkg}/recent", None, 20)
-    overall = fetcher(
-        f"https://pypistats.org/api/packages/{pkg}/overall?mirrors=false", None, 20
+    meta = _table(fetcher(f"https://pypi.org/pypi/{pkg}/json", None, 20))
+    recent = _table(fetcher(f"https://pypistats.org/api/packages/{pkg}/recent", None, 20))
+    overall = _table(
+        fetcher(f"https://pypistats.org/api/packages/{pkg}/overall?mirrors=false", None, 20)
     )
 
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://pypi.org/project/{pkg}/"
     any_ok = False
-    if isinstance(meta, dict) and "info" in meta:
+    if isinstance(meta.get("info"), dict):
         any_ok = True
-        out["latest_version"] = meta["info"].get("version", out.get("latest_version", "n/a"))
-        out["releases"] = len(meta.get("releases", {}))
-    if isinstance(recent, dict) and "data" in recent:
-        any_ok = True
-        out["last_day"] = int(recent["data"].get("last_day", 0))
-        out["last_week"] = int(recent["data"].get("last_week", 0))
-        out["last_month"] = int(recent["data"].get("last_month", 0))
-    if isinstance(overall, dict) and isinstance(overall.get("data"), list):
-        any_ok = True
-        out["downloads"] = sum(
-            int(row.get("downloads", 0))
+        out["latest_version"] = meta["info"].get("version") or out.get("latest_version", "n/a")
+        if isinstance(meta.get("releases"), dict):
+            out["releases"] = len(meta["releases"])
+    for key in ("last_day", "last_week", "last_month"):
+        any_ok |= _update(out, key, _table(recent.get("data")).get(key))
+    if isinstance(overall.get("data"), list):
+        daily = [
+            _count(row.get("downloads"))
             for row in overall["data"]
-            if row.get("category") == "without_mirrors"
-        )
+            if isinstance(row, dict) and row.get("category") == "without_mirrors"
+        ]
+        measured = [downloads for downloads in daily if downloads is not None]
+        if measured:
+            any_ok = True
+            out["downloads"] = sum(measured)
 
     out.setdefault("latest_version", "n/a")
-    out.setdefault("releases", 0)
-    out.setdefault("downloads", 0)
-    out.setdefault("last_month", 0)
-    out.setdefault("last_week", 0)
-    out.setdefault("last_day", 0)
-    return _ok(out, now, any_ok)
+    for key in ("releases", "downloads", "last_month", "last_week", "last_day"):
+        out.setdefault(key, 0)
+    return _ok(out, now, any_ok, prev)
 
 
 def collect_conda_forge(
@@ -97,34 +129,31 @@ def collect_conda_forge(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    data = fetcher(f"https://api.anaconda.org/package/conda-forge/{pkg}", None, 20)
+    data = _table(fetcher(f"https://api.anaconda.org/package/conda-forge/{pkg}", None, 20))
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://anaconda.org/conda-forge/{pkg}"
-    if isinstance(data, dict) and ("files" in data or "latest_version" in data):
-        files = data.get("files") if isinstance(data.get("files"), list) else []
-        ndownloads = sum(int(f.get("ndownloads", 0)) for f in files if isinstance(f, dict))
-        if ndownloads == 0 and "ndownloads" in data:
-            ndownloads = int(data.get("ndownloads", 0))
-        out["downloads"] = ndownloads
+    ok = "files" in data or "latest_version" in data
+    if ok:
+        listed = isinstance(data.get("files"), list)
+        files = [f for f in data["files"] if isinstance(f, dict)] if listed else []
+        downloads = sum(_count(f.get("ndownloads")) or 0 for f in files)
+        if downloads:
+            out["downloads"] = downloads
+        else:
+            _update(out, "downloads", data.get("ndownloads"))
         out["latest_version"] = str(data.get("latest_version") or out.get("latest_version", "n/a"))
-        versions = data.get("versions") if isinstance(data.get("versions"), list) else []
-        out["versions"] = len(versions)
-        platforms = sorted(
-            {
-                str(f.get("attrs", {}).get("subdir", ""))
-                for f in files
-                if isinstance(f, dict) and isinstance(f.get("attrs"), dict) and f["attrs"].get("subdir")
-            }
-        )
-        out["platforms"] = platforms
-        return _ok(out, now, True)
+        if isinstance(data.get("versions"), list):
+            out["versions"] = len(data["versions"])
+        if listed:
+            subdirs = {_table(f.get("attrs")).get("subdir") for f in files}
+            out["platforms"] = sorted(str(subdir) for subdir in subdirs if subdir)
 
-    out.setdefault("downloads", 0)
     out.setdefault("latest_version", "n/a")
-    out.setdefault("versions", 0)
     out.setdefault("platforms", [])
-    return _ok(out, now, False)
+    for key in ("downloads", "versions"):
+        out.setdefault(key, 0)
+    return _ok(out, now, ok, prev)
 
 
 def collect_npm(
@@ -133,23 +162,23 @@ def collect_npm(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    meta = fetcher(f"https://registry.npmjs.org/{pkg}/latest", None, 20)
-    dl = fetcher(f"https://api.npmjs.org/downloads/point/last-month/{pkg}", None, 20)
+    meta = _table(fetcher(f"https://registry.npmjs.org/{pkg}/latest", None, 20))
+    dl = _table(fetcher(f"https://api.npmjs.org/downloads/point/last-month/{pkg}", None, 20))
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://www.npmjs.com/package/{pkg}"
     any_ok = False
-    if isinstance(meta, dict) and "version" in meta:
+    if meta.get("version"):
         any_ok = True
         out["latest_version"] = str(meta["version"])
-    if isinstance(dl, dict) and "downloads" in dl:
+    if _update(out, "last_month", dl.get("downloads")):
         any_ok = True
-        out["last_month"] = int(dl["downloads"])
-        out["downloads"] = max(int(out.get("downloads", 0)), int(dl["downloads"]))
+        out["downloads"] = max(int(out.get("downloads", 0)), out["last_month"])
+
     out.setdefault("latest_version", "n/a")
-    out.setdefault("last_month", 0)
-    out.setdefault("downloads", 0)
-    return _ok(out, now, any_ok)
+    for key in ("last_month", "downloads"):
+        out.setdefault(key, 0)
+    return _ok(out, now, any_ok, prev)
 
 
 def collect_cran(
@@ -159,18 +188,38 @@ def collect_cran(
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
     month = fetcher(f"https://cranlogs.r-pkg.org/downloads/total/last-month/{pkg}", None, 20)
+    total = _table(month[0]) if isinstance(month, list) and month else {}
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://cran.r-project.org/package={pkg}"
-    any_ok = False
-    if isinstance(month, list) and month and isinstance(month[0], dict):
-        any_ok = True
-        out["last_month"] = int(month[0].get("downloads", 0))
+    ok = _update(out, "last_month", total.get("downloads"))
+    if ok:
         out["downloads"] = max(int(out.get("downloads", 0)), out["last_month"])
+
     out.setdefault("latest_version", "n/a")
-    out.setdefault("last_month", 0)
-    out.setdefault("downloads", 0)
-    return _ok(out, now, any_ok)
+    for key in ("last_month", "downloads"):
+        out.setdefault(key, 0)
+    return _ok(out, now, ok, prev)
+
+
+# GitHub lists 100 releases per page, newest first. A run reads at most this many pages.
+_RELEASE_PAGES = 10
+
+
+def _read_releases(fetch: Callable[[str], Any | None]) -> tuple[list[Any], bool] | None:
+    """The releases of a repository, newest first, and whether the list was read to its end.
+
+    ``None`` when not even the first page arrived.
+    """
+    releases: list[Any] = []
+    for page in range(1, _RELEASE_PAGES + 1):
+        rows = fetch(f"/releases?per_page=100&page={page}")
+        if not isinstance(rows, list):
+            return (releases, False) if releases else None
+        releases.extend(rows)
+        if len(rows) < 100:
+            return releases, True
+    return releases, False
 
 
 def collect_github(
@@ -184,35 +233,45 @@ def collect_github(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    meta = fetcher(f"https://api.github.com/repos/{repo}", headers or None, 20)
-    releases = fetcher(
-        f"https://api.github.com/repos/{repo}/releases?per_page=100", headers or None, 20
-    )
-    contributors = fetcher(
-        f"https://api.github.com/repos/{repo}/contributors?per_page=100", headers or None, 20
-    )
+    named = is_github_slug(repo)
+    if not named:
+        print(
+            f"[warn] GitHub is not queried: {repo!r} is not an owner/name repository",
+            file=sys.stderr,
+        )
+
+    def fetch(path: str) -> Any | None:
+        if not named:
+            return None
+        return fetcher(f"https://api.github.com/repos/{repo}{path}", headers or None, 20)
+
+    meta = _table(fetch(""))
+    listed = _read_releases(fetch)
+    contributors = fetch("/contributors?per_page=100")
 
     out = dict(prev)
     out["repo"] = repo
     out["url"] = f"https://github.com/{repo}"
     any_ok = False
-    if isinstance(meta, dict) and "stargazers_count" in meta:
+    if _update(out, "stars", meta.get("stargazers_count")):
         any_ok = True
-        out["stars"] = int(meta.get("stargazers_count", 0))
-        out["forks"] = int(meta.get("forks_count", 0))
-        out["watchers"] = int(meta.get("subscribers_count", 0))
-        out["open_issues"] = int(meta.get("open_issues_count", 0))
-    if isinstance(releases, list):
+        _update(out, "forks", meta.get("forks_count"))
+        _update(out, "watchers", meta.get("subscribers_count"))
+        _update(out, "open_issues", meta.get("open_issues_count"))
+    if listed is not None:
         any_ok = True
-        out["release_count"] = len(releases)
-        out["latest_tag"] = releases[0].get("tag_name", "n/a") if releases else "n/a"
-        out["release_downloads"] = sum(
-            int(asset.get("download_count", 0))
+        releases, complete = listed
+        downloads = sum(
+            _count(asset.get("download_count")) or 0
             for rel in releases
-            if isinstance(rel, dict)
-            for asset in rel.get("assets", [])
+            for asset in _table(rel).get("assets") or []
             if isinstance(asset, dict)
         )
+        # A list that was not read to its end can raise the last numbers, never lower them
+        last = {} if complete else prev
+        out["release_count"] = max(len(releases), _count(last.get("release_count")) or 0)
+        out["latest_tag"] = (_table(releases[0]).get("tag_name") if releases else None) or "n/a"
+        out["release_downloads"] = max(downloads, _count(last.get("release_downloads")) or 0)
     if isinstance(contributors, list):
         any_ok = True
         out["contributors"] = len(contributors)
@@ -228,7 +287,7 @@ def collect_github(
     ):
         out.setdefault(key, 0)
     out.setdefault("latest_tag", "n/a")
-    return _ok(out, now, any_ok)
+    return _ok(out, now, any_ok, prev)
 
 
 def collect_scholarly(
@@ -250,73 +309,72 @@ def collect_scholarly(
     }
 
     works: list[dict[str, Any]] = []
-    any_ok = False
     for spec in dois:
         p = prev_works.get(spec.doi, {})
-        crossref = fetcher(f"https://api.crossref.org/works/{spec.doi}", None, 20)
-        openalex = fetcher(f"https://api.openalex.org/works/https://doi.org/{spec.doi}", None, 20)
+        doi = quote(spec.doi, safe="/")
+        crossref = _table(fetcher(f"https://api.crossref.org/works/{doi}", None, 20))
+        openalex = _table(
+            fetcher(f"https://api.openalex.org/works/https://doi.org/{doi}", None, 20)
+        )
+        datacite = _table(fetcher(f"https://api.datacite.org/dois/{doi}", None, 20))
         entry = {
             "doi": spec.doi,
             "label": spec.label,
             "kind": spec.kind,
             "own": spec.own,
-            "crossref_citations": int(p.get("crossref_citations", 0)),
-            "openalex_citations": int(p.get("openalex_citations", 0)),
+            "crossref_citations": _count(p.get("crossref_citations")) or 0,
+            "openalex_citations": _count(p.get("openalex_citations")) or 0,
+            "datacite_citations": _count(p.get("datacite_citations")) or 0,
         }
-        w_ok = False
-        if isinstance(crossref, dict) and isinstance(crossref.get("message"), dict):
-            w_ok = True
-            entry["crossref_citations"] = int(
-                crossref["message"].get("is-referenced-by-count", 0)
-            )
-        if isinstance(openalex, dict) and "cited_by_count" in openalex:
-            w_ok = True
-            entry["openalex_citations"] = int(openalex.get("cited_by_count", 0))
-        entry["citations"] = max(entry["crossref_citations"], entry["openalex_citations"])
-        any_ok = any_ok or w_ok
-        works.append(_ok(entry, now, w_ok))
+        referenced = _table(crossref.get("message")).get("is-referenced-by-count")
+        w_ok = _update(entry, "crossref_citations", referenced)
+        w_ok |= _update(entry, "openalex_citations", openalex.get("cited_by_count"))
+        attributes = _table(_table(datacite.get("data")).get("attributes"))
+        w_ok |= _update(entry, "datacite_citations", attributes.get("citationCount"))
+        entry["citations"] = max(
+            entry["crossref_citations"], entry["openalex_citations"], entry["datacite_citations"]
+        )
+        works.append(_ok(entry, now, w_ok, p))
 
     zenodo_rows: list[dict[str, Any]] = []
     for zspec in zenodo_specs:
         pz = prev_zenodo.get(zspec.record_id, {})
-        zdata = fetcher(f"https://zenodo.org/api/records/{zspec.record_id}", None, 20)
+        zdata = _table(fetcher(f"https://zenodo.org/api/records/{zspec.record_id}", None, 20))
         zrow = {
             "record_id": zspec.record_id,
             "doi": f"10.5281/zenodo.{zspec.record_id}",
             "label": zspec.label,
             "note": zspec.note,
-            "unique_downloads": int(pz.get("unique_downloads", 0)),
-            "unique_views": int(pz.get("unique_views", 0)),
+            "unique_downloads": _count(pz.get("unique_downloads")) or 0,
+            "unique_views": _count(pz.get("unique_views")) or 0,
         }
-        z_ok = False
-        if isinstance(zdata, dict) and isinstance(zdata.get("stats"), dict):
-            z_ok = True
-            s = zdata["stats"]
-            zrow["unique_downloads"] = int(s.get("unique_downloads") or s.get("downloads") or 0)
-            zrow["unique_views"] = int(s.get("unique_views") or s.get("views") or 0)
-        any_ok = any_ok or z_ok
-        zenodo_rows.append(_ok(zrow, now, z_ok))
+        s = _table(zdata.get("stats"))
+        z_ok = _update(zrow, "unique_downloads", s.get("unique_downloads", s.get("downloads")))
+        z_ok |= _update(zrow, "unique_views", s.get("unique_views", s.get("views")))
+        zenodo_rows.append(_ok(zrow, now, z_ok, pz))
 
-    total_citations = sum(w["citations"] for w in works if w.get("own", True))
-    total_zenodo_downloads = sum(z["unique_downloads"] for z in zenodo_rows)
-    total_zenodo_views = sum(z["unique_views"] for z in zenodo_rows)
-
-    return _ok(
-        {
-            "works": works,
-            "zenodo": zenodo_rows,
-            "total_citations": total_citations,
-            "zenodo_downloads": total_zenodo_downloads,
-            "zenodo_views": total_zenodo_views,
-        },
-        now,
-        any_ok or (not dois and not zenodo_specs),
-    )
+    statuses = {row["status"] for row in [*works, *zenodo_rows]}
+    kept = prev | {"status": "cached"} if "cached" in statuses else {}
+    out = {
+        "works": works,
+        "zenodo": zenodo_rows,
+        "total_citations": sum(w["citations"] for w in works if w["own"]),
+        "zenodo_downloads": sum(z["unique_downloads"] for z in zenodo_rows),
+        "zenodo_views": sum(z["unique_views"] for z in zenodo_rows),
+    }
+    # Only the Rust client asks which fields of science cite a project
+    if citing_fields := _tables(prev.get("citing_fields")):
+        out["citing_fields"] = citing_fields
+    return _ok(out, now, not statuses or "ok" in statuses, kept)
 
 
 def _normalize_breakdown(rows: Any, limit: int = 5) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         return []
+
+    def first(row: dict[str, Any], *keys: str) -> int:
+        return next((n for n in (_count(row.get(key)) for key in keys) if n), 0)
+
     out: list[dict[str, Any]] = []
     for row in rows[:limit]:
         if not isinstance(row, dict):
@@ -329,17 +387,64 @@ def _normalize_breakdown(rows: Any, limit: int = 5) -> list[dict[str, Any]]:
             or row.get("key")
             or ""
         )
-        visitors = int(
-            row.get("visitor_days")
-            or row.get("visitors")
-            or row.get("count")
-            or row.get("views")
-            or 0
-        )
-        pageviews = int(row.get("pageviews") or row.get("views") or visitors)
+        visitors = first(row, "visitor_days", "visitors", "count", "views")
+        pageviews = first(row, "pageviews", "views") or visitors
         if label:
             out.append({"label": label, "visitors": visitors, "pageviews": pageviews})
     return out
+
+
+def _antics_api_url(cfg: AnticsConfig) -> str | None:
+    """The aggregate endpoint of a shared dashboard.
+
+    ``None`` when a configured part could lead the request elsewhere: the token is one path
+    segment and the period one query value.
+    """
+    if not is_path_segment(cfg.share_token) or "?" in cfg.api_base or "#" in cfg.api_base:
+        return None
+    try:
+        validate_remote_url(cfg.api_base)
+    except ValueError:
+        return None
+    period = quote(cfg.period, safe="")
+    if cfg.mode == "dashboard":
+        return f"{cfg.api_base}/api/d/{cfg.share_token}?period={period}"
+    return f"{cfg.api_base}/share/{cfg.share_token}/overview?period={period}"
+
+
+def _read_antics_reply(mode: str, data: dict[str, Any], out: dict[str, Any]) -> bool:
+    """Read the parts of a dashboard that its owner shares.
+
+    A part the reply leaves out is no longer shared and leaves the snapshot. A reply without
+    any part is no measurement and changes nothing.
+    """
+    if mode == "dashboard":
+        traffic = _table(data.get("traffic"))
+        visitors = traffic.get("visitors")
+        pageviews = traffic.get("pageviews")
+        panels = [data.get(key) for key in ("pages", "sources", "countries")]
+    else:
+        overview = _table(data.get("overview"))
+        summary = _table(overview.get("summary"))
+        visitors = summary.get("visitor_days", summary.get("unique_visitors"))
+        pageviews = summary.get("total_pageviews")
+        panels = [overview.get(key) for key in ("top_pages", "top_sources", "top_countries")]
+    measured = _update(out, "visitor_days", visitors)
+    measured |= _update(out, "pageviews", pageviews)
+    if not measured:
+        if not any(isinstance(panel, list) for panel in panels):
+            return False
+        out["visitor_days"] = out["pageviews"] = 0
+
+    out["title"] = str(data.get("title") or out.get("title", ""))
+    if mode == "dashboard":
+        out["start"] = str(data.get("start") or "")
+        out["end"] = str(data.get("end") or "")
+    else:
+        out["domain"] = str(data.get("domain") or out.get("domain", ""))
+    for key, panel in zip(("top_pages", "top_sources", "top_countries"), panels):
+        out[key] = _normalize_breakdown(panel)
+    return True
 
 
 def collect_antics(
@@ -355,59 +460,37 @@ def collect_antics(
     out["embed"] = cfg.embed
     if cfg.domain:
         out["domain"] = cfg.domain
-
-    if not cfg.share_token:
-        out.setdefault("dashboard_url", cfg.dashboard_url or cfg.dashboard_base)
-        out.setdefault("visitor_days", 0)
-        out.setdefault("pageviews", 0)
-        out.setdefault("top_pages", [])
-        out.setdefault("top_sources", [])
-        out.setdefault("top_countries", [])
-        return _ok(out, now, True)
-
-    if cfg.mode == "dashboard":
-        api_url = f"{cfg.api_base}/api/d/{cfg.share_token}?period={cfg.period}"
-        default_dash_url = f"{cfg.api_base}/d/{cfg.share_token}"
-    else:
-        api_url = f"{cfg.api_base}/share/{cfg.share_token}/overview?period={cfg.period}"
-        default_dash_url = f"{cfg.dashboard_base}/share/{cfg.share_token}"
-
-    out["dashboard_url"] = cfg.dashboard_url or default_dash_url
     if cfg.widget_url:
         out["widget_url"] = cfg.widget_url
-
-    data = fetcher(api_url, None, 20)
-    if not isinstance(data, dict):
-        out.setdefault("visitor_days", 0)
-        out.setdefault("pageviews", 0)
-        out.setdefault("top_pages", [])
-        out.setdefault("top_sources", [])
-        out.setdefault("top_countries", [])
-        return _ok(out, now, False)
-
-    if cfg.mode == "dashboard":
-        # PublicBody from src/api/dashboards.rs (/api/d/{token})
-        traffic = data.get("traffic") if isinstance(data.get("traffic"), dict) else {}
-        out["title"] = str(data.get("title") or out.get("title", ""))
-        out["start"] = str(data.get("start") or "")
-        out["end"] = str(data.get("end") or "")
-        out["visitor_days"] = int(traffic.get("visitors", 0))
-        out["pageviews"] = int(traffic.get("pageviews", 0))
-        out["top_pages"] = _normalize_breakdown(data.get("pages"))
-        out["top_sources"] = _normalize_breakdown(data.get("sources"))
-        out["top_countries"] = _normalize_breakdown(data.get("countries"))
     else:
-        # PublicOverviewResponse from src/dashboard/shared.rs (/share/{token}/overview)
-        ov = data.get("overview") if isinstance(data.get("overview"), dict) else {}
-        summary = ov.get("summary") if isinstance(ov.get("summary"), dict) else {}
-        out["domain"] = str(data.get("domain") or out.get("domain", ""))
-        out["title"] = str(data.get("title") or out.get("title", ""))
-        out["visitor_days"] = int(
-            summary.get("visitor_days") or summary.get("unique_visitors") or 0
-        )
-        out["pageviews"] = int(summary.get("total_pageviews", 0))
-        out["top_pages"] = _normalize_breakdown(ov.get("top_pages"))
-        out["top_sources"] = _normalize_breakdown(ov.get("top_sources"))
-        out["top_countries"] = _normalize_breakdown(ov.get("top_countries"))
+        # Only the manifest names a widget, so removing it there withdraws its address
+        out.pop("widget_url", None)
+    if cfg.dashboard_url:
+        out["dashboard_url"] = cfg.dashboard_url
+    for key in ("visitor_days", "pageviews"):
+        out.setdefault(key, 0)
+    for key in ("top_pages", "top_sources", "top_countries"):
+        out.setdefault(key, [])
 
-    return _ok(out, now, True)
+    if not cfg.share_token:
+        out.setdefault("dashboard_url", cfg.dashboard_base)
+        out["status"] = "cached" if out["visitor_days"] or out["pageviews"] else "skipped"
+        out.setdefault("fetched_at", now)
+        return out
+
+    api_url = _antics_api_url(cfg)
+    if api_url is None:
+        print(
+            "[warn] Antics is not queried: api_base or share_token is not usable in a URL",
+            file=sys.stderr,
+        )
+    if not cfg.dashboard_url and api_url is not None:
+        out["dashboard_url"] = (
+            f"{cfg.api_base}/d/{cfg.share_token}"
+            if cfg.mode == "dashboard"
+            else f"{cfg.dashboard_base}/share/{cfg.share_token}"
+        )
+
+    data = _table(fetcher(api_url, None, 20)) if api_url is not None else {}
+    fresh = _read_antics_reply(cfg.mode, data, out)
+    return _ok(out, now, fresh, prev)

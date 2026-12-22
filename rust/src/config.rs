@@ -3,9 +3,15 @@
 use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::http::{is_path_segment, validate_remote_url};
 use crate::model::{CitationEntry, CitationManifest, ContributorProfile, EcosystemNote};
+use crate::paths::inside;
+
+/// Upper bound of a citation manifest, far above any real one.
+const MAX_CITATIONS_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DoiSpec {
@@ -238,10 +244,7 @@ fn str_field(table: &toml::Table, key: &str) -> String {
 }
 
 fn bool_field(table: &toml::Table, key: &str, default: bool) -> bool {
-    table
-        .get(key)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default)
+    table.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
 fn str_list(table: &toml::Table, key: &str) -> Result<Vec<String>> {
@@ -251,21 +254,37 @@ fn str_list(table: &toml::Table, key: &str) -> Result<Vec<String>> {
     let arr = val
         .as_array()
         .with_context(|| format!("expected list for '{key}'"))?;
-    Ok(arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .collect())
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let text = item
+            .as_str()
+            .with_context(|| format!("{key}[{idx}] must be a string"))?
+            .trim();
+        if !text.is_empty() {
+            out.push(text.to_string());
+        }
+    }
+    Ok(out)
 }
 
 pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     if !path.exists() {
         bail!("citations config not found: {}", path.display());
     }
-    let text = fs::read_to_string(path)
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_CITATIONS_BYTES + 1).read_to_end(&mut bytes))
         .with_context(|| format!("reading citations config {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    if bytes.len() as u64 > MAX_CITATIONS_BYTES {
+        bail!(
+            "{}: larger than {MAX_CITATIONS_BYTES} bytes",
+            path.display()
+        );
+    }
+    let text = String::from_utf8(bytes)
+        .with_context(|| format!("reading citations config {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let meta = raw
@@ -312,9 +331,17 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     let raw_entries = raw
         .get("entries")
         .and_then(|v| v.as_array())
-        .with_context(|| format!("{}: at least one [[entries]] item is required", path.display()))?;
+        .with_context(|| {
+            format!(
+                "{}: at least one [[entries]] item is required",
+                path.display()
+            )
+        })?;
     if raw_entries.is_empty() {
-        bail!("{}: at least one [[entries]] item is required", path.display());
+        bail!(
+            "{}: at least one [[entries]] item is required",
+            path.display()
+        );
     }
 
     let mut seen_keys = HashSet::new();
@@ -366,14 +393,44 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     })
 }
 
+/// Whether `url` is the widget page of one dashboard below one of the configured bases.
+///
+/// A share page is not: it polls, and its address gives access to the live figures.
+fn is_widget_url(url: &str, bases: [&str; 2]) -> bool {
+    let address = url
+        .split_once(['?', '#'])
+        .map_or(url, |(address, _)| address);
+    let token = bases.into_iter().find_map(|base| {
+        address
+            .strip_prefix(base)?
+            .strip_prefix("/d/")?
+            .strip_suffix("/widget")
+    });
+    url.starts_with("https://")
+        && validate_remote_url(url).is_ok()
+        && token.is_some_and(is_path_segment)
+}
+
+/// Refuse a manifest that would write outside its own directory.
+fn check_outputs<'a>(
+    manifest: &Path,
+    root_dir: &Path,
+    outputs: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<()> {
+    for output in outputs {
+        inside(root_dir, output).with_context(|| format!("{}: output path", manifest.display()))?;
+    }
+    Ok(())
+}
+
 pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     if !path.exists() {
         bail!("config not found: {}", path.display());
     }
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("reading config {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let text =
+        fs::read_to_string(path).with_context(|| format!("reading config {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -407,7 +464,10 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     let citations_file = if citations_rel.is_empty() {
         None
     } else {
-        Some(root_dir.join(citations_rel))
+        Some(
+            inside(&root_dir, Path::new(&citations_rel))
+                .with_context(|| format!("{}: [project].citations_file", path.display()))?,
+        )
     };
 
     let empty_table = toml::Table::new();
@@ -423,19 +483,20 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     let mut dois = Vec::new();
     let mut seen_dois = HashSet::new();
     if let Some(ref cf) = citations_file
-        && cf.exists() {
-            let cit_cfg = load_citations_config(cf)?;
-            for entry in cit_cfg.entries {
-                if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
-                    dois.push(DoiSpec {
-                        doi: entry.doi,
-                        label: entry.label,
-                        kind: "paper".to_string(),
-                        own: true,
-                    });
-                }
+        && cf.exists()
+    {
+        let cit_cfg = load_citations_config(cf)?;
+        for entry in cit_cfg.entries {
+            if entry.own && !entry.doi.is_empty() && seen_dois.insert(entry.doi.clone()) {
+                dois.push(DoiSpec {
+                    doi: entry.doi,
+                    label: entry.label,
+                    kind: "paper".to_string(),
+                    own: true,
+                });
             }
         }
+    }
 
     if let Some(arr) = schol.get("dois").and_then(|v| v.as_array()) {
         for item in arr {
@@ -550,17 +611,20 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
             if m.is_empty() { "dashboard".into() } else { m }
         };
         if mode != "dashboard" && mode != "share" {
-            bail!("{}: [antics].mode must be 'dashboard' or 'share'", path.display());
-        }
-        let embed = bool_field(tbl, "embed", false);
-        let widget_url = str_field(tbl, "widget_url");
-        if embed && mode != "dashboard" && widget_url.is_empty() {
             bail!(
-                "{}: [antics].embed=true requires mode='dashboard' with a signed widget_url",
+                "{}: [antics].mode must be 'dashboard' or 'share'",
                 path.display()
             );
         }
-        let api_base = {
+        let embed = bool_field(tbl, "embed", false);
+        let widget_url = str_field(tbl, "widget_url");
+        if embed && (mode != "dashboard" || widget_url.is_empty()) {
+            bail!(
+                "{}: [antics].embed=true requires mode='dashboard' with a signed widget_url (never iframe /share/{{token}})",
+                path.display()
+            );
+        }
+        let api_base: String = {
             let s = str_field(tbl, "api_base");
             if s.is_empty() {
                 "https://antics-api.turtletech.us".into()
@@ -568,7 +632,7 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
                 s.trim_end_matches('/').to_string()
             }
         };
-        let dashboard_base = {
+        let dashboard_base: String = {
             let s = str_field(tbl, "dashboard_base");
             if s.is_empty() {
                 "https://antics.turtletech.us".into()
@@ -576,6 +640,12 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
                 s.trim_end_matches('/').to_string()
             }
         };
+        if !widget_url.is_empty() && !is_widget_url(&widget_url, [&api_base, &dashboard_base]) {
+            bail!(
+                "{}: [antics].widget_url must be {api_base}/d/{{token}}/widget over https (never iframe /share/{{token}})",
+                path.display()
+            );
+        }
         let period = {
             let s = str_field(tbl, "period");
             if s.is_empty() { "30d".into() } else { s }
@@ -669,6 +739,14 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
             &s
         })
     };
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &svg_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&codebase.svg_path),
+    )?;
     let history_limit = out_tbl
         .get("history_limit")
         .and_then(|v| v.as_integer())
@@ -783,7 +861,10 @@ fn parse_cv_outputs(raw: &toml::Table) -> CvOutputsConfig {
     }
 }
 
-fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> Result<DiscoveryConfig> {
+fn parse_discovery_table(
+    tbl: &toml::Table,
+    fallback: Option<&toml::Table>,
+) -> Result<DiscoveryConfig> {
     let get_val = |keys: &[&str]| -> Option<&toml::Value> {
         for k in keys {
             if let Some(v) = tbl.get(*k) {
@@ -813,7 +894,13 @@ fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> R
         .unwrap_or(1);
     let since_year = get_val(&["since_year"])
         .and_then(|v| v.as_integer())
-        .and_then(|n| if (2008..=2100).contains(&n) { Some(n as u32) } else { None });
+        .and_then(|n| {
+            if (2008..=2100).contains(&n) {
+                Some(n as u32)
+            } else {
+                None
+            }
+        });
     let max_discovered = get_val(&["max_discovered", "max_repos"])
         .and_then(|v| v.as_integer())
         .map(|n| n.max(0) as usize)
@@ -825,14 +912,16 @@ fn parse_discovery_table(tbl: &toml::Table, fallback: Option<&toml::Table>) -> R
 
     let mut exclude_owners = str_list(tbl, "exclude_owners")?;
     if exclude_owners.is_empty()
-        && let Some(fb) = fallback {
-            exclude_owners = str_list(fb, "exclude_owners")?;
-        }
+        && let Some(fb) = fallback
+    {
+        exclude_owners = str_list(fb, "exclude_owners")?;
+    }
     let mut exclude_repos = str_list(tbl, "exclude_repos")?;
     if exclude_repos.is_empty()
-        && let Some(fb) = fallback {
-            exclude_repos = str_list(fb, "exclude_repos")?;
-        }
+        && let Some(fb) = fallback
+    {
+        exclude_repos = str_list(fb, "exclude_repos")?;
+    }
 
     Ok(DiscoveryConfig {
         enabled,
@@ -904,11 +993,19 @@ fn parse_contributions_list(raw: &toml::Table, path: &Path) -> Result<Vec<Contri
         };
         let forge = {
             let f = str_field(tbl, "forge");
-            if f.is_empty() { "github".into() } else { f.to_lowercase() }
+            if f.is_empty() {
+                "github".into()
+            } else {
+                f.to_lowercase()
+            }
         };
         let role = {
             let r = str_field(tbl, "role");
-            if r.is_empty() { "contributor".into() } else { r }
+            if r.is_empty() {
+                "contributor".into()
+            } else {
+                r
+            }
         };
         out.push(ContributionSpec {
             name,
@@ -937,8 +1034,8 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading contributions manifest {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -984,7 +1081,16 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
     };
     if !matches!(
         format.as_str(),
-        "hugo" | "myst" | "org" | "mkdocs" | "json" | "latex" | "typst" | "json-resume" | "html" | "prose"
+        "hugo"
+            | "myst"
+            | "org"
+            | "mkdocs"
+            | "json"
+            | "latex"
+            | "typst"
+            | "json-resume"
+            | "html"
+            | "prose"
     ) {
         bail!(
             "{}: [output].format must be one of 'hugo', 'myst', 'org', 'mkdocs', 'json', 'latex', 'typst', 'json-resume', 'html', 'prose'",
@@ -1014,6 +1120,16 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
             &s
         })
     };
+    let cv = parse_cv_outputs(&raw);
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&svg_path)
+            .chain(cv.targets().map(|(_, output)| output)),
+    )?;
 
     Ok(ContributionsConfig {
         title,
@@ -1026,7 +1142,7 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
         capnp_path,
         svg_path,
         page_path,
-        cv: parse_cv_outputs(&raw),
+        cv,
         root_dir,
     })
 }
@@ -1037,8 +1153,8 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading rollup manifest {}", path.display()))?;
-    let raw: toml::Table = toml::from_str(&text)
-        .with_context(|| format!("parsing TOML {}", path.display()))?;
+    let raw: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
     require_schema_v1(&raw, path)?;
 
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1104,13 +1220,32 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
             &s
         })
     };
+    let cv = parse_cv_outputs(&raw);
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&svg_path)
+            .chain(&contributions_svg_path)
+            .chain(cv.targets().map(|(_, output)| output)),
+    )?;
 
     let raw_projects = raw
         .get("projects")
         .and_then(|v| v.as_array())
-        .with_context(|| format!("{}: at least one [[projects]] entry is required", path.display()))?;
+        .with_context(|| {
+            format!(
+                "{}: at least one [[projects]] entry is required",
+                path.display()
+            )
+        })?;
     if raw_projects.is_empty() {
-        bail!("{}: at least one [[projects]] entry is required", path.display());
+        bail!(
+            "{}: at least one [[projects]] entry is required",
+            path.display()
+        );
     }
 
     let mut projects = Vec::with_capacity(raw_projects.len());
@@ -1172,7 +1307,167 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
         contributor,
         discovery,
         contributions,
-        cv: parse_cv_outputs(&raw),
+        cv,
         root_dir,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn manifest(dir: &Path, text: &str) -> PathBuf {
+        let path = dir.join("manifest.toml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn with_antics(dir: &Path, antics: &str) -> Result<ProjectConfig> {
+        let text = format!("[project]\nname = \"Demo\"\n[antics]\n{antics}\n");
+        load_project_config(&manifest(dir, &text))
+    }
+
+    #[test]
+    fn a_list_holds_strings_only() {
+        let dir = TempDir::new().unwrap();
+        let contributor = "[contributor]\nhandle = \"octocat\"\nauto_discover = true\n";
+        let load = |owners: &str| {
+            let text = format!("{contributor}exclude_owners = [{owners}]\n");
+            load_contributions_config(&manifest(dir.path(), &text))
+        };
+        let cfg = load("\"octocat \", \" \", \"example\"").unwrap();
+        assert_eq!(cfg.discovery.exclude_owners, ["octocat", "example"]);
+
+        for owners in ["\"octocat\", { name = \"example\" }", "\"octocat\", 42"] {
+            let err = load(owners).unwrap_err().to_string();
+            assert_eq!(err, "exclude_owners[1] must be a string");
+        }
+    }
+
+    #[test]
+    fn a_widget_url_is_the_widget_page_of_a_configured_host() {
+        let dir = TempDir::new().unwrap();
+        for url in [
+            "https://antics-api.turtletech.us/d/tok/widget?sig=abc",
+            "https://antics.turtletech.us/d/4fe1.9c02/widget",
+        ] {
+            let antics = format!("embed = true\nwidget_url = \"{url}\"");
+            let cfg = with_antics(dir.path(), &antics).unwrap();
+            assert_eq!(cfg.antics.unwrap().widget_url, url);
+        }
+        let own_host = "dashboard_base = \"https://stats.example.org/antics/\"\n\
+                        widget_url = \"https://stats.example.org/antics/d/tok/widget\"";
+        assert!(with_antics(dir.path(), own_host).is_ok());
+
+        for url in [
+            "https://antics.turtletech.us/share/tok",
+            "https://antics.turtletech.us/%73hare/tok/widget",
+            "https://antics.turtletech.us/d/../share/tok/widget",
+            "https://antics.turtletech.us.example.org/d/tok/widget",
+            "https://antics.turtletech.us@example.org/d/tok/widget",
+            "https://example.org/d/tok/widget",
+            "http://antics.turtletech.us/d/tok/widget",
+            "javascript:alert(1)",
+        ] {
+            let antics = format!("widget_url = \"{url}\"");
+            let err = with_antics(dir.path(), &antics).unwrap_err().to_string();
+            assert!(err.contains("over https (never iframe /share/"), "{err}");
+        }
+    }
+
+    #[test]
+    fn embedding_needs_the_widget_of_a_dashboard() {
+        let dir = TempDir::new().unwrap();
+        for antics in [
+            "embed = true",
+            "embed = true\nmode = \"share\"",
+            "embed = true\nmode = \"share\"\n\
+             widget_url = \"https://antics.turtletech.us/d/tok/widget\"",
+        ] {
+            let err = with_antics(dir.path(), antics).unwrap_err().to_string();
+            assert!(err.contains("requires mode='dashboard'"), "{antics}: {err}");
+        }
+    }
+
+    #[test]
+    fn citations_come_from_a_file_of_the_project() {
+        let dir = TempDir::new().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(dir.path().join("private.toml"), "token = s3cret").unwrap();
+
+        for file in ["/etc/passwd", "../private.toml"] {
+            let text = format!("[project]\nname = \"Demo\"\ncitations_file = \"{file}\"\n");
+            let err = load_project_config(&manifest(&project, &text)).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(message.contains("[project].citations_file"), "{message}");
+            assert!(!message.contains("s3cret"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_citation_manifest_has_an_upper_size() {
+        let dir = TempDir::new().unwrap();
+        let size = usize::try_from(MAX_CITATIONS_BYTES).unwrap() + 1;
+        let path = manifest(dir.path(), &"#".repeat(size));
+        let err = load_citations_config(&path).unwrap_err().to_string();
+        assert!(err.contains("larger than"), "{err}");
+    }
+
+    #[test]
+    fn a_manifest_writes_only_below_its_own_directory() {
+        type Load = fn(&Path) -> Result<()>;
+        let cases: [(Load, &str, &[&str]); 3] = [
+            (
+                |path| load_project_config(path).map(drop),
+                "[project]\nname = \"Demo\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\npage",
+                    "[codebase]\nsvg",
+                ],
+            ),
+            (
+                |path| load_contributions_config(path).map(drop),
+                "[contributor]\nhandle = \"octocat\"\n\
+                 [[contributions]]\nrepo = \"example/widgets\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\npage",
+                    "[cv]\nlatex",
+                    "[cv]\nprose",
+                ],
+            ),
+            (
+                |path| load_rollup_config(path).map(drop),
+                "[rollup]\n[[projects]]\nname = \"Demo\"\n\
+                 stats_json_url = \"https://demo.example.org/stats.json\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\ncontributions_svg",
+                    "[output]\npage",
+                    "[cv]\nhtml",
+                ],
+            ),
+        ];
+        let dir = TempDir::new().unwrap();
+        for (load, base, keys) in cases {
+            for key in keys {
+                let text = |path: &str| format!("{base}{key} = \"{path}\"\n");
+                load(&manifest(dir.path(), &text("docs/out"))).unwrap();
+                for path in ["/tmp/out", "../out", "docs/../../out"] {
+                    let err = load(&manifest(dir.path(), &text(path))).unwrap_err();
+                    let message = format!("{err:#}");
+                    assert!(message.contains(path), "{key}: {message}");
+                }
+            }
+        }
+    }
 }

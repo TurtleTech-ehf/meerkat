@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           v="${TAG#v}"
           echo "version=${v}" >> "${GITHUB_OUTPUT}"
-          awk -v v="$v" '/^## /{ if (on) exit; h = $0; sub(/^## \[?/, "", h); sub(/[] ].*$/, "", h); on = (h == v); next } on' CHANGELOG.md > release-notes.md
+          awk -v v="$v" '/^## /{ if (on) exit; h = $0; sub(/^## \[?v?/, "", h); sub(/[] ].*$/, "", h); on = (h == v); next } on' CHANGELOG.md > release-notes.md
           if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "Release ${TAG} of TurtleTech-ehf/meerkat." > release-notes.md
           fi

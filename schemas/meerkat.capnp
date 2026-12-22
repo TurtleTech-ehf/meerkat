@@ -286,6 +286,13 @@ struct RollupProject {
   area @25 :Text;
   since @26 :Text;
   note @27 :Text;
+  # Citations of the project's own DOIs, so that a shared one counts once
+  citationsByDoi @28 :List(DoiCitations);
+}
+
+struct DoiCitations {
+  doi @0 :Text;
+  citations @1 :UInt64;
 }
 
 struct RollupTotals {
