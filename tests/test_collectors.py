@@ -187,6 +187,8 @@ page = "docs/source/stats.md"
     assert stats["antics"]["pageviews"] == 890
     assert stats["antics"]["dashboard_url"] == "https://antics-api.turtletech.us/d/dash-tok-1"
     assert stats["totals"]["all_downloads"] == 132 + 1458 + 600 + 77 + 33 + 200 + 1029
+    assert stats["totals"]["npm_downloads"] == 77
+    assert stats["totals"]["cran_downloads"] == 33
 
     # Verify files were written
     written = json.loads((tmp_path / "docs/source/_static/stats.json").read_text(encoding="utf-8"))

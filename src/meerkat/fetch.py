@@ -175,6 +175,8 @@ def run_fetch(
             "crates_downloads": crates_downloads,
             "pypi_downloads": pypi_downloads,
             "conda_forge_downloads": conda_downloads,
+            "npm_downloads": npm_downloads,
+            "cran_downloads": cran_downloads,
             "github_release_downloads": gh_release_downloads,
             "zenodo_downloads": zenodo_downloads,
             "citations": int(scholarly.get("total_citations", 0)),
