@@ -6,6 +6,7 @@ from typing import Any
 
 from meerkat.config import CitationsConfig, ContributionsConfig, ProjectConfig, RollupConfig
 from meerkat.contributions import display_role
+from meerkat.svg import has_figures, kept_note
 
 
 def _channel_rows(stats: dict[str, Any]) -> list[dict[str, str]]:
@@ -668,17 +669,18 @@ def render_project_page(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
 
 
 def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
-    """Rank public reports and keep missing feeds outside the comparison."""
+    """Rank projects by their last report and list those that never had one apart."""
     import json
 
     tot = rollup["totals"]
     updated = rollup["updated_utc"]
     rows = rollup["projects"]
-    reporting = sorted(
-        (row for row in rows if row["status"] == "ok"),
+    ranked = sorted(
+        filter(has_figures, rows),
         key=lambda row: (-row["all_downloads"], row["name"].casefold()),
     )
-    missing = [row for row in rows if row["status"] != "ok"]
+    missing = [row for row in rows if not has_figures(row)]
+    reported = sum(1 for row in rows if row["status"] == "ok")
     org = cfg.format == "org"
     heading, subheading = ("*", "**") if org else ("##", "###")
     bold = "*" if org else "**"
@@ -688,7 +690,7 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
 
     def links(row: dict[str, Any]) -> str:
         targets = [("Documentation", "docs_url"), ("Repository", "repo_url")]
-        if row["status"] == "ok":
+        if has_figures(row):
             targets.append(("Report (JSON)", "stats_json_url"))
             if row["antics_pageviews"] > 0:
                 targets.append(("Antics", "antics_dashboard_url"))
@@ -709,17 +711,22 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
         lines = [f"# {cfg.title}", ""]
     if cfg.description:
         lines.extend([cfg.description, ""])
-    lines.extend([f"{len(reporting)} of {len(rows)} projects reporting on {updated[:10]} UTC.", ""])
-    if reporting:
+    lines.extend([
+        f"{reported} of {len(rows)} projects reporting on {updated[:10]} UTC{kept_note(rows)}.",
+        "",
+    ])
+    if ranked:
         if tot["antics_pageviews"] > 0:
             lines.extend([
                 f"{tot['antics_pageviews']:,} documentation views and "
                 f"{tot['antics_visitor_days']:,} visitor-days in 30 days across reporting sites.",
                 "",
             ])
+        dois = tot["unique_doi_count"]
+        doi_part = f" across {dois:,} distinct DOIs" if dois else ""
         lines.extend([
             f"{bold}{tot['all_downloads']:,} downloads{bold}, {tot['stars']:,} GitHub stars "
-            f"and {tot['citations']:,} citations across {tot['unique_doi_count']:,} distinct DOIs.",
+            f"and {tot['citations']:,} citations{doi_part}.",
             "",
             "Projects can share a paper. The portfolio counts the highest reported citation "
             "count for each DOI once. Downloads can include repeat installations.",
@@ -727,7 +734,7 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
             f"{heading} Projects by downloads",
             "",
         ])
-        for row in reporting:
+        for row in ranked:
             traffic = row["antics_pageviews"]
             counts = (
                 f"{row['all_downloads']:,} downloads / {row['citations']:,} citations / "
@@ -749,6 +756,10 @@ def render_rollup_page(cfg: RollupConfig, rollup: dict[str, Any]) -> str:
                     meta_bits.append(str(row["note"]))
                 lines.extend([" — ".join(meta_bits), ""])
             lines.extend([counts, ""])
+            if row["status"] == "cached":
+                date = row["updated_utc"][:10]
+                report = f"the report of {date} UTC" if date else "an earlier report"
+                lines.extend([f"Figures kept from {report}.", ""])
             if targets := links(row):
                 lines.extend([targets, ""])
     if missing:

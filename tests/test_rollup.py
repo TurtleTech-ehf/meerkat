@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from meerkat.config import load_rollup_config
+import pytest
+from replies import NOW, Replies
+
+from meerkat.config import RollupConfig, load_rollup_config
 from meerkat.rollup import run_rollup
 
 
@@ -199,3 +202,132 @@ stats_json_url = "https://example.org/eon.json"
     assert "since 2019" in page
     assert "Co-maintainer" in page
 
+
+def _portfolio(tmp_path: Path, *published: dict[str, Any]) -> RollupConfig:
+    """Alpha, Beta and Gamma, with the rows that an earlier run has published."""
+    manifest = tmp_path / "rollup.toml"
+    manifest.write_text(
+        """
+[rollup]
+title = "Portfolio"
+
+[output]
+format = "myst"
+json = "rollup.json"
+svg = "rollup.svg"
+page = "rollup.md"
+
+[[projects]]
+name = "Alpha"
+stats_json_url = "https://example.org/alpha.json"
+
+[[projects]]
+name = "Beta"
+stats_json_url = "https://example.org/beta.json"
+
+[[projects]]
+name = "Gamma"
+stats_json_url = "https://example.org/gamma.json"
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "rollup.json").write_text(json.dumps({"projects": published}), encoding="utf-8")
+    return load_rollup_config(manifest)
+
+
+def _published(slug: str, downloads: int, stars: int, citations: int) -> dict[str, Any]:
+    return {
+        "name": slug.title(),
+        "slug": slug,
+        "status": "ok",
+        "all_downloads": downloads,
+        "stars": stars,
+        "citations": citations,
+        "updated_utc": "2026-12-01T00:00:00Z",
+    }
+
+
+def _statuses(report: dict[str, Any]) -> list[str]:
+    return [row["status"] for row in report["projects"]]
+
+
+def _pick(row: dict[str, Any], *keys: str) -> list[Any]:
+    return [row[key] for key in keys]
+
+
+def test_rollup_keeps_the_last_report_of_a_project_that_does_not_answer(tmp_path: Path) -> None:
+    cfg = _portfolio(tmp_path, _published("alpha", 1000, 10, 4), _published("beta", 400, 25, 7))
+    alpha = {
+        "updated_utc": NOW,
+        "totals": {"all_downloads": 1100},
+        "github": {"stars": 11},
+        "scholarly": {"works": [{"doi": "10.1000/shared", "own": True, "citations": 16}]},
+    }
+    report = run_rollup(cfg, Replies(("alpha.json", alpha)), NOW)
+    assert _statuses(report) == ["ok", "cached", "error"]
+    beta = report["projects"][1]
+    assert _pick(beta, "all_downloads", "stars", "citations") == [400, 25, 7]
+    assert beta["updated_utc"] == "2026-12-01T00:00:00Z"
+    totals = ("ok_count", "all_downloads", "stars", "citations")
+    assert _pick(report["totals"], *totals) == [1, 1500, 36, 23]
+    assert json.loads((tmp_path / "rollup.json").read_text(encoding="utf-8")) == report
+
+    coverage = "1 of 3 projects reporting"
+    page = (tmp_path / "rollup.md").read_text(encoding="utf-8")
+    assert f"{coverage} on {NOW[:10]} UTC, 1 more from an earlier report." in page
+    assert "Figures kept from the report of 2026-12-01 UTC." in page
+    unavailable = page.split("Report unavailable")[1]
+    assert "Gamma" in unavailable and "Beta" not in unavailable
+    chart = (tmp_path / "rollup.svg").read_text(encoding="utf-8")
+    assert f"{coverage}, 1 more from an earlier report" in chart
+
+    # Beta answers again and shares the paper of Alpha, whose row is a kept one now
+    works = [{"doi": "10.1000/SHARED", "citations": 20}]
+    reply = {"totals": {"all_downloads": 500}, "scholarly": {"works": works}}
+    report = run_rollup(cfg, Replies(("beta.json", reply)), NOW)
+    assert _statuses(report) == ["cached", "ok", "error"]
+    assert _pick(report["totals"], *totals, "unique_doi_count") == [1, 1600, 11, 20, 1]
+
+    report = run_rollup(cfg, Replies(), NOW)
+    assert _statuses(report) == ["cached", "cached", "error"]
+    assert _pick(report["totals"], *totals, "unique_doi_count") == [0, 1600, 11, 20, 1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"error": "not found"},
+        ["not", "a", "report"],
+        {"totals": {"all_downloads": "many"}},
+        {"totals": {"all_downloads": None}},
+        {"totals": {"all_downloads": -5}},
+        {"totals": {"all_downloads": 5}, "github": {"stars": True}},
+        {"scholarly": {"works": [{"doi": "10.1000/shared", "citations": [1]}]}},
+    ],
+)
+def test_rollup_takes_only_reports_with_figures(tmp_path: Path, reply: Any) -> None:
+    cfg = _portfolio(tmp_path, _published("beta", 400, 25, 7))
+    report = run_rollup(cfg, Replies(("beta.json", reply), ("gamma.json", reply)), NOW)
+    assert _statuses(report) == ["error", "cached", "error"]
+    assert report["totals"]["all_downloads"] == 400
+
+
+def test_rollup_counts_the_citations_of_a_report_that_names_no_doi(tmp_path: Path) -> None:
+    works = [{"label": "Technical report", "own": True, "citations": 50}]
+    reply = {"totals": {"citations": 50}, "scholarly": {"works": works}}
+    report = run_rollup(_portfolio(tmp_path), Replies(("alpha.json", reply)), NOW)
+    assert report["projects"][0]["citations"] == 50
+    assert _pick(report["totals"], "citations", "unique_doi_count") == [50, 0]
+    page = (tmp_path / "rollup.md").read_text(encoding="utf-8")
+    assert "50 citations." in page
+
+
+def test_rollup_falls_back_to_local_reports(tmp_path: Path) -> None:
+    cfg = _portfolio(tmp_path)
+    local = {slug: tmp_path / f"{slug}.json" for slug in ("alpha", "beta", "gamma")}
+    local["alpha"].write_text('{"totals": {"all_downloads": 300}}', encoding="utf-8")
+    local["beta"].write_text('{"totals": ', encoding="utf-8")
+    report = run_rollup(cfg, Replies(("alpha.json", {})), NOW, local_map=local)
+    assert _statuses(report) == ["ok", "error", "error"]
+    assert report["totals"]["all_downloads"] == 300

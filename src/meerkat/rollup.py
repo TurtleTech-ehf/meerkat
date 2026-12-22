@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from meerkat.config import RollupConfig
+from meerkat.collectors import _table, _tables
+from meerkat.config import RollupConfig, RollupProjectRef
 from meerkat.contributions import (
     collect_upstream_contributions,
     contribution_rows,
@@ -16,7 +20,7 @@ from meerkat.contributions import (
 from meerkat.files import atomic_write_text, read_json_object
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_rollup_page
-from meerkat.svg import render_contributions_svg, render_rollup_svg
+from meerkat.svg import has_figures, render_contributions_svg, render_rollup_svg
 
 
 def _is_owned_maintainer_role(role: str) -> bool:
@@ -26,104 +30,143 @@ def _is_owned_maintainer_role(role: str) -> bool:
     ) or r == "core"
 
 
-def _extract_project_summary(
-    name: str,
-    slug: str,
-    stats_url: str,
-    docs_url: str,
-    repo_url: str,
-    category: str,
-    payload: dict[str, Any] | None,
-    *,
-    role: str = "",
-    area: str = "",
-    since: str = "",
-    note: str = "",
-) -> tuple[dict[str, Any], dict[str, int]]:
-    """Extract normalized project metrics + unique own-DOI citation map."""
-    own_doi_cites: dict[str, int] = {}
-    role_fields = {
-        k: v for k, v in (("role", role), ("area", area), ("since", since), ("note", note)) if v
-    }
-    if not isinstance(payload, dict) or not any(
-        isinstance(payload.get(key), dict) and payload[key]
-        for key in ("totals", "github", "scholarly", "antics")
-    ):
-        return (
-            {
-                "name": name,
-                "slug": slug,
-                "category": category,
-                "status": "error",
-                "stats_json_url": stats_url,
-                "docs_url": docs_url,
-                "repo_url": repo_url,
-                "all_downloads": 0,
-                "stars": 0,
-                "citations": 0,
-                "antics_visitor_days": 0,
-                "antics_pageviews": 0,
-                "antics_dashboard_url": "",
-                "updated_utc": "",
-                **role_fields,
-            },
-            own_doi_cites,
-        )
+def _counter(section: dict[str, Any], key: str) -> int:
+    """A counter of a report. One that is left out counts as zero."""
+    value = section.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{key} is {value!r}")
+    return value
 
-    totals = payload.get("totals", {}) if isinstance(payload.get("totals"), dict) else {}
-    github = payload.get("github", {}) if isinstance(payload.get("github"), dict) else {}
-    sch = payload.get("scholarly", {}) if isinstance(payload.get("scholarly"), dict) else {}
-    antics = payload.get("antics", {}) if isinstance(payload.get("antics"), dict) else {}
-    proj = payload.get("project", {}) if isinstance(payload.get("project"), dict) else {}
 
-    works = sch.get("works", [])
-    if isinstance(works, list) and works:
-        for w in works:
-            if isinstance(w, dict) and w.get("own", True) and w.get("doi"):
-                doi = str(w["doi"]).strip().lower()
-                cites = int(
-                    w.get("citations")
-                    or max(
-                        int(w.get("crossref_citations", 0)),
-                        int(w.get("openalex_citations", 0)),
-                    )
-                )
-                own_doi_cites[doi] = max(own_doi_cites.get(doi, 0), cites)
-        proj_cites = sum(own_doi_cites.values())
-    elif sch.get("doi"):
-        # Legacy rsx-rs stats.json compatibility
-        doi = str(sch["doi"]).strip().lower()
-        cites = max(
-            int(sch.get("crossref_citations", 0)),
-            int(sch.get("openalex_citations", 0)),
-        )
-        own_doi_cites[doi] = cites
-        proj_cites = cites
-    else:
-        proj_cites = int(totals.get("citations", 0))
+def _reported_figures(payload: Any) -> dict[str, Any]:
+    """The columns of a portfolio row that come from the project's own report.
 
-    resolved_docs = docs_url or str(proj.get("docs_url", ""))
-    resolved_repo = repo_url or str(github.get("url", ""))
-    return (
-        {
-            "name": name,
-            "slug": slug,
-            "category": category,
-            "status": "ok",
-            "stats_json_url": stats_url,
-            "docs_url": resolved_docs,
-            "repo_url": resolved_repo,
-            "all_downloads": int(totals.get("all_downloads", 0)),
-            "stars": int(github.get("stars", 0)),
-            "citations": proj_cites,
-            "antics_visitor_days": int(antics.get("visitor_days", 0)),
-            "antics_pageviews": int(antics.get("pageviews", 0)),
-            "antics_dashboard_url": str(antics.get("dashboard_url", "")),
-            "updated_utc": str(payload.get("updated_utc", "")),
-            **role_fields,
-        },
-        own_doi_cites,
+    An error page or a stub can be valid JSON too, so a report has to carry a figure section.
+    """
+    report = _table(payload)
+    totals, github, scholarly, antics = (
+        _table(report.get(key)) for key in ("totals", "github", "scholarly", "antics")
     )
+    if not (totals or github or scholarly or antics):
+        raise ValueError("no figures in it")
+
+    works = [work for work in _tables(scholarly.get("works")) if work.get("own", True)]
+    if not scholarly.get("works") and scholarly.get("doi"):
+        # Legacy rsx-rs stats.json compatibility
+        works = [scholarly]
+    by_doi: dict[str, int] = {}
+    for work in works:
+        doi = str(work.get("doi") or "").strip().lower()
+        if doi:
+            counts = ("citations", "crossref_citations", "openalex_citations")
+            by_doi[doi] = max(by_doi.get(doi, 0), *(_counter(work, key) for key in counts))
+
+    figures: dict[str, Any] = {
+        "status": "ok",
+        "docs_url": str(_table(report.get("project")).get("docs_url") or ""),
+        "repo_url": str(github.get("url") or ""),
+        "all_downloads": _counter(totals, "all_downloads"),
+        "stars": _counter(github, "stars"),
+        "citations": sum(by_doi.values()) if by_doi else _counter(totals, "citations"),
+        "antics_visitor_days": _counter(antics, "visitor_days"),
+        "antics_pageviews": _counter(antics, "pageviews"),
+        "antics_dashboard_url": str(antics.get("dashboard_url") or ""),
+        "updated_utc": str(report.get("updated_utc") or ""),
+    }
+    if by_doi:
+        figures["citations_by_doi"] = by_doi
+    return figures
+
+
+def _last_figures(row: dict[str, Any]) -> dict[str, Any]:
+    """The same columns of a published row. ``updated_utc`` keeps naming their report."""
+    texts = ("docs_url", "repo_url", "antics_dashboard_url", "updated_utc")
+    counters = ("all_downloads", "stars", "citations", "antics_visitor_days", "antics_pageviews")
+    figures: dict[str, Any] = {
+        "status": "cached",
+        **{key: str(row.get(key) or "") for key in texts},
+        **{key: _counter(row, key) for key in counters},
+    }
+    if by_doi := _table(row.get("citations_by_doi")):
+        figures["citations_by_doi"] = {doi: _counter(by_doi, doi) for doi in by_doi}
+    return figures
+
+
+def _read_figures(
+    slug: str, read: Callable[[Any], dict[str, Any]], document: Any
+) -> dict[str, Any] | None:
+    """Read a document that is there, and name the project when it cannot be used."""
+    if document is None:
+        return None
+    try:
+        return read(document)
+    except ValueError as exc:
+        print(f"[warn] ignoring a report of {slug}: {exc}", file=sys.stderr)
+        return None
+
+
+def _project_row(
+    pref: RollupProjectRef,
+    fetcher: JsonFetcher,
+    local_map: dict[str, Any] | None,
+    last_row: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """One row per configured project: this run's report, or the figures of its last one."""
+    figures = _read_figures(pref.slug, _reported_figures, fetcher(pref.stats_json_url, None, 20))
+    if figures is None and local_map and pref.slug in local_map:
+        local = read_json_object(Path(local_map[pref.slug]))
+        figures = _read_figures(pref.slug, _reported_figures, local)
+    if figures is None:
+        figures = _read_figures(pref.slug, _last_figures, last_row)
+    described = {
+        "docs_url": pref.docs_url,
+        "repo_url": pref.repo_url,
+        "role": pref.role,
+        "area": pref.area,
+        "since": pref.since,
+        "note": pref.note,
+    }
+    return {
+        "name": pref.name,
+        "slug": pref.slug,
+        "category": pref.category,
+        "status": "error",
+        "stats_json_url": pref.stats_json_url,
+        "docs_url": "",
+        "repo_url": "",
+        "all_downloads": 0,
+        "stars": 0,
+        "citations": 0,
+        "antics_visitor_days": 0,
+        "antics_pageviews": 0,
+        "antics_dashboard_url": "",
+        "updated_utc": "",
+        **(figures or {}),
+        **{key: value for key, value in described.items() if value},
+    }
+
+
+def _rollup_totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_doi: dict[str, int] = {}
+    for row in rows:
+        for doi, count in row.get("citations_by_doi", {}).items():
+            by_doi[doi] = max(by_doi.get(doi, 0), count)
+    # A project that names no DOI has nothing to share, so its own total counts as it is
+    without_doi = sum(row["citations"] for row in rows if "citations_by_doi" not in row)
+    totals: dict[str, Any] = {
+        "project_count": len(rows),
+        "ok_count": sum(1 for row in rows if row["status"] == "ok"),
+        "all_downloads": sum(row["all_downloads"] for row in rows),
+        "stars": sum(row["stars"] for row in rows),
+        "unique_doi_count": len(by_doi),
+        "citations": sum(by_doi.values()) + without_doi,
+        "antics_visitor_days": sum(row["antics_visitor_days"] for row in rows),
+        "antics_pageviews": sum(row["antics_pageviews"] for row in rows),
+    }
+    maintainer_count = sum(1 for row in rows if _is_owned_maintainer_role(row.get("role", "")))
+    if maintainer_count > 0:
+        totals["maintainer_count"] = maintainer_count
+    return totals
 
 
 def run_rollup(
@@ -133,47 +176,18 @@ def run_rollup(
     local_map: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows: list[dict[str, Any]] = []
-    dedup_doi_cites: dict[str, int] = {}
+    json_abs = cfg.root_dir / cfg.json_path
 
-    for pref in cfg.projects:
-        payload = fetcher(pref.stats_json_url, None, 20)
-        if not isinstance(payload, dict) and local_map and pref.slug in local_map:
-            from pathlib import Path
-
-            lp = Path(local_map[pref.slug])
-            if lp.is_file():
-                payload = json.loads(lp.read_text(encoding="utf-8"))
-        row, own_cites = _extract_project_summary(
-            name=pref.name,
-            slug=pref.slug,
-            stats_url=pref.stats_json_url,
-            docs_url=pref.docs_url,
-            repo_url=pref.repo_url,
-            category=pref.category,
-            payload=payload if isinstance(payload, dict) else None,
-            role=pref.role,
-            area=pref.area,
-            since=pref.since,
-            note=pref.note,
-        )
-        rows.append(row)
-        for doi, count in own_cites.items():
-            dedup_doi_cites[doi] = max(dedup_doi_cites.get(doi, 0), count)
-
-    maintainer_count = sum(1 for r in rows if _is_owned_maintainer_role(str(r.get("role", ""))))
-    totals_dict: dict[str, Any] = {
-        "project_count": len(rows),
-        "ok_count": sum(1 for r in rows if r["status"] == "ok"),
-        "all_downloads": sum(int(r["all_downloads"]) for r in rows),
-        "stars": sum(int(r["stars"]) for r in rows),
-        "unique_doi_count": len(dedup_doi_cites),
-        "citations": sum(dedup_doi_cites.values()),
-        "antics_visitor_days": sum(int(r["antics_visitor_days"]) for r in rows),
-        "antics_pageviews": sum(int(r["antics_pageviews"]) for r in rows),
+    # Projects and contributions that do not answer in this run keep their last figures
+    previous = read_json_object(json_abs)
+    last_rows = {
+        str(row.get("slug")): row
+        for row in _tables(_table(previous).get("projects"))
+        if has_figures(row)
     }
-    if maintainer_count > 0:
-        totals_dict["maintainer_count"] = maintainer_count
+    rows = [
+        _project_row(pref, fetcher, local_map, last_rows.get(pref.slug)) for pref in cfg.projects
+    ]
     rollup: dict[str, Any] = {
         "schema_version": 2,
         "updated_utc": now,
@@ -183,10 +197,8 @@ def run_rollup(
             "description": cfg.description,
         },
         "projects": rows,
-        "totals": totals_dict,
+        "totals": _rollup_totals(rows),
     }
-
-    json_abs = cfg.root_dir / cfg.json_path
 
     if cfg.contributor is not None and (cfg.contributions or cfg.discovery.enabled):
         c_rows, c_totals = collect_upstream_contributions(
@@ -194,7 +206,7 @@ def run_rollup(
             specs=cfg.contributions,
             discovery=cfg.discovery,
             fetcher=fetcher,
-            previous=contribution_rows(read_json_object(json_abs)),
+            previous=contribution_rows(previous),
             now_utc=now,
         )
         rollup["contributor"] = {

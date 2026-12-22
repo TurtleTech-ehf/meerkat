@@ -125,17 +125,30 @@ def render_project_svg(stats: dict[str, Any]) -> str:
     )
 
 
+def has_figures(row: dict[str, Any]) -> bool:
+    """Whether a portfolio row shows the figures of a report, from this run or an earlier one."""
+    return row.get("status", "ok") in ("ok", "cached")
+
+
+def kept_note(projects: list[dict[str, Any]]) -> str:
+    """How a portfolio names the projects that did not report but still have figures."""
+    kept = sum(1 for row in projects if row.get("status") == "cached")
+    return f", {kept} more from an earlier report" if kept else ""
+
+
 def render_rollup_svg(rollup: dict[str, Any]) -> str:
     title = rollup["rollup"]["title"]
-    rows: list[tuple[str, int, str]] = []
     projects = rollup.get("projects", [])
-    for proj in projects:
-        if proj.get("status", "ok") == "ok":
-            rows.append((proj["name"], int(proj.get("all_downloads", 0)), "#5eead4"))
+    reported = sum(1 for proj in projects if proj.get("status", "ok") == "ok")
+    rows = [
+        (proj["name"], int(proj.get("all_downloads", 0)), "#5eead4")
+        for proj in projects
+        if has_figures(proj)
+    ]
     rows.sort(key=lambda r: r[1], reverse=True)
     updated = rollup.get("updated_utc", "")[:10]
     total_dl = int(rollup.get("totals", {}).get("all_downloads", 0))
-    coverage = f"{len(rows)} of {len(projects)} projects reporting"
+    coverage = f"{reported} of {len(projects)} projects reporting{kept_note(projects)}"
     summary = f"{total_dl:,} downloads" if rows else "No reports available"
     details = ", ".join(f"{name} {value:,}" for name, value, _ in rows)
     return _bar_chart_svg(
