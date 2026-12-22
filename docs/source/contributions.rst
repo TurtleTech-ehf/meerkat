@@ -119,7 +119,9 @@ Auto-discovery (opt-in)
 
 Add a ``[discovery]`` table in either ``contributions.toml`` or ``rollup.toml``
 to automatically discover your full multi-year public upstream contribution
-history (both merged pull requests and peer reviews of others' pull requests):
+history (both merged pull requests and peer reviews of others' pull requests).
+Only repositories that GitHub reports as public are published, whatever the
+token can read:
 
 .. code-block:: toml
 

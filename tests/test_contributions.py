@@ -21,6 +21,7 @@ from meerkat.config import (
 from meerkat.contributions import (
     collect_upstream_contributions,
     contribution_rows,
+    github_merged_prs_url,
     render_cv,
     run_contributions,
 )
@@ -567,3 +568,46 @@ def test_the_committer_rank_is_read_past_the_first_page() -> None:
     assert rank(first, (page + "2", second)) == (102, 64, 102)
     assert rank(first) == (101, 60, 0)
     assert rank(first, (page + "2", [])) == (0, 60, 100)
+
+
+def test_github_is_not_asked_about_a_repository_that_is_not_owner_name() -> None:
+    for repo in ("../user", "acme/../../user", "acme/widgets is:private"):
+        replies = Replies()
+        (row,) = _collect(replies, specs=(replace(WIDGETS, repo=repo),))
+        assert (row["status"], replies.asked) == ("error", []), repo
+    replies = Replies()
+    _collect(replies)
+    assert replies.asked
+
+    link = github_merged_prs_url("acme/widgets?tab=1#x", "octo&cat")
+    assert link == (
+        "https://github.com/acme/widgets%3Ftab%3D1%23x/pulls"
+        "?q=is%3Apr+is%3Amerged+author%3Aocto%26cat"
+    )
+
+
+def test_only_public_repositories_are_discovered() -> None:
+    discovery = DiscoveryConfig(enabled=True, since_year=2026)
+
+    def entry(repo: str, private: Any) -> dict[str, Any]:
+        return {"repository": {"nameWithOwner": repo, "isPrivate": private}}
+
+    kinds = {
+        "pullRequestContributionsByRepository": [
+            entry("acme/public", False),
+            entry("acme/private", True),
+            entry("acme/unknown", None),
+        ],
+        "pullRequestReviewContributionsByRepository": [],
+    }
+    replies = Replies(
+        ("contributionsCollection", {"data": {"user": {"contributionsCollection": kinds}}}),
+        ("https://api.github.com/", {"total_count": 5, "stargazers_count": 31}),
+    )
+    rows = _collect(replies, specs=(), discovery=discovery)
+    assert [row["repo"] for row in rows] == ["acme/public"]
+
+    replies = Replies()
+    assert _collect(replies, specs=(), discovery=discovery) == []
+    (search,) = [request for request in replies.asked if "/search/issues" in request]
+    assert "+is%3Apublic&" in search

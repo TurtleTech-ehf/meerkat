@@ -5,10 +5,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sys
 from html import escape
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from meerkat.collectors import (
     _count,
@@ -21,6 +22,7 @@ from meerkat.collectors import (
     collect_crate,
     collect_npm,
     collect_pypi,
+    is_github_slug,
 )
 from meerkat.config import (
     ContributionsConfig,
@@ -64,14 +66,12 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
       pullRequestReviewContributionsByRepository(maxRepositories: 100) {
         repository {
           nameWithOwner
           isPrivate
-          owner { login }
         }
       }
     }
@@ -90,12 +90,12 @@ def _github_headers() -> dict[str, str]:
 
 def github_merged_prs_url(repo: str, handle: str) -> str:
     q = quote_plus(f"is:pr is:merged author:{handle}")
-    return f"https://github.com/{repo}/pulls?q={q}"
+    return f"https://github.com/{quote(repo)}/pulls?q={q}"
 
 
 def github_reviewed_prs_url(repo: str, handle: str) -> str:
     q = quote_plus(f"is:pr reviewed-by:{handle} -author:{handle}")
-    return f"https://github.com/{repo}/pulls?q={q}"
+    return f"https://github.com/{quote(repo)}/pulls?q={q}"
 
 
 def is_maintainer_role(role: str) -> bool:
@@ -164,6 +164,8 @@ def _update_contributor_rank(
     The list is sorted by commits and read until the handle shows up. A list that cannot be read
     keeps the last rank.
     """
+    if not is_github_slug(row["repo"]):
+        return
     listed = 0
     for page in range(1, CONTRIBUTOR_PAGES + 1):
         people = fetcher(
@@ -217,12 +219,23 @@ def _build_discovered_specs(
     return out
 
 
+def _left_out(
+    handle: str, curated_repos: set[str], discovery: DiscoveryConfig
+) -> Callable[[str], bool]:
+    """What discovery skips: the contributor's own, the curated and the excluded repositories."""
+    owners = {handle.lower(), *(owner.lower() for owner in discovery.exclude_owners)}
+    repos = curated_repos | {repo.lower() for repo in discovery.exclude_repos}
+
+    def left_out(repo: str) -> bool:
+        return repo.lower() in repos or repo.lower().split("/", 1)[0] in owners
+
+    return left_out
+
+
 def _discover_via_graphql(
     handle: str,
     discovery: DiscoveryConfig,
-    curated_repos: set[str],
-    excl_owners: set[str],
-    excl_repos: set[str],
+    left_out: Callable[[str], bool],
     now: str,
     headers: dict[str, str],
     poster: JsonPoster,
@@ -232,18 +245,15 @@ def _discover_via_graphql(
     except ValueError:
         end_year = dt.datetime.now(dt.timezone.utc).year
 
+    def ask(query: str, variables: dict[str, str]) -> dict[str, Any]:
+        body = {"query": query, "variables": {"login": handle} | variables}
+        reply = _table(poster(GITHUB_GRAPHQL_URL, body, headers, 30))
+        return _table(_table(reply.get("data")).get("user"))
+
     if discovery.since_year is not None:
         start_year = max(2008, min(discovery.since_year, end_year))
     else:
-        resp = poster(
-            GITHUB_GRAPHQL_URL,
-            {"query": _CREATED_AT_QUERY, "variables": {"login": handle}},
-            headers,
-            30,
-        )
-        if not isinstance(resp, dict):
-            return None
-        created = ((resp.get("data") or {}).get("user") or {}).get("createdAt")
+        created = ask(_CREATED_AT_QUERY, {}).get("createdAt")
         if not isinstance(created, str) or len(created) < 4:
             return None
         try:
@@ -251,30 +261,13 @@ def _discover_via_graphql(
         except ValueError:
             start_year = 2016
 
-    handle_lc = handle.lower()
     found: dict[str, str] = {}
     any_year_ok = False
 
     for year in range(start_year, end_year + 1):
-        resp = poster(
-            GITHUB_GRAPHQL_URL,
-            {
-                "query": _CONTRIBUTIONS_COLLECTION_QUERY,
-                "variables": {
-                    "login": handle,
-                    "from": f"{year}-01-01T00:00:00Z",
-                    "to": f"{year}-12-31T23:59:59Z",
-                },
-            },
-            headers,
-            30,
-        )
-        if not isinstance(resp, dict):
-            if not any_year_ok:
-                return None
-            continue
-        cc = ((resp.get("data") or {}).get("user") or {}).get("contributionsCollection")
-        if not isinstance(cc, dict):
+        span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
+        kinds = ask(_CONTRIBUTIONS_COLLECTION_QUERY, span).get("contributionsCollection")
+        if not isinstance(kinds, dict):
             if not any_year_ok:
                 return None
             continue
@@ -284,26 +277,12 @@ def _discover_via_graphql(
             "pullRequestContributionsByRepository",
             "pullRequestReviewContributionsByRepository",
         ):
-            entries = cc.get(key)
-            if not isinstance(entries, list):
-                continue
-            for entry in entries:
-                repo = entry.get("repository") if isinstance(entry, dict) else None
-                if not isinstance(repo, dict) or repo.get("isPrivate"):
-                    continue
-                slug = str(repo.get("nameWithOwner") or "").strip()
-                if not slug or "/" not in slug:
-                    continue
-                slug_lc = slug.lower()
-                owner_lc = str((repo.get("owner") or {}).get("login") or slug.split("/", 1)[0]).lower()
-                if (
-                    owner_lc == handle_lc
-                    or slug_lc in curated_repos
-                    or owner_lc in excl_owners
-                    or slug_lc in excl_repos
-                ):
-                    continue
-                found.setdefault(slug_lc, slug)
+            for entry in _tables(kinds.get(key)):
+                repo = _table(entry.get("repository"))
+                slug = str(repo.get("nameWithOwner") or "")
+                # A token may see private repositories. Publish only what GitHub calls public.
+                if repo.get("isPrivate") is False and is_github_slug(slug) and not left_out(slug):
+                    found.setdefault(slug.lower(), slug)
 
     if not any_year_ok:
         return None
@@ -312,44 +291,28 @@ def _discover_via_graphql(
 
 def _discover_via_rest(
     handle: str,
-    curated_repos: set[str],
-    excl_owners: set[str],
-    excl_repos: set[str],
+    left_out: Callable[[str], bool],
     headers: dict[str, str],
     fetcher: JsonFetcher,
 ) -> list[str]:
     counts: dict[str, int] = {}
-    handle_lc = handle.lower()
+    q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle} is:public")
     for page in range(1, 4):
-        q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle}")
-        data = fetcher(
-            f"https://api.github.com/search/issues?q={q}&sort=updated&order=desc&per_page=100&page={page}",
-            headers,
-            20,
+        data = _table(
+            fetcher(
+                f"https://api.github.com/search/issues?q={q}&sort=updated&order=desc&per_page=100&page={page}",
+                headers,
+                20,
+            )
         )
-        if not isinstance(data, dict):
-            break
         items = data.get("items")
-        if not isinstance(items, list) or not items:
+        if not isinstance(items, list):
             break
-        for item in items:
-            if not isinstance(item, dict):
-                continue
+        for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
-            prefix = "https://api.github.com/repos/"
-            if not repo_api.startswith(prefix):
-                continue
-            slug = repo_api[len(prefix) :]
-            slug_lc = slug.lower()
-            owner_lc = slug_lc.split("/", 1)[0]
-            if (
-                owner_lc == handle_lc
-                or slug_lc in curated_repos
-                or owner_lc in excl_owners
-                or slug_lc in excl_repos
-            ):
-                continue
-            counts[slug] = counts.get(slug, 0) + 1
+            slug = repo_api.removeprefix("https://api.github.com/repos/")
+            if slug != repo_api and not left_out(slug):
+                counts[slug] = counts.get(slug, 0) + 1
         if len(items) < 100:
             break
 
@@ -377,7 +340,7 @@ def _batch_fetch_github_graphql(
         parts: list[str] = []
         valid: list[tuple[int, str]] = []
         for i, slug in enumerate(chunk):
-            if "/" not in slug:
+            if not is_github_slug(slug):
                 continue
             owner, name = slug.split("/", 1)
             q_merged = json.dumps(
@@ -494,6 +457,13 @@ def _read_github(
     fetcher: JsonFetcher,
 ) -> bool:
     """Read the numbers of a repository through the REST API. ``True`` when all of them arrived."""
+    if not is_github_slug(row["repo"]):
+        print(
+            f"[warn] GitHub is not queried: {row['repo']!r} is not an owner/name repository",
+            file=sys.stderr,
+        )
+        return False
+
     repo = _table(fetcher(f"https://api.github.com/repos/{row['repo']}", headers, 20))
     has_repo = _update(row, "stars", repo.get("stargazers_count"))
     if has_repo:
@@ -593,17 +563,14 @@ def collect_upstream_contributions(
     curated_repos = {s.repo.lower() for s in specs if s.repo}
     discovered: list[ContributionSpec] = []
     if disc.enabled and handle:
-        excl_owners = {o.lower() for o in disc.exclude_owners}
-        excl_repos = {r.lower() for r in disc.exclude_repos}
+        left_out = _left_out(handle, curated_repos, disc)
         candidates: list[str] | None = None
         if effective_poster is not None:
             candidates = _discover_via_graphql(
-                handle, disc, curated_repos, excl_owners, excl_repos, now, headers, effective_poster
+                handle, disc, left_out, now, headers, effective_poster
             )
         if candidates is None:
-            candidates = _discover_via_rest(
-                handle, curated_repos, excl_owners, excl_repos, headers, fetcher
-            )
+            candidates = _discover_via_rest(handle, left_out, headers, fetcher)
         discovered = _build_discovered_specs(candidates, specs)
 
     all_gh_repos = [
