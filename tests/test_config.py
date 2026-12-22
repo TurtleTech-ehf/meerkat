@@ -38,6 +38,50 @@ def _manifest(directory: Path, text: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize(
+    "antics",
+    [
+        'widget_url = "https://antics-api.turtletech.us/d/tok/widget?sig=abc"',
+        'widget_url = "https://antics.turtletech.us/d/4fe1.9c02/widget"',
+        'dashboard_base = "https://stats.example.org/antics/"\n'
+        'widget_url = "https://stats.example.org/antics/d/tok/widget"',
+    ],
+)
+def test_a_dashboard_widget_can_be_embedded(tmp_path: Path, antics: str) -> None:
+    text = f"{PROJECT}[antics]\nembed = true\n{antics}\n"
+    cfg = load_project_config(_manifest(tmp_path, text))
+    assert cfg.antics is not None and cfg.antics.embed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://antics.turtletech.us/share/tok",
+        "https://antics.turtletech.us/%73hare/tok/widget",
+        "https://antics.turtletech.us/d/../share/tok/widget",
+        "https://antics.turtletech.us.example.org/d/tok/widget",
+        "https://antics.turtletech.us@example.org/d/tok/widget",
+        "https://example.org/d/tok/widget",
+        "http://antics.turtletech.us/d/tok/widget",
+        "javascript:alert(1)",
+    ],
+)
+def test_another_page_is_not_a_widget(tmp_path: Path, url: str) -> None:
+    text = f'{PROJECT}[antics]\nwidget_url = "{url}"\n'
+    with pytest.raises(ConfigError, match="over https .never iframe /share/"):
+        load_project_config(_manifest(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    "antics",
+    ["", 'mode = "share"\nwidget_url = "https://antics.turtletech.us/d/tok/widget"\n'],
+)
+def test_embedding_needs_the_widget_of_a_dashboard(tmp_path: Path, antics: str) -> None:
+    text = f"{PROJECT}[antics]\nembed = true\n{antics}"
+    with pytest.raises(ConfigError, match="requires mode='dashboard'"):
+        load_project_config(_manifest(tmp_path, text))
+
+
 @pytest.mark.parametrize("configured", ["/etc/passwd", "../private.toml"])
 def test_citations_come_from_a_file_of_the_project(tmp_path: Path, configured: str) -> None:
     project = tmp_path / "project"

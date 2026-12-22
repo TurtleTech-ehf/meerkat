@@ -435,6 +435,20 @@ def test_a_dashboard_reply_without_traffic_keeps_the_published_numbers() -> None
     assert collect_antics(AnticsConfig(), {}, NOW, _busy())["status"] == "skipped"
 
 
+@pytest.mark.parametrize("token", ["", "tok-1"])
+def test_antics_addresses_follow_the_manifest_not_the_last_snapshot(token: str) -> None:
+    published = {
+        "widget_url": "https://antics.turtletech.us/d/old/widget?sig=1",
+        "dashboard_url": "https://antics.turtletech.us/share/old",
+        "pageviews": 890,
+    }
+    current = "https://antics.turtletech.us/share/new"
+    cfg = AnticsConfig(share_token=token, dashboard_url=current)
+    out = collect_antics(cfg, published, NOW, _busy())
+    assert "widget_url" not in out
+    assert out["dashboard_url"] == current
+
+
 def test_rejects_iframe_embed_on_polling_share_route(tmp_path: Path) -> None:
     cfg_path = tmp_path / ".meerkat.toml"
     cfg_path.write_text(

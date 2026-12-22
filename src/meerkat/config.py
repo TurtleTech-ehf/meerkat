@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from meerkat.files import inside
+from meerkat.http import is_path_segment, validate_remote_url
 
 # Upper bound of a citation manifest, far above any real one.
 MAX_CITATIONS_BYTES = 4 * 1024 * 1024
@@ -326,6 +328,22 @@ def _check_outputs(manifest: Path, root_dir: Path, *outputs: Path | None) -> Non
             _own_file(manifest, root_dir, "output path", output)
 
 
+def _is_widget_url(url: str, bases: tuple[str, str]) -> bool:
+    """Whether ``url`` is the widget page of one dashboard below one of the configured bases.
+
+    A share page is not: it polls, and its address gives access to the live figures.
+    """
+    below = "|".join(re.escape(base) for base in bases)
+    page = re.fullmatch(rf"(?:{below})/d/([^/?#]+)/widget(?:[?#].*)?", url)
+    if page is None or not is_path_segment(page[1]) or not url.startswith("https://"):
+        return False
+    try:
+        validate_remote_url(url)
+    except ValueError:
+        return False
+    return True
+
+
 def load_project_config(path: Path) -> ProjectConfig:
     if not path.exists():
         raise ConfigError(f"config not found: {path}")
@@ -426,7 +444,7 @@ def load_project_config(path: Path) -> ProjectConfig:
             raise ConfigError(f"{path}: [antics].mode must be 'dashboard' or 'share'")
         embed = bool(raw_antics.get("embed", False))
         widget_url = str(raw_antics.get("widget_url", "")).strip()
-        if embed and mode != "dashboard" and not widget_url:
+        if embed and (mode != "dashboard" or not widget_url):
             raise ConfigError(
                 f"{path}: [antics].embed=true requires mode='dashboard' with a signed widget_url "
                 "(never iframe /share/{token})"
@@ -444,6 +462,12 @@ def load_project_config(path: Path) -> ProjectConfig:
             dashboard_url=str(raw_antics.get("dashboard_url", "")).strip(),
             domain=str(raw_antics.get("domain", "")).strip(),
         )
+        bases = (antics_cfg.api_base, antics_cfg.dashboard_base)
+        if widget_url and not _is_widget_url(widget_url, bases):
+            raise ConfigError(
+                f"{path}: [antics].widget_url must be {bases[0]}/d/{{token}}/widget over https "
+                "(never iframe /share/{token})"
+            )
 
     out_raw = raw.get("output", {})
     if not isinstance(out_raw, dict):

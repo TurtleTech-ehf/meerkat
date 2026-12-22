@@ -430,13 +430,18 @@ def collect_antics(
         out["domain"] = cfg.domain
     if cfg.widget_url:
         out["widget_url"] = cfg.widget_url
+    else:
+        # Only the manifest names a widget, so removing it there withdraws its address
+        out.pop("widget_url", None)
+    if cfg.dashboard_url:
+        out["dashboard_url"] = cfg.dashboard_url
     for key in ("visitor_days", "pageviews"):
         out.setdefault(key, 0)
     for key in ("top_pages", "top_sources", "top_countries"):
         out.setdefault(key, [])
 
     if not cfg.share_token:
-        out.setdefault("dashboard_url", cfg.dashboard_url or cfg.dashboard_base)
+        out.setdefault("dashboard_url", cfg.dashboard_base)
         out["status"] = "cached" if out["visitor_days"] or out["pageviews"] else "skipped"
         out.setdefault("fetched_at", now)
         return out
@@ -447,9 +452,7 @@ def collect_antics(
             "[warn] Antics is not queried: api_base or share_token is not usable in a URL",
             file=sys.stderr,
         )
-    if cfg.dashboard_url:
-        out["dashboard_url"] = cfg.dashboard_url
-    elif api_url is not None:
+    if not cfg.dashboard_url and api_url is not None:
         out["dashboard_url"] = (
             f"{cfg.api_base}/d/{cfg.share_token}"
             if cfg.mode == "dashboard"
