@@ -92,6 +92,21 @@ def test_check_citations_validates_syntax_and_online_doi(tmp_path: Path) -> None
     assert len(errs) == 2
 
 
+def test_a_doi_is_looked_up_with_all_of_its_characters(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    doi = "10.1002/(SICI)1097<1::AID>3.0.CO;2-#"
+    cfg = replace(cfg, entries=(replace(cfg.entries[0], doi=doi),))
+    asked = []
+
+    def fetcher(url: str, *_: object) -> dict[str, object]:
+        asked.append(url)
+        return {"message": {}}
+
+    assert check_citations(cfg, online=True, fetcher=fetcher) == []
+    path = "10.1002/%28SICI%291097%3C1%3A%3AAID%3E3.0.CO%3B2-%23"
+    assert asked == [f"https://api.crossref.org/works/{path}"]
+
+
 @pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
 def test_cpp20_codegen_compiles_and_executes(tmp_path: Path) -> None:
     cfg = _load_sample(tmp_path)

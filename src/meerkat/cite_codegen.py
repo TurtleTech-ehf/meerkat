@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
 
 from meerkat.config import CitationsConfig
 from meerkat.http import JsonFetcher, fetch_json
@@ -623,7 +624,8 @@ def check_citations(
             if not _DOI_RE.match(entry.doi):
                 errors.append(f"{entry.key}: invalid DOI format {entry.doi!r}")
             elif online:
-                resp: Any = fetcher(f"https://api.crossref.org/works/{entry.doi}", None, 20)
+                doi = quote(entry.doi, safe="/")
+                resp: Any = fetcher(f"https://api.crossref.org/works/{doi}", None, 20)
                 if not isinstance(resp, dict) or "message" not in resp:
                     errors.append(f"{entry.key}: DOI {entry.doi!r} not resolved via Crossref")
     return errors

@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use regex::Regex;
 
-use crate::http::HttpFetcher;
+use crate::http::{HttpFetcher, encode_path};
 use crate::model::CitationManifest;
 
 fn pascal_case(key: &str) -> String {
@@ -659,7 +659,7 @@ pub fn check_citations(
             if !doi_re.is_match(&e.doi) {
                 errors.push(format!("{}: malformed DOI {:?}", e.key, e.doi));
             } else if online {
-                let url = format!("https://api.crossref.org/works/{}", e.doi);
+                let url = format!("https://api.crossref.org/works/{}", encode_path(&e.doi));
                 if fetcher
                     .get_json(&url, None)
                     .and_then(|v| v.get("message").cloned())
@@ -675,6 +675,8 @@ pub fn check_citations(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::model::CitationEntry;
 
@@ -692,6 +694,30 @@ mod tests {
             }],
             ..CitationManifest::default()
         }
+    }
+
+    /// Knows a single address.
+    struct OneRecord(&'static str);
+
+    impl HttpFetcher for OneRecord {
+        fn get_json(&self, url: &str, _auth_bearer: Option<&str>) -> Option<Value> {
+            (url == self.0).then(|| json!({ "message": {} }))
+        }
+
+        fn get_bytes(&self, _url: &str, _auth_bearer: Option<&str>) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_doi_is_looked_up_with_all_of_its_characters() {
+        let mut cfg = manifest("base_paper", "demo.bib");
+        cfg.entries[0].bibtex = "@article{demo, }".into();
+        cfg.entries[0].doi = "10.1002/(SICI)1097<1::AID>3.0.CO;2-#".into();
+        let crossref = OneRecord(
+            "https://api.crossref.org/works/10.1002/%28SICI%291097%3C1%3A%3AAID%3E3.0.CO%3B2-%23",
+        );
+        assert_eq!(check_citations(&cfg, true, &crossref), Vec::<String>::new());
     }
 
     #[test]
