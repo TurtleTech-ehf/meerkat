@@ -611,7 +611,11 @@ def _collect_single_rest(
         _read_github(row, handle, headers, fetcher) if on_github else (False, spec.repo)
     )
     answered = _update_packages(row, spec, prev, now, fetcher)
-    return _ok(row, now, measured if on_github else answered, prev), current
+    row = _ok(row, now, measured if on_github else answered, prev)
+    if row["status"] == "error" and not on_github and not row["packages"]:
+        # Another forge and no packages: nothing was asked, so nothing failed.
+        row["status"] = "skipped"
+    return row, current
 
 
 def _row_from_graphql(

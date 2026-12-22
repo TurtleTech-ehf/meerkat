@@ -715,6 +715,19 @@ format = "json"
     assert row["status"] == "error"
 
 
+def test_a_project_without_anything_to_look_up_is_skipped() -> None:
+    spec = replace(WIDGETS, forge="gitlab")
+    (row,) = _collect(Replies(), specs=(spec,))
+    assert row["status"] == "skipped"
+    (row,) = _collect(Replies(), row, specs=(spec,))
+    assert row["status"] == "skipped"
+
+    (row,) = _collect(Replies(), specs=(replace(spec, crates=("widgets",)),))
+    assert row["status"] == "error"
+    (row,) = _collect(Replies(), {**row, "status": "ok"}, specs=(spec,))
+    assert row["status"] == "cached"
+
+
 def test_the_committer_rank_is_read_past_the_first_page() -> None:
     before = _published("acme/widgets", contributor_rank=101, commits=60)
 

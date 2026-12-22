@@ -611,7 +611,11 @@ fn collect_via_rest(
     let has_packages = update_packages(&mut out, spec, prev, now, fetcher);
 
     let ok = if on_github { measured } else { has_packages };
-    out.status = status_for(ok, prev.map(|p| p.status));
+    out.status = match status_for(ok, prev.map(|p| p.status)) {
+        // Without a repository on GitHub and without packages nothing was asked, so nothing failed.
+        CollectorStatus::Error if !on_github && out.packages.is_empty() => CollectorStatus::Skipped,
+        status => status,
+    };
     if ok || out.fetched_at.is_empty() {
         out.fetched_at = now.to_string();
     }
@@ -1306,6 +1310,35 @@ mod tests {
             assert_eq!(collect(repo), Vec::<String>::new(), "{repo}");
         }
         assert!(!collect("acme/widgets").is_empty());
+    }
+
+    #[test]
+    fn a_project_without_anything_to_look_up_is_skipped() {
+        let collect = |crates: &[&str], prev: &[UpstreamContribution]| {
+            let spec = ContributionSpec {
+                forge: "gitlab".into(),
+                crates: crates.iter().map(|name| name.to_string()).collect(),
+                ..curated("acme/widgets")
+            };
+            let offline = Replies::new(vec![]);
+            let discovery = DiscoveryConfig::default();
+            let (mut rows, totals) =
+                collect_contributions_batch(&octocat(), &[spec], &discovery, prev, NOW, &offline);
+            (rows.remove(0), totals.ok_count)
+        };
+        let (row, reported) = collect(&[], &[]);
+        assert_eq!((row.status, reported), (CollectorStatus::Skipped, 0));
+        let (again, _) = collect(&[], &[row]);
+        assert_eq!(again.status, CollectorStatus::Skipped);
+
+        let (row, _) = collect(&["widgets"], &[]);
+        assert_eq!(
+            row.status,
+            CollectorStatus::Error,
+            "the registry did not answer"
+        );
+        let (row, reported) = collect(&[], &[published("acme/widgets")]);
+        assert_eq!((row.status, reported), (CollectorStatus::Cached, 1));
     }
 
     #[test]

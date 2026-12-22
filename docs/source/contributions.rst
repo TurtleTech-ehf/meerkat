@@ -80,7 +80,8 @@ See ``examples/contributions.toml`` for a full working manifest.
 
 Pull requests are counted on GitHub. For a project that lives elsewhere, set
 ``forge`` (for example ``"gitlab"``) and ``url``: its row links to that page and
-carries its package reach only.
+carries its package reach only. Without packages there is nothing to look up, and
+the row says ``status = "skipped"``.
 
 CLI usage
 ---------
