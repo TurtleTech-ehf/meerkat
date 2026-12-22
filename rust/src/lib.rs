@@ -15,6 +15,7 @@ pub mod contributions;
 pub mod cv;
 pub mod fetch;
 pub mod http;
+mod markup;
 pub mod model;
 mod paths;
 pub mod render;

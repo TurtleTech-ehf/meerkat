@@ -3,17 +3,10 @@
 //! - Scoped portfolio rollup chart
 //! - `tokei` language composition stacked bar + SLOC chart
 
+use crate::markup::html;
 use crate::model::{
     CodebaseMetrics, CollectorStatus, ContributionsSnapshot, PortfolioRollup, StatsSnapshot,
 };
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
-}
 
 pub fn format_commas(n: u64) -> String {
     let s = n.to_string();
@@ -46,7 +39,7 @@ fn bar_chart_svg(
     let mut lines = vec![
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{}">"#,
-            xml_escape(aria_label)
+            html(aria_label)
         ),
         "  <style>".into(),
         "    .bg { fill: #0f172a; rx: 12px; }".into(),
@@ -57,8 +50,8 @@ fn bar_chart_svg(
         "    .track { fill: #1e293b; }".into(),
         "  </style>".into(),
         format!(r#"  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />"#),
-        format!(r#"  <text class="title" x="24" y="32">{}</text>"#, xml_escape(title)),
-        format!(r#"  <text class="sub" x="24" y="50">{}</text>"#, xml_escape(subtitle)),
+        format!(r#"  <text class="title" x="24" y="32">{}</text>"#, html(title)),
+        format!(r#"  <text class="sub" x="24" y="50">{}</text>"#, html(subtitle)),
     ];
 
     for (idx, (label, val, color)) in rows.iter().enumerate() {
@@ -71,7 +64,7 @@ fn bar_chart_svg(
         lines.push(format!(
             r#"  <text class="lbl" x="24" y="{}">{}</text>"#,
             y + 22,
-            xml_escape(label)
+            html(label)
         ));
         lines.push(format!(
             r#"  <rect class="track" x="{bar_x}" y="{}" width="{}" height="20" rx="5" />"#,
@@ -93,7 +86,7 @@ fn bar_chart_svg(
     lines.push(format!(
         r#"  <text class="sub" x="24" y="{}">{}</text>"#,
         height - 14,
-        xml_escape(footer)
+        html(footer)
     ));
     lines.push("</svg>".into());
     lines.join("\n") + "\n"
@@ -271,7 +264,7 @@ pub fn render_codebase_svg(proj_name: &str, cb: &CodebaseMetrics) -> String {
     let mut lines = vec![
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{} codebase language breakdown">"#,
-            xml_escape(proj_name)
+            html(proj_name)
         ),
         "  <style>".into(),
         "    .bg { fill: #0f172a; rx: 12px; }".into(),
@@ -284,7 +277,7 @@ pub fn render_codebase_svg(proj_name: &str, cb: &CodebaseMetrics) -> String {
         format!(r#"  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />"#),
         format!(
             r#"  <text class="title" x="24" y="32">{} Codebase Composition (tokei)</text>"#,
-            xml_escape(proj_name)
+            html(proj_name)
         ),
         format!(
             r#"  <text class="sub" x="24" y="50">{} source lines of code across {} files ({} comments, {} blanks)</text>"#,
@@ -328,7 +321,7 @@ pub fn render_codebase_svg(proj_name: &str, cb: &CodebaseMetrics) -> String {
         lines.push(format!(
             r#"  <text class="lbl" x="44" y="{}">{}</text>"#,
             y + 18,
-            xml_escape(name)
+            html(name)
         ));
         lines.push(format!(
             r#"  <rect class="track" x="215" y="{}" width="380" height="14" rx="4" />"#,
@@ -369,7 +362,7 @@ pub fn render_field_radar_svg(proj_name: &str, fields: &[crate::model::CitationF
     let mut lines = vec![
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="{} citing research fields radar">"#,
-            xml_escape(proj_name)
+            html(proj_name)
         ),
         "  <style>".into(),
         "    .bg { fill: #0f172a; }".into(),
@@ -383,7 +376,7 @@ pub fn render_field_radar_svg(proj_name: &str, fields: &[crate::model::CitationF
         format!(r#"  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />"#),
         format!(
             r#"  <text class="title" x="24" y="32">{} Interdisciplinary Citation Radar (OpenAlex)</text>"#,
-            xml_escape(proj_name)
+            html(proj_name)
         ),
         format!(
             r#"  <text class="sub" x="24" y="50">Top {} citing research fields across tracked DOIs (FAIRSECO style)</text>"#,
@@ -424,7 +417,7 @@ pub fn render_field_radar_svg(proj_name: &str, fields: &[crate::model::CitationF
             };
             lines.push(format!(
                 r#"  <text class="lbl" x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}">{} ({})</text>"#,
-                xml_escape(&item.field),
+                html(&item.field),
                 format_commas(item.count)
             ));
         }
@@ -482,7 +475,7 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
     let mut lines = vec![
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{}">"#,
-            xml_escape(&format!(
+            html(&format!(
                 "{title}: {} merged PRs, {} peer reviews across {} projects",
                 format_commas(snap.totals.merged_prs),
                 format_commas(snap.totals.reviewed_prs),
@@ -500,13 +493,13 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
         "    .track { fill: #1e293b; }".into(),
         "  </style>".into(),
         format!(r#"  <rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="12" />"#),
-        format!(r#"  <text class="title" x="24" y="32">{}</text>"#, xml_escape(&title)),
+        format!(r#"  <text class="title" x="24" y="32">{}</text>"#, html(&title)),
         format!(
             r#"  <text class="sub" x="24" y="50">{} merged PRs · {} others' PRs reviewed · {} upstream projects{shown_note} · @{} · {updated} UTC</text>"#,
             format_commas(snap.totals.merged_prs),
             format_commas(snap.totals.reviewed_prs),
             total_projects,
-            xml_escape(&snap.contributor.handle),
+            html(&snap.contributor.handle),
         ),
         // Legend
         r##"  <rect x="24" y="62" width="12" height="10" rx="2" fill="#38bdf8" />"##.into(),
@@ -530,7 +523,7 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
         lines.push(format!(
             r#"  <text class="lbl" x="24" y="{}">{}</text>"#,
             y + 16,
-            xml_escape(&c.name)
+            html(&c.name)
         ));
         let mut sub_tag = c.display_role();
         if let Some(rk) = c.rank_label() {
@@ -539,7 +532,7 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
         lines.push(format!(
             r#"  <text class="role" x="24" y="{}">{}</text>"#,
             y + 33,
-            xml_escape(&sub_tag)
+            html(&sub_tag)
         ));
 
         // Merged PRs bar
@@ -585,7 +578,7 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
             r#"  <text class="meta" x="{}" text-anchor="end" y="{}">{}</text>"#,
             width - 24,
             y + 24,
-            xml_escape(&reach_parts.join(" · "))
+            html(&reach_parts.join(" · "))
         ));
     }
 
