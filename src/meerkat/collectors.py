@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any
+from urllib.parse import quote
 
 from meerkat.config import AnticsConfig, DoiSpec, ZenodoSpec
-from meerkat.http import JsonFetcher, fetch_json
+from meerkat.http import JsonFetcher, fetch_json, is_path_segment, validate_remote_url
 
 
 def _ok(data: dict[str, Any], now: str, ok: bool, prev: dict[str, Any]) -> dict[str, Any]:
@@ -36,6 +38,15 @@ def _update(row: dict[str, Any], key: str, value: Any) -> bool:
 
 def _table(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def is_github_slug(repo: str) -> bool:
+    """Whether ``repo`` names one GitHub repository as ``owner/name``.
+
+    Anything else could lead a request that carries the token to another endpoint of the API.
+    """
+    owner, slash, name = repo.partition("/")
+    return bool(slash) and is_path_segment(owner) and is_path_segment(name)
 
 
 def collect_crate(
@@ -130,8 +141,8 @@ def collect_conda_forge(
         if isinstance(data.get("versions"), list):
             out["versions"] = len(data["versions"])
         if listed:
-            subdirs = {str(_table(f.get("attrs")).get("subdir") or "") for f in files}
-            out["platforms"] = sorted(subdirs - {""})
+            subdirs = {_table(f.get("attrs")).get("subdir") for f in files}
+            out["platforms"] = sorted(str(subdir) for subdir in subdirs if subdir)
 
     out.setdefault("latest_version", "n/a")
     out.setdefault("platforms", [])
@@ -197,13 +208,21 @@ def collect_github(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    meta = _table(fetcher(f"https://api.github.com/repos/{repo}", headers or None, 20))
-    releases = fetcher(
-        f"https://api.github.com/repos/{repo}/releases?per_page=100", headers or None, 20
-    )
-    contributors = fetcher(
-        f"https://api.github.com/repos/{repo}/contributors?per_page=100", headers or None, 20
-    )
+    named = is_github_slug(repo)
+    if not named:
+        print(
+            f"[warn] GitHub is not queried: {repo!r} is not an owner/name repository",
+            file=sys.stderr,
+        )
+
+    def fetch(path: str) -> Any | None:
+        if not named:
+            return None
+        return fetcher(f"https://api.github.com/repos/{repo}{path}", headers or None, 20)
+
+    meta = _table(fetch(""))
+    releases = fetch("/releases?per_page=100")
+    contributors = fetch("/contributors?per_page=100")
 
     out = dict(prev)
     out["repo"] = repo
@@ -263,9 +282,10 @@ def collect_scholarly(
     works: list[dict[str, Any]] = []
     for spec in dois:
         p = prev_works.get(spec.doi, {})
-        crossref = _table(fetcher(f"https://api.crossref.org/works/{spec.doi}", None, 20))
+        doi = quote(spec.doi, safe="/")
+        crossref = _table(fetcher(f"https://api.crossref.org/works/{doi}", None, 20))
         openalex = _table(
-            fetcher(f"https://api.openalex.org/works/https://doi.org/{spec.doi}", None, 20)
+            fetcher(f"https://api.openalex.org/works/https://doi.org/{doi}", None, 20)
         )
         entry = {
             "doi": spec.doi,
@@ -340,6 +360,24 @@ def _normalize_breakdown(rows: Any, limit: int = 5) -> list[dict[str, Any]]:
     return out
 
 
+def _antics_api_url(cfg: AnticsConfig) -> str | None:
+    """The aggregate endpoint of a shared dashboard.
+
+    ``None`` when a configured part could lead the request elsewhere: the token is one path
+    segment and the period one query value.
+    """
+    if not is_path_segment(cfg.share_token) or "?" in cfg.api_base or "#" in cfg.api_base:
+        return None
+    try:
+        validate_remote_url(cfg.api_base)
+    except ValueError:
+        return None
+    period = quote(cfg.period, safe="")
+    if cfg.mode == "dashboard":
+        return f"{cfg.api_base}/api/d/{cfg.share_token}?period={period}"
+    return f"{cfg.api_base}/share/{cfg.share_token}/overview?period={period}"
+
+
 def _read_antics_reply(mode: str, data: dict[str, Any], out: dict[str, Any]) -> bool:
     """Read the traffic numbers of a shared dashboard.
 
@@ -399,14 +437,21 @@ def collect_antics(
         out.setdefault("fetched_at", now)
         return out
 
-    if cfg.mode == "dashboard":
-        api_url = f"{cfg.api_base}/api/d/{cfg.share_token}?period={cfg.period}"
-        default_dash_url = f"{cfg.api_base}/d/{cfg.share_token}"
-    else:
-        api_url = f"{cfg.api_base}/share/{cfg.share_token}/overview?period={cfg.period}"
-        default_dash_url = f"{cfg.dashboard_base}/share/{cfg.share_token}"
-    out["dashboard_url"] = cfg.dashboard_url or default_dash_url
+    api_url = _antics_api_url(cfg)
+    if api_url is None:
+        print(
+            "[warn] Antics is not queried: api_base or share_token is not usable in a URL",
+            file=sys.stderr,
+        )
+    if cfg.dashboard_url:
+        out["dashboard_url"] = cfg.dashboard_url
+    elif api_url is not None:
+        out["dashboard_url"] = (
+            f"{cfg.api_base}/d/{cfg.share_token}"
+            if cfg.mode == "dashboard"
+            else f"{cfg.dashboard_base}/share/{cfg.share_token}"
+        )
 
-    data = _table(fetcher(api_url, None, 20))
+    data = _table(fetcher(api_url, None, 20)) if api_url is not None else {}
     fresh = _read_antics_reply(cfg.mode, data, out)
     return _ok(out, now, fresh, prev)

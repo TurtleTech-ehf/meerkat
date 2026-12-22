@@ -334,6 +334,34 @@ def test_a_partial_github_reply_updates_only_what_it_carries() -> None:
     }
 
 
+def test_github_is_only_asked_about_owner_name_repositories() -> None:
+    replies = Replies()
+    for repo in [
+        "widgets",
+        "/widgets",
+        "../user/emails",
+        "acme/..",
+        "acme/../../user",
+        "acme/widgets/issues",
+        "acme/widgets?per_page=1",
+        "acme/widgets#",
+        "acme%2Fwidgets/issues",
+        "acme/wid gets",
+        "acme/widgets\n",
+        "https://github.com/acme/widgets",
+    ]:
+        assert collect_github(repo, {}, NOW, replies)["status"] == "error", repo
+    assert replies.asked == []
+
+    collect_github("acme-inc/widgets.rs", {}, NOW, replies)
+    base = "https://api.github.com/repos/acme-inc/widgets.rs"
+    assert replies.asked == [
+        base,
+        f"{base}/releases?per_page=100",
+        f"{base}/contributors?per_page=100",
+    ]
+
+
 def test_scholarly_status_follows_its_rows() -> None:
     def collect(prev: dict[str, Any], now: str, replies: Replies) -> dict[str, Any]:
         dois = (DoiSpec(doi="10.1000/widgets", label="Widgets"),)
@@ -356,6 +384,43 @@ def test_scholarly_status_follows_its_rows() -> None:
     assert kept["fetched_at"] == BEFORE
     assert kept["total_citations"] == 12
     assert (kept["zenodo_downloads"], kept["zenodo_views"]) == (30, 50)
+
+
+def test_a_doi_with_reserved_characters_stays_in_the_path() -> None:
+    doi = "10.1002/(SICI)1097-461X(1999)75:4<815::AID-QUA43>3.0.CO;2-#"
+    replies = Replies()
+    collect_scholarly((DoiSpec(doi=doi, label="Widgets"),), (), {}, NOW, replies)
+    path = "10.1002/%28SICI%291097-461X%281999%2975%3A4%3C815%3A%3AAID-QUA43%3E3.0.CO%3B2-%23"
+    assert replies.asked == [
+        f"https://api.crossref.org/works/{path}",
+        f"https://api.openalex.org/works/https://doi.org/{path}",
+    ]
+
+
+def test_antics_requests_stay_on_the_configured_route() -> None:
+    replies = Replies()
+    for cfg in [
+        AnticsConfig(share_token=".."),
+        AnticsConfig(share_token="../../admin"),
+        AnticsConfig(share_token="tok-1?period=1"),
+        AnticsConfig(share_token="tok-1#"),
+        AnticsConfig(share_token="tok-1", api_base="http://169.254.169.254/latest/meta-data"),
+        AnticsConfig(share_token="tok-1", api_base="https://antics-api.turtletech.us/?next="),
+        AnticsConfig(share_token="tok-1", api_base="https://antics-api.turtletech.us/x#"),
+        AnticsConfig(share_token="tok-1", api_base="https://user@antics-api.turtletech.us"),
+    ]:
+        out = collect_antics(cfg, {}, NOW, replies)
+        assert out["status"] == "error", cfg
+        assert "dashboard_url" not in out, cfg
+    assert replies.asked == []
+
+    collect_antics(AnticsConfig(share_token="tok-1"), {}, NOW, replies)
+    share = AnticsConfig(mode="share", share_token="tok-1", period="30d&admin=1")
+    collect_antics(share, {}, NOW, replies)
+    assert replies.asked == [
+        "https://antics-api.turtletech.us/api/d/tok-1?period=30d",
+        "https://antics-api.turtletech.us/share/tok-1/overview?period=30d%26admin%3D1",
+    ]
 
 
 def test_a_dashboard_reply_without_traffic_keeps_the_published_numbers() -> None:

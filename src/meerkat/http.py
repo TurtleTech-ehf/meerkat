@@ -24,6 +24,7 @@ JsonPoster = Callable[[str, dict[str, Any], dict[str, str] | None, int], Any | N
 
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 # Everything else a caller sets may be a credential and stays on the origin it was set for.
 _ORIGIN_FREE_HEADERS = {"user-agent", "accept"}
 
@@ -51,6 +52,11 @@ def validate_remote_url(url: str) -> str:
     if scheme == "http" and host in _LOOPBACK_HOSTS:
         return url
     raise ValueError(f"Blocked disallowed URL scheme/host: {scheme}://{host}")
+
+
+def is_path_segment(value: str) -> bool:
+    """Whether ``value`` is one plain path segment, so that no server reads it as another route."""
+    return value not in {".", ".."} and _PATH_SEGMENT.fullmatch(value) is not None
 
 
 def _redact_userinfo(url: str) -> str:
