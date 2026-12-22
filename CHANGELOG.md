@@ -3,6 +3,95 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.7.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.6.0..v0.7.0) - 2026-12-22
+Numbers that were measured once no longer drop to zero: a source, a repository or a project report that does not
+answer keeps its last figures and is marked `cached`.
+
+Refused now, with a message that names the entry:
+
+- a URL with a user name or password in it, a redirect to plain http, and a `repo` that is not `owner/name`. Nothing is
+  requested, and the last numbers stay.
+- a manifest that reads or writes outside its own directory, and a `widget_url` that is not the widget page of the
+  configured Antics host.
+- in `codegen-cite`, a namespace or key that is no identifier and a `bibtex_filename` with a path.
+
+In the Rust crate `generate_cpp_header` and `generate_python_module` return a `Result`, and `RollupProject` has the new
+field `citations_by_doi`.
+
+#### Security
+- (**action**) pass the inputs as environment variables - ([02cbebe](https://github.com/TurtleTech-ehf/meerkat/commit/02cbebe7c593a42b3dacb0b232066b0e10fe79f1)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**antics**) accept only the widget page in Python manifests - ([e177142](https://github.com/TurtleTech-ehf/meerkat/commit/e1771428ae43dd841fd5c765c755f7be13ab28f6)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**antics**) accept only the widget page of a dashboard - ([e4a9e6e](https://github.com/TurtleTech-ehf/meerkat/commit/e4a9e6ec91387d6a15ac6f8782f5c663cd5e0ba7)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**antics**) keep requests on the configured aggregate route - ([05335e4](https://github.com/TurtleTech-ehf/meerkat/commit/05335e41036cb8a8b66adaf60902ca1f138a08b2)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**citations**) generate code from plain names only in Python - ([8e039ba](https://github.com/TurtleTech-ehf/meerkat/commit/8e039baf1565ad4bcb422da2b79d32a85599e9a6)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**citations**) generate code from plain names only - ([49d4e3e](https://github.com/TurtleTech-ehf/meerkat/commit/49d4e3e0e26dd2151d5312482f67fef80b984082)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**codebase**) read only the start of a regular license file - ([5d8797e](https://github.com/TurtleTech-ehf/meerkat/commit/5d8797efeae4abaca44d69e251dd2ef93a984422)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**collectors**) keep Python requests on the intended routes - ([d23be58](https://github.com/TurtleTech-ehf/meerkat/commit/d23be584111afa082056b6be4d205c6b4d7a7f5c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**config**) keep Python manifests to files of their own project - ([2905dfa](https://github.com/TurtleTech-ehf/meerkat/commit/2905dfa8a939e847a537cea31ec6a1199b26ac9c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**config**) keep manifests to files of their own project - ([cfeb255](https://github.com/TurtleTech-ehf/meerkat/commit/cfeb2552708cc4918f998d2526f3f822d5371c7d)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) publish only public repositories from Python - ([07624aa](https://github.com/TurtleTech-ehf/meerkat/commit/07624aa1b1d0a0f5a27b8ab514aa1c47c143d011)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) publish public repositories only - ([8d9695c](https://github.com/TurtleTech-ehf/meerkat/commit/8d9695c068a9dd69fa3ccd121ca92c60bb1803f4)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) keep snapshot values from becoming code in Python CV files - ([ee0dbc3](https://github.com/TurtleTech-ehf/meerkat/commit/ee0dbc3c2883b14f223cf4163edf192466919126)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) keep snapshot values from becoming code in CV files - ([aecd720](https://github.com/TurtleTech-ehf/meerkat/commit/aecd72003b840ff4680df179811975aa832d0b28)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**github**) ask only about owner/name repositories - ([114fe85](https://github.com/TurtleTech-ehf/meerkat/commit/114fe85c5d006eb4e03a9f0ee39c013aeb0c2eb5)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**http**) bring the Python client under the same URL policy - ([26fdf6a](https://github.com/TurtleTech-ehf/meerkat/commit/26fdf6a3074649900ac53f1fcffba3efa866c4d2)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**http**) hold every redirect hop to the URL policy - ([1b735d4](https://github.com/TurtleTech-ehf/meerkat/commit/1b735d4e3efd31cd375b460ad559f9f0c2b331e0)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**render**) keep outside values out of Python page markup - ([afad9b9](https://github.com/TurtleTech-ehf/meerkat/commit/afad9b97bff7e3f009c15e21a492b63bedaa52df)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**render**) keep outside values from becoming page markup - ([49e9f38](https://github.com/TurtleTech-ehf/meerkat/commit/49e9f384c272b7db35fd2215f2e8a3b4bd830c8d)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**antics**) read panels without traffic in the Python client too - ([c232633](https://github.com/TurtleTech-ehf/meerkat/commit/c23263348238c3c62975a60ee03715a2e823fcde)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**antics**) read a dashboard that is shared without its traffic - ([e9c173a](https://github.com/TurtleTech-ehf/meerkat/commit/e9c173ab5b7df884c75cd80d5ff1186104f2857e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**badges**) keep the whole name inside the Meerkat badge - ([a94731b](https://github.com/TurtleTech-ehf/meerkat/commit/a94731b6eeba6fbcecfd397abfdf22dda9aa9338)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**citations**) ask DataCite from the Python client too - ([0f77247](https://github.com/TurtleTech-ehf/meerkat/commit/0f7724788841ee6b3112abfc5c984cba1e1d359c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**citations**) keep the C++ mask within 64 bits - ([cea08d2](https://github.com/TurtleTech-ehf/meerkat/commit/cea08d2e102e225ce41ff10cdd65913a453fe2cc)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**citations**) look up a DOI with all of its characters - ([0adb166](https://github.com/TurtleTech-ehf/meerkat/commit/0adb1661e580d59f348234efc181d3329749665c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**collectors**) keep measured counters in the Python client - ([5c6f7be](https://github.com/TurtleTech-ehf/meerkat/commit/5c6f7bede7b9fccdab45f4e550a957756366cf45)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**collectors**) keep the last counter a reply does not carry - ([4c8d5a0](https://github.com/TurtleTech-ehf/meerkat/commit/4c8d5a014f7298ba3b6f9f00f4a8d26ce37dc164)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**config**) refuse list entries that are not text - ([0b6a050](https://github.com/TurtleTech-ehf/meerkat/commit/0b6a0508cf90f55e26df6b1ca541e6d24ea04e1e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) mark a project with nothing to look up as skipped - ([8a28442](https://github.com/TurtleTech-ehf/meerkat/commit/8a2844212085b9db37dcc6f0d866f249a2e34dd9)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) follow a renamed repository in the Python client - ([5dea725](https://github.com/TurtleTech-ehf/meerkat/commit/5dea725858096fb65f4237025a7a3ce5b3f7089d)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) follow a renamed repository to its current name - ([da4017a](https://github.com/TurtleTech-ehf/meerkat/commit/da4017aa9775ca4ae9a7f55999cadeafc3f0cf7d)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) distrust a reply that GitHub cut short - ([0f96dd9](https://github.com/TurtleTech-ehf/meerkat/commit/0f96dd9e3142e3d3515d9f64e973f7f11cf1d789)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) keep projects a Python discovery could not see - ([d6b5aff](https://github.com/TurtleTech-ehf/meerkat/commit/d6b5aff1499b4aa52c18b84e1321f27782b807ef)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) read the Python committer rank past page one - ([ca7b99e](https://github.com/TurtleTech-ehf/meerkat/commit/ca7b99e9dde54c3cbd2ee5fa0e756d6e7fe9df84)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) leave other forges alone in the Python client - ([9fdc166](https://github.com/TurtleTech-ehf/meerkat/commit/9fdc166b3a196847741dcfc76da4fd53b51745b7)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) keep measured numbers in the Python client - ([a70b708](https://github.com/TurtleTech-ehf/meerkat/commit/a70b70865d3be48048024fd43d4918dff8788af0)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) let monthly download counts go down - ([31b1062](https://github.com/TurtleTech-ehf/meerkat/commit/31b10626a9cc0f7543add8fcefa45a205b0a71ac)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) do not panic on a date before GitHub existed - ([ff77a9a](https://github.com/TurtleTech-ehf/meerkat/commit/ff77a9adda421066a6e348349575e420cfeb7900)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) keep projects that a discovery could not see - ([79c24df](https://github.com/TurtleTech-ehf/meerkat/commit/79c24dfc114a819ca108b251f7d124b7002afc37)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) read the committer rank past the first page - ([a776e01](https://github.com/TurtleTech-ehf/meerkat/commit/a776e018ff6631faf5d5ab162557bcc0495c9d5b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) keep the last numbers of an incomplete reply - ([6f48f7d](https://github.com/TurtleTech-ehf/meerkat/commit/6f48f7dec9d9b896cc98ca54e3bd57bf21747af4)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) count only projects that pass the minimum in Python headlines - ([b0176d0](https://github.com/TurtleTech-ehf/meerkat/commit/b0176d003bcdce15061fa6099ef9e439b8bfe92e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) count only projects that pass the minimum in the headline - ([2f6ee92](https://github.com/TurtleTech-ehf/meerkat/commit/2f6ee92f2c3dce3414faa9858c253970cc9b2a57)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**fetch**) publish the npm and CRAN totals from Python too - ([1ad1d09](https://github.com/TurtleTech-ehf/meerkat/commit/1ad1d09f34ac94b967e91fefe959d2cd05e51f8e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**fetch**) replace published files in one step - ([fc01300](https://github.com/TurtleTech-ehf/meerkat/commit/fc01300e1695086d5c8167f9f7a3bce1b29c5630)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**fetch**) continue from the newest published copy - ([f1ceccc](https://github.com/TurtleTech-ehf/meerkat/commit/f1ceccc0811858f2be7bf1923e1e091bd8d58ca9)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**github**) count the releases past page one in the Python client - ([2b710ff](https://github.com/TurtleTech-ehf/meerkat/commit/2b710ff6c59bee9ab0f88c5072161a6bf7975e8b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**github**) count the releases past the first page - ([93548c0](https://github.com/TurtleTech-ehf/meerkat/commit/93548c0607ddcdbb2e3420f64dabdff71d8384b1)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**http**) keep a fetched body when a parallel request misses - ([38a1631](https://github.com/TurtleTech-ehf/meerkat/commit/38a1631e85aa71cf00c48e58f1e323829b51ff1f)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**output**) replace contribution and rollup files in one step - ([3d78f78](https://github.com/TurtleTech-ehf/meerkat/commit/3d78f7874a0e661ba626fd0a8c4634da40bc19e1)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**rollup**) keep the last report in the Python rollup too - ([88729fe](https://github.com/TurtleTech-ehf/meerkat/commit/88729feedb00ce191d5d8360b6f4e120c8894da0)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**rollup**) keep the last report of a project that does not answer - ([3c1a0f6](https://github.com/TurtleTech-ehf/meerkat/commit/3c1a0f61381b89c92bd7fae97140a73cc425e533)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**totals**) saturate sums of published counters - ([8075e60](https://github.com/TurtleTech-ehf/meerkat/commit/8075e6000993ec2f98080b73571798f0459f8a9b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**wire**) keep absent and zero contribution totals apart - ([c035ffd](https://github.com/TurtleTech-ehf/meerkat/commit/c035ffd685cb1f946cc7513a560209e15e7c6a64)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- (**action**) say that the job has to commit the files - ([6ee63c1](https://github.com/TurtleTech-ehf/meerkat/commit/6ee63c10e3b6c6d64a2917d8102e14d6bec83375)) - [@HaoZeke](https://github.com/HaoZeke)
+- name the current release in the quickstart and citation files - ([426512d](https://github.com/TurtleTech-ehf/meerkat/commit/426512dcf1dac9c851baa8dd3c0503537a503364)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Tests
+- (**rollup**) continue contributions from the newest copy - ([d46bbd0](https://github.com/TurtleTech-ehf/meerkat/commit/d46bbd00deaa5a11f6731b4cfa71bd14b4356cd3)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Build & Packaging
+- (**release**) set the version in every file that names it - ([c302188](https://github.com/TurtleTech-ehf/meerkat/commit/c302188b11ec5a338e30681700f936e333972197)) - [@HaoZeke](https://github.com/HaoZeke)
+#### CI & Automation
+- (**commit-lint**) run the commit check in this repository - ([6482c5d](https://github.com/TurtleTech-ehf/meerkat/commit/6482c5d03a2b3a98cb16c0c2ed7b913b59fcd46a)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**release**) find the notes of a version in the changelog - ([1f6b842](https://github.com/TurtleTech-ehf/meerkat/commit/1f6b842c913e6138cef2fca466c867e1c257acdd)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**stats**) commit the weekly snapshot - ([8b3fbe4](https://github.com/TurtleTech-ehf/meerkat/commit/8b3fbe45935f9a4ee8232269bbc870989a56115c)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Refactoring
+- (**citations**) compile the citation patterns once - ([559556b](https://github.com/TurtleTech-ehf/meerkat/commit/559556b8dfbb9df73435aec25e65abd8de832c79)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) set the optional resume field in place - ([ce3ea4d](https://github.com/TurtleTech-ehf/meerkat/commit/ce3ea4df3f1be665c4983fdc704e29f838de688a)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**fair**) match on the archive identifier itself - ([bc0798f](https://github.com/TurtleTech-ehf/meerkat/commit/bc0798f9d291eea0fca20daa3c570936adc5067c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**standards**) set the optional export fields in place - ([3592e21](https://github.com/TurtleTech-ehf/meerkat/commit/3592e2144090b9a0c013bf8dcf231b3afb661e46)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.6.0](https://github.com/TurtleTech-ehf/meerkat/compare/cb49a79507947fb6a3983b5b3de17855f439b73e..v0.6.0) - 2026-12-18
 #### Features
 - (**sphinx**) add Antics, Snapper, and expanded ecosystem discoverability - ([cb49a79](https://github.com/TurtleTech-ehf/meerkat/commit/cb49a79507947fb6a3983b5b3de17855f439b73e)) - [@HaoZeke](https://github.com/HaoZeke)
