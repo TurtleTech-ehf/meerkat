@@ -4,6 +4,10 @@ Configuration Reference (``meerkat.toml``)
 Every repository uses a single root TOML file named ``meerkat.toml`` (no leading
 dot, so global dotfiles ignore rules never skip it).
 
+Paths are relative to the directory of the manifest. An absolute path, ``..``, or
+a symbolic link that leads out of that directory is an error, for ``citations_file``
+and for every output of project, contribution and rollup manifests.
+
 Sections
 --------
 
@@ -20,7 +24,7 @@ Sections
   and ``cran``.
 
 ``[scholarly]``
-  Optional explicit ``works`` (``{ doi, label, own }``) and ``zenodo_records``
+  Optional explicit ``dois`` (``{ doi, label, own }``) and ``zenodo_records``
   (``{ record_id, label, note }``).
 
 ``[output]``

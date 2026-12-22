@@ -3,9 +3,14 @@
 use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::model::{CitationEntry, CitationManifest, ContributorProfile, EcosystemNote};
+use crate::paths::inside;
+
+/// Upper bound of a citation manifest, far above any real one.
+const MAX_CITATIONS_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DoiSpec {
@@ -259,7 +264,17 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     if !path.exists() {
         bail!("citations config not found: {}", path.display());
     }
-    let text = fs::read_to_string(path)
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_CITATIONS_BYTES + 1).read_to_end(&mut bytes))
+        .with_context(|| format!("reading citations config {}", path.display()))?;
+    if bytes.len() as u64 > MAX_CITATIONS_BYTES {
+        bail!(
+            "{}: larger than {MAX_CITATIONS_BYTES} bytes",
+            path.display()
+        );
+    }
+    let text = String::from_utf8(bytes)
         .with_context(|| format!("reading citations config {}", path.display()))?;
     let raw: toml::Table =
         toml::from_str(&text).with_context(|| format!("parsing TOML {}", path.display()))?;
@@ -371,6 +386,18 @@ pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
     })
 }
 
+/// Refuse a manifest that would write outside its own directory.
+fn check_outputs<'a>(
+    manifest: &Path,
+    root_dir: &Path,
+    outputs: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<()> {
+    for output in outputs {
+        inside(root_dir, output).with_context(|| format!("{}: output path", manifest.display()))?;
+    }
+    Ok(())
+}
+
 pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     if !path.exists() {
         bail!("config not found: {}", path.display());
@@ -412,7 +439,10 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     let citations_file = if citations_rel.is_empty() {
         None
     } else {
-        Some(root_dir.join(citations_rel))
+        Some(
+            inside(&root_dir, Path::new(&citations_rel))
+                .with_context(|| format!("{}: [project].citations_file", path.display()))?,
+        )
     };
 
     let empty_table = toml::Table::new();
@@ -678,6 +708,14 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
             &s
         })
     };
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &svg_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&codebase.svg_path),
+    )?;
     let history_limit = out_tbl
         .get("history_limit")
         .and_then(|v| v.as_integer())
@@ -1051,6 +1089,16 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
             &s
         })
     };
+    let cv = parse_cv_outputs(&raw);
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&svg_path)
+            .chain(cv.targets().map(|(_, output)| output)),
+    )?;
 
     Ok(ContributionsConfig {
         title,
@@ -1063,7 +1111,7 @@ pub fn load_contributions_config(path: &Path) -> Result<ContributionsConfig> {
         capnp_path,
         svg_path,
         page_path,
-        cv: parse_cv_outputs(&raw),
+        cv,
         root_dir,
     })
 }
@@ -1141,6 +1189,17 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
             &s
         })
     };
+    let cv = parse_cv_outputs(&raw);
+    check_outputs(
+        path,
+        &root_dir,
+        [&json_path, &page_path]
+            .into_iter()
+            .chain(&capnp_path)
+            .chain(&svg_path)
+            .chain(&contributions_svg_path)
+            .chain(cv.targets().map(|(_, output)| output)),
+    )?;
 
     let raw_projects = raw
         .get("projects")
@@ -1217,7 +1276,100 @@ pub fn load_rollup_config(path: &Path) -> Result<RollupConfig> {
         contributor,
         discovery,
         contributions,
-        cv: parse_cv_outputs(&raw),
+        cv,
         root_dir,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn manifest(dir: &Path, text: &str) -> PathBuf {
+        let path = dir.join("manifest.toml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn citations_come_from_a_file_of_the_project() {
+        let dir = TempDir::new().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(dir.path().join("private.toml"), "token = s3cret").unwrap();
+
+        for file in ["/etc/passwd", "../private.toml"] {
+            let text = format!("[project]\nname = \"Demo\"\ncitations_file = \"{file}\"\n");
+            let err = load_project_config(&manifest(&project, &text)).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(message.contains("[project].citations_file"), "{message}");
+            assert!(!message.contains("s3cret"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_citation_manifest_has_an_upper_size() {
+        let dir = TempDir::new().unwrap();
+        let size = usize::try_from(MAX_CITATIONS_BYTES).unwrap() + 1;
+        let path = manifest(dir.path(), &"#".repeat(size));
+        let err = load_citations_config(&path).unwrap_err().to_string();
+        assert!(err.contains("larger than"), "{err}");
+    }
+
+    #[test]
+    fn a_manifest_writes_only_below_its_own_directory() {
+        type Load = fn(&Path) -> Result<()>;
+        let cases: [(Load, &str, &[&str]); 3] = [
+            (
+                |path| load_project_config(path).map(drop),
+                "[project]\nname = \"Demo\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\npage",
+                    "[codebase]\nsvg",
+                ],
+            ),
+            (
+                |path| load_contributions_config(path).map(drop),
+                "[contributor]\nhandle = \"octocat\"\n\
+                 [[contributions]]\nrepo = \"example/widgets\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\npage",
+                    "[cv]\nlatex",
+                    "[cv]\nprose",
+                ],
+            ),
+            (
+                |path| load_rollup_config(path).map(drop),
+                "[rollup]\n[[projects]]\nname = \"Demo\"\n\
+                 stats_json_url = \"https://demo.example.org/stats.json\"\n",
+                &[
+                    "[output]\njson",
+                    "[output]\ncapnp",
+                    "[output]\nsvg",
+                    "[output]\ncontributions_svg",
+                    "[output]\npage",
+                    "[cv]\nhtml",
+                ],
+            ),
+        ];
+        let dir = TempDir::new().unwrap();
+        for (load, base, keys) in cases {
+            for key in keys {
+                let text = |path: &str| format!("{base}{key} = \"{path}\"\n");
+                load(&manifest(dir.path(), &text("docs/out"))).unwrap();
+                for path in ["/tmp/out", "../out", "docs/../../out"] {
+                    let err = load(&manifest(dir.path(), &text(path))).unwrap_err();
+                    let message = format!("{err:#}");
+                    assert!(message.contains(path), "{key}: {message}");
+                }
+            }
+        }
+    }
 }

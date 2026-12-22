@@ -15,14 +15,15 @@
 
 use anyhow::{Context, Result};
 use serde_json::json;
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::CvOutputsConfig;
+use crate::fetch::atomic_write;
 use crate::model::{
     ContributionsSnapshot, ContributionsTotals, ContributorProfile, PortfolioRollup,
     UpstreamContribution,
 };
+use crate::paths::inside;
 use crate::svg::format_commas;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -943,6 +944,24 @@ pub fn render_cv(snap: &ContributionsSnapshot, fmt: CvFormat, opts: &CvRenderOpt
     }
 }
 
+impl CvOutputsConfig {
+    /// Every configured file with the format it receives.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = (CvFormat, &PathBuf)> {
+        [
+            (CvFormat::Latex, &self.latex),
+            (CvFormat::Typst, &self.typst),
+            (CvFormat::Org, &self.org),
+            (CvFormat::Markdown, &self.markdown),
+            (CvFormat::JsonResume, &self.json_resume),
+            (CvFormat::Html, &self.html),
+            (CvFormat::Prose, &self.prose),
+        ]
+        .into_iter()
+        .filter_map(|(format, path)| Some((format, path.as_ref()?)))
+    }
+}
+
+/// Write every configured CV file, all of them below `root_dir`.
 pub fn write_cv_outputs(
     snap: &ContributionsSnapshot,
     cv: &CvOutputsConfig,
@@ -953,24 +972,10 @@ pub fn write_cv_outputs(
         min_merged_prs: cv.min_prs,
         include_header: true,
     };
-    let targets: [(&Option<std::path::PathBuf>, CvFormat); 7] = [
-        (&cv.latex, CvFormat::Latex),
-        (&cv.typst, CvFormat::Typst),
-        (&cv.org, CvFormat::Org),
-        (&cv.markdown, CvFormat::Markdown),
-        (&cv.json_resume, CvFormat::JsonResume),
-        (&cv.html, CvFormat::Html),
-        (&cv.prose, CvFormat::Prose),
-    ];
-    for (opt_path, fmt) in targets {
-        if let Some(rel) = opt_path {
-            let abs = root_dir.join(rel);
-            if let Some(parent) = abs.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&abs, render_cv(snap, fmt, &opts))
-                .with_context(|| format!("writing CV output {}", abs.display()))?;
-        }
+    for (format, path) in cv.targets() {
+        let file = inside(root_dir, path)?;
+        atomic_write(&file, render_cv(snap, format, &opts).as_bytes())
+            .with_context(|| format!("writing CV output {}", file.display()))?;
     }
     Ok(())
 }
@@ -992,5 +997,36 @@ pub fn build_contributions_snapshot(
         contributor,
         contributions,
         totals,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn cv_files_are_written_below_the_given_directory_only() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let snap = ContributionsSnapshot::default();
+
+        let own = CvOutputsConfig {
+            org: Some("cv/contributions.org".into()),
+            ..Default::default()
+        };
+        write_cv_outputs(&snap, &own, &root).unwrap();
+        assert!(root.join("cv/contributions.org").is_file());
+
+        for path in [dir.path().join("prose.txt"), "../prose.txt".into()] {
+            let cv = CvOutputsConfig {
+                prose: Some(path),
+                ..Default::default()
+            };
+            assert!(write_cv_outputs(&snap, &cv, &root).is_err(), "{cv:?}");
+            assert!(!dir.path().join("prose.txt").exists());
+        }
     }
 }
