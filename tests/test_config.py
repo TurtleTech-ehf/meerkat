@@ -38,6 +38,17 @@ def _manifest(directory: Path, text: str) -> Path:
     return path
 
 
+def test_a_list_holds_strings_only(tmp_path: Path) -> None:
+    def load(owners: str) -> tuple[str, ...]:
+        text = f"{CONTRIBUTIONS}[discovery]\nexclude_owners = [{owners}]\n"
+        return load_contributions_config(_manifest(tmp_path, text)).discovery.exclude_owners
+
+    assert load('"octocat ", " ", "example"') == ("octocat", "example")
+    for owners in ('"octocat", { name = "example" }', '"octocat", 42'):
+        with pytest.raises(ConfigError, match=r"exclude_owners\[1\] must be a string"):
+            load(owners)
+
+
 @pytest.mark.parametrize(
     "antics",
     [

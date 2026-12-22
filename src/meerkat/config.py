@@ -310,7 +310,10 @@ def _str_list(table: dict[str, Any], key: str) -> tuple[str, ...]:
     val = table.get(key, [])
     if not isinstance(val, list):
         raise ConfigError(f"expected list for {key!r}")
-    return tuple(str(x).strip() for x in val if str(x).strip())
+    for idx, item in enumerate(val):
+        if not isinstance(item, str):
+            raise ConfigError(f"{key}[{idx}] must be a string")
+    return tuple(item.strip() for item in val if item.strip())
 
 
 def _own_file(manifest: Path, root_dir: Path, what: str, configured: Path) -> Path:

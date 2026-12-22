@@ -254,11 +254,17 @@ fn str_list(table: &toml::Table, key: &str) -> Result<Vec<String>> {
     let arr = val
         .as_array()
         .with_context(|| format!("expected list for '{key}'"))?;
-    Ok(arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .collect())
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let text = item
+            .as_str()
+            .with_context(|| format!("{key}[{idx}] must be a string"))?
+            .trim();
+        if !text.is_empty() {
+            out.push(text.to_string());
+        }
+    }
+    Ok(out)
 }
 
 pub fn load_citations_config(path: &Path) -> Result<CitationManifest> {
@@ -1320,6 +1326,23 @@ mod tests {
     fn with_antics(dir: &Path, antics: &str) -> Result<ProjectConfig> {
         let text = format!("[project]\nname = \"Demo\"\n[antics]\n{antics}\n");
         load_project_config(&manifest(dir, &text))
+    }
+
+    #[test]
+    fn a_list_holds_strings_only() {
+        let dir = TempDir::new().unwrap();
+        let contributor = "[contributor]\nhandle = \"octocat\"\nauto_discover = true\n";
+        let load = |owners: &str| {
+            let text = format!("{contributor}exclude_owners = [{owners}]\n");
+            load_contributions_config(&manifest(dir.path(), &text))
+        };
+        let cfg = load("\"octocat \", \" \", \"example\"").unwrap();
+        assert_eq!(cfg.discovery.exclude_owners, ["octocat", "example"]);
+
+        for owners in ["\"octocat\", { name = \"example\" }", "\"octocat\", 42"] {
+            let err = load(owners).unwrap_err().to_string();
+            assert_eq!(err, "exclude_owners[1] must be a string");
+        }
     }
 
     #[test]
