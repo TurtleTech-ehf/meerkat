@@ -338,6 +338,15 @@ fn build_row_from_graphql(
     out
 }
 
+/// The errors of a GraphQL reply.
+fn graphql_errors(reply: &Value) -> &[Value] {
+    reply
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
 /// Batch-fetch exact repository metadata, merged PR counts, and peer review
 /// counts (excluding self-reviews) for GitHub repositories via GraphQL. A repository
 /// is left out unless all of its numbers arrived, so the REST lookup can answer for it.
@@ -406,12 +415,14 @@ fn batch_fetch_github_graphql(
             continue;
         };
 
-        let errors = resp.get("errors").and_then(|v| v.as_array());
+        // An error without a path is about the whole reply, as when GitHub cuts a query short.
+        let errors = graphql_errors(&resp);
         let failed = |alias: &str| {
-            errors
-                .into_iter()
-                .flatten()
-                .any(|error| error.pointer("/path/0").and_then(|part| part.as_str()) == Some(alias))
+            errors.iter().any(|error| {
+                error
+                    .pointer("/path/0")
+                    .is_none_or(|part| part.as_str() == Some(alias))
+            })
         };
         for (i, slug) in valid_indices {
             let part = |kind: char| {
@@ -714,10 +725,11 @@ fn discover_via_graphql(
                 "to": format!("{year}-12-31T23:59:59Z"),
             }
         });
-        let resp = fetcher.post_json(GITHUB_GRAPHQL_URL, &body, tok);
+        let resp = fetcher
+            .post_json(GITHUB_GRAPHQL_URL, &body, tok)
+            .unwrap_or_default();
         let Some(cc) = resp
-            .as_ref()
-            .and_then(|r| r.pointer("/data/user/contributionsCollection"))
+            .pointer("/data/user/contributionsCollection")
             .filter(|v| v.is_object())
         else {
             if !any_year_ok {
@@ -727,6 +739,8 @@ fn discover_via_graphql(
             continue;
         };
         any_year_ok = true;
+        // A reply with an error may lack repositories.
+        let whole = graphql_errors(&resp).is_empty();
 
         for (field, complete) in [
             ("pullRequestContributionsByRepository", &mut merged_complete),
@@ -736,7 +750,7 @@ fn discover_via_graphql(
             ),
         ] {
             let entries = cc.get(field).and_then(|v| v.as_array());
-            *complete &= entries.is_some_and(|e| e.len() < REPOSITORIES_PER_YEAR);
+            *complete &= whole && entries.is_some_and(|e| e.len() < REPOSITORIES_PER_YEAR);
             for entry in entries.into_iter().flatten() {
                 let Some(repo) = entry.get("repository") else {
                     continue;
@@ -1254,23 +1268,30 @@ mod tests {
             |row: UpstreamContribution| (row.status, row.merged_prs, row.reviewed_prs, row.stars);
         let before = [published("acme/widgets")];
 
-        let fetcher = Replies::new(vec![("r0: repository", complete.clone())]);
-        let row = collect_widgets(&before, &fetcher);
-        assert_eq!(numbers(row), (CollectorStatus::Ok, 10, 5, 31));
+        let with_error = |error: Value| {
+            let mut reply = complete.clone();
+            reply["errors"] = json!([error]);
+            reply
+        };
+        let elsewhere = with_error(json!({ "message": "not found", "path": ["r1"] }));
+        for reply in [complete.clone(), elsewhere] {
+            let fetcher = Replies::new(vec![("r0: repository", reply)]);
+            let row = collect_widgets(&before, &fetcher);
+            assert_eq!(numbers(row), (CollectorStatus::Ok, 10, 5, 31));
+        }
 
         let with = |part: &str, value: Value| {
             let mut reply = complete.clone();
             reply["data"][part] = value;
             reply
         };
-        let mut failed = complete.clone();
-        failed["errors"] = json!([{ "message": "timeout", "path": ["v0", "issueCount"] }]);
         for reply in [
             with("r0", Value::Null),
             with("m0", Value::Null),
             with("v0", Value::Null),
             with("m0", json!({ "nodes": [] })),
-            failed,
+            with_error(json!({ "message": "timeout", "path": ["v0", "issueCount"] })),
+            with_error(json!({ "message": "resource limits exceeded" })),
         ] {
             let fetcher = Replies::new(vec![("r0: repository", reply.clone())]);
             let row = collect_widgets(&before, &fetcher);
@@ -1525,6 +1546,9 @@ mod tests {
             collect(graphql(full_page, nothing.clone())),
             ["acme/merges"]
         );
+        let mut cut_short = graphql(nothing.clone(), nothing.clone());
+        cut_short[0].1["errors"] = json!([{ "message": "resource limits exceeded" }]);
+        assert_eq!(collect(cut_short), ["acme/merges", "acme/reviews"]);
         assert_eq!(collect(graphql(nothing, Value::Null)), ["acme/reviews"]);
 
         let search = |reply: Value| vec![("+-user:octocat", reply)];

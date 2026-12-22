@@ -452,14 +452,18 @@ def test_a_graphql_reply_counts_only_when_every_part_arrived() -> None:
         return _pick(row, "status", "merged_prs", "reviewed_prs", "stars")
 
     before = _published("acme/widgets")
-    assert numbers({"data": complete}, before) == ("ok", 10, 5, 31)
+    elsewhere = [{"message": "not found", "path": ["r1"]}]
+    for reply in ({"data": complete}, {"data": complete, "errors": elsewhere}):
+        assert numbers(reply, before) == ("ok", 10, 5, 31), reply
     failed = [{"message": "timeout", "path": ["v0", "issueCount"]}]
+    cut_short = [{"message": "resource limits exceeded"}]
     for reply in (
         {"data": complete | {"r0": None}},
         {"data": complete | {"m0": None}},
         {"data": complete | {"v0": None}},
         {"data": complete | {"m0": {"nodes": []}}},
         {"data": complete, "errors": failed},
+        {"data": complete, "errors": cut_short},
     ):
         assert numbers(reply, before) == ("cached", 9, 4, 30), reply
         assert numbers(reply) == ("error", 0, 0, 0), reply
@@ -648,6 +652,9 @@ def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
     assert kept(graphql([], [])) == []
     assert kept(graphql([{}] * REPOSITORIES_PER_YEAR, [])) == ["acme/merges"]
     assert kept(graphql([], None)) == ["acme/reviews"]
+    route, reply = graphql([], [])
+    reply["errors"] = [{"message": "resource limits exceeded"}]
+    assert kept((route, reply)) == ["acme/merges", "acme/reviews"]
 
     def search(reply: dict[str, Any]) -> tuple[str, Any]:
         return "-user%3Aoctocat", reply

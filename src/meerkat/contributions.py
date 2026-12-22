@@ -270,15 +270,17 @@ def _discover_via_graphql(
     except ValueError:
         end_year = dt.datetime.now(dt.timezone.utc).year
 
-    def ask(query: str, variables: dict[str, str]) -> dict[str, Any]:
+    def ask(query: str, variables: dict[str, str]) -> tuple[dict[str, Any], bool]:
+        """The user in the reply, and whether the reply is free of errors and so complete."""
         body = {"query": query, "variables": {"login": handle} | variables}
         reply = _table(poster(GITHUB_GRAPHQL_URL, body, headers, 30))
-        return _table(_table(reply.get("data")).get("user"))
+        return _table(_table(reply.get("data")).get("user")), not reply.get("errors")
 
     if discovery.since_year is not None:
         start_year = max(2008, min(discovery.since_year, end_year))
     else:
-        created = ask(_CREATED_AT_QUERY, {}).get("createdAt")
+        user, _ = ask(_CREATED_AT_QUERY, {})
+        created = user.get("createdAt")
         if not isinstance(created, str) or len(created) < 4:
             return None
         try:
@@ -295,7 +297,8 @@ def _discover_via_graphql(
 
     for year in range(start_year, end_year + 1):
         span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
-        kinds = ask(_CONTRIBUTIONS_COLLECTION_QUERY, span).get("contributionsCollection")
+        user, whole = ask(_CONTRIBUTIONS_COLLECTION_QUERY, span)
+        kinds = user.get("contributionsCollection")
         if not isinstance(kinds, dict):
             if not any_year_ok:
                 return None
@@ -305,7 +308,7 @@ def _discover_via_graphql(
 
         for key in complete:
             entries = kinds.get(key)
-            if not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
+            if not whole or not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
                 complete[key] = False
             for entry in _tables(entries):
                 repo = _table(entry.get("repository"))
@@ -431,7 +434,10 @@ def _batch_fetch_github_graphql(
             continue
 
         paths = [error.get("path") for error in _tables(resp.get("errors"))]
-        failed = {str(path[0]) for path in paths if isinstance(path, list) and path}
+        if not all(isinstance(path, list) and path for path in paths):
+            # An error without a path is about the whole reply, as when GitHub cuts a query short.
+            continue
+        failed = {str(path[0]) for path in paths}
         for i, slug in valid:
             aliases = (f"r{i}", f"m{i}", f"v{i}")
             repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
