@@ -8,7 +8,7 @@ import os
 import sys
 from html import escape
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 from urllib.parse import quote, quote_plus
 
 from meerkat.collectors import (
@@ -40,6 +40,8 @@ GRAPHQL_BATCH_SIZE = 10
 # GitHub links only the first 500 author addresses of a repository to accounts and lists nobody
 # past them.
 CONTRIBUTOR_PAGES = 5
+# GitHub returns at most this many repositories for one kind of contribution in one year.
+REPOSITORIES_PER_YEAR = 100
 
 # Registry, manifest key, collector and the counter its rows show.
 _REGISTRIES: tuple[tuple[str, str, Callable[..., dict[str, Any]], str], ...] = (
@@ -219,6 +221,14 @@ def _build_discovered_specs(
     return out
 
 
+class _Discovered(NamedTuple):
+    """What a discovery came across, and which kinds of contribution it went through to the end."""
+
+    repos: list[str]
+    merged_complete: bool
+    reviews_complete: bool
+
+
 def _left_out(
     handle: str, curated_repos: set[str], discovery: DiscoveryConfig
 ) -> Callable[[str], bool]:
@@ -239,7 +249,7 @@ def _discover_via_graphql(
     now: str,
     headers: dict[str, str],
     poster: JsonPoster,
-) -> list[str] | None:
+) -> _Discovered | None:
     try:
         end_year = int(now[:4])
     except ValueError:
@@ -262,6 +272,10 @@ def _discover_via_graphql(
             start_year = 2016
 
     found: dict[str, str] = {}
+    complete = {
+        "pullRequestContributionsByRepository": True,
+        "pullRequestReviewContributionsByRepository": True,
+    }
     any_year_ok = False
 
     for year in range(start_year, end_year + 1):
@@ -270,14 +284,15 @@ def _discover_via_graphql(
         if not isinstance(kinds, dict):
             if not any_year_ok:
                 return None
+            complete = dict.fromkeys(complete, False)
             continue
         any_year_ok = True
 
-        for key in (
-            "pullRequestContributionsByRepository",
-            "pullRequestReviewContributionsByRepository",
-        ):
-            for entry in _tables(kinds.get(key)):
+        for key in complete:
+            entries = kinds.get(key)
+            if not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
+                complete[key] = False
+            for entry in _tables(entries):
                 repo = _table(entry.get("repository"))
                 slug = str(repo.get("nameWithOwner") or "")
                 # A token may see private repositories. Publish only what GitHub calls public.
@@ -286,7 +301,7 @@ def _discover_via_graphql(
 
     if not any_year_ok:
         return None
-    return [found[k] for k in sorted(found)]
+    return _Discovered([found[k] for k in sorted(found)], *complete.values())
 
 
 def _discover_via_rest(
@@ -294,8 +309,10 @@ def _discover_via_rest(
     left_out: Callable[[str], bool],
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> list[str]:
+) -> _Discovered:
     counts: dict[str, int] = {}
+    seen = 0
+    merged_complete = False
     q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle} is:public")
     for page in range(1, 4):
         data = _table(
@@ -308,6 +325,9 @@ def _discover_via_rest(
         items = data.get("items")
         if not isinstance(items, list):
             break
+        seen += len(items)
+        total = _count(_search_total(data))
+        merged_complete = total is not None and seen >= total
         for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
             slug = repo_api.removeprefix("https://api.github.com/repos/")
@@ -317,7 +337,24 @@ def _discover_via_rest(
             break
 
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [slug for slug, _ in ranked]
+    # This search covers authored pull requests only.
+    return _Discovered([slug for slug, _ in ranked], merged_complete, reviews_complete=False)
+
+
+def _out_of_sight(
+    seen: _Discovered,
+    left_out: Callable[[str], bool],
+    published: dict[str, dict[str, Any]],
+) -> list[str]:
+    """The published projects that a discovery could not have come across."""
+    known = {repo.lower() for repo in seen.repos}
+    kept: list[str] = []
+    for row in published.values():
+        repo = str(row.get("repo") or "")
+        complete = seen.merged_complete if _count(row.get("merged_prs")) else seen.reviews_complete
+        if not complete and is_github_slug(repo) and repo.lower() not in known and not left_out(repo):
+            kept.append(repo)
+    return kept
 
 
 def _batch_fetch_github_graphql(
@@ -547,14 +584,14 @@ def collect_upstream_contributions(
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = _github_headers()
     handle = contributor.handle
+    earlier = previous or {}
     disc = discovery or DiscoveryConfig()
 
     def published(spec: ContributionSpec) -> dict[str, Any]:
-        rows = previous or {}
         # A slug decides only for a row without a repository. Two repositories under one slug are
         # two projects, and one must not inherit the numbers of the other.
-        by_slug = rows.get(spec.slug.lower(), {})
-        return rows.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
+        by_slug = earlier.get(spec.slug.lower(), {})
+        return earlier.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
 
     effective_poster: JsonPoster | None = poster
     if effective_poster is None and fetcher is fetch_json and "Authorization" in headers:
@@ -562,16 +599,17 @@ def collect_upstream_contributions(
 
     curated_repos = {s.repo.lower() for s in specs if s.repo}
     discovered: list[ContributionSpec] = []
+    kept: list[ContributionSpec] = []
     if disc.enabled and handle:
         left_out = _left_out(handle, curated_repos, disc)
-        candidates: list[str] | None = None
+        seen: _Discovered | None = None
         if effective_poster is not None:
-            candidates = _discover_via_graphql(
-                handle, disc, left_out, now, headers, effective_poster
-            )
-        if candidates is None:
-            candidates = _discover_via_rest(handle, left_out, headers, fetcher)
+            seen = _discover_via_graphql(handle, disc, left_out, now, headers, effective_poster)
+        if seen is None:
+            seen = _discover_via_rest(handle, left_out, headers, fetcher)
+        candidates = [*seen.repos, *_out_of_sight(seen, left_out, earlier)]
         discovered = _build_discovered_specs(candidates, specs)
+        discovered, kept = discovered[: len(seen.repos)], discovered[len(seen.repos) :]
 
     all_gh_repos = [
         s.repo for s in (*specs, *discovered) if s.forge == "github" and s.repo
@@ -600,9 +638,16 @@ def collect_upstream_contributions(
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
             row = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
-        if passes_discovery_threshold(row["merged_prs"], row["reviewed_prs"], disc):
-            discovered_rows.append(row)
+        discovered_rows.append(row)
+    for spec in kept:
+        row = _row_from_spec(spec, handle, published(spec))
+        discovered_rows.append(_ok(row, now, False, published(spec)))
 
+    discovered_rows = [
+        row
+        for row in discovered_rows
+        if passes_discovery_threshold(row["merged_prs"], row["reviewed_prs"], disc)
+    ]
     discovered_rows.sort(
         key=lambda r: (
             -int(r["merged_prs"]),
@@ -614,8 +659,10 @@ def collect_upstream_contributions(
     if disc.max_discovered > 0 and len(discovered_rows) > disc.max_discovered:
         discovered_rows = discovered_rows[: disc.max_discovered]
 
+    found = {spec.repo for spec in discovered}
     for row in discovered_rows[: disc.track_rank_limit]:
-        _update_contributor_rank(row, handle, headers, fetcher)
+        if row["repo"] in found:
+            _update_contributor_rank(row, handle, headers, fetcher)
 
     rows = [*curated_rows, *discovered_rows]
     rows.sort(

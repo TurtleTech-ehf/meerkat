@@ -19,6 +19,7 @@ from meerkat.config import (
     load_rollup_config,
 )
 from meerkat.contributions import (
+    REPOSITORIES_PER_YEAR,
     collect_upstream_contributions,
     contribution_rows,
     github_merged_prs_url,
@@ -611,3 +612,47 @@ def test_only_public_repositories_are_discovered() -> None:
     assert _collect(replies, specs=(), discovery=discovery) == []
     (search,) = [request for request in replies.asked if "/search/issues" in request]
     assert "+is%3Apublic&" in search
+
+
+def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
+    discovery = DiscoveryConfig(
+        enabled=True, since_year=2026, exclude_repos=("acme/excluded",)
+    )
+    before = (
+        _published("acme/merges"),
+        _published("acme/reviews", merged_prs=0),
+        _published("acme/excluded"),
+        _published("octocat/own"),
+    )
+
+    def kept(*routes: tuple[str, Any]) -> list[str]:
+        replies = Replies(*routes)
+        rows = _collect(replies, *before, specs=(), discovery=discovery)
+        assert {_pick(row, "status", "reviewed_prs", "fetched_at") for row in rows} <= {
+            ("cached", 4, BEFORE)
+        }
+        assert not [request for request in replies.asked if "/repos/" in request]
+        return [row["repo"] for row in rows]
+
+    assert kept() == ["acme/merges", "acme/reviews"]
+
+    def graphql(merged: Any, reviews: Any) -> tuple[str, Any]:
+        kinds = {
+            "pullRequestContributionsByRepository": merged,
+            "pullRequestReviewContributionsByRepository": reviews,
+        }
+        return "contributionsCollection", {"data": {"user": {"contributionsCollection": kinds}}}
+
+    assert kept(graphql([], [])) == []
+    assert kept(graphql([{}] * REPOSITORIES_PER_YEAR, [])) == ["acme/merges"]
+    assert kept(graphql([], None)) == ["acme/reviews"]
+
+    def search(reply: dict[str, Any]) -> tuple[str, Any]:
+        return "-user%3Aoctocat", reply
+
+    assert kept(search({"total_count": 0, "items": []})) == ["acme/reviews"]
+    for unfinished in (
+        {"total_count": 400, "items": []},
+        {"total_count": 0, "items": [], "incomplete_results": True},
+    ):
+        assert kept(search(unfinished)) == ["acme/merges", "acme/reviews"], unfinished

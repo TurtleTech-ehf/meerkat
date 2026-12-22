@@ -147,6 +147,11 @@ GraphQL pipeline:
    30 req/min REST Search rate limit. Repositories with zero merged PRs and zero
    peer reviews (for example, closed unmerged PRs) are automatically filtered out.
 
+A project that an earlier run published stays on the page with
+``status = "cached"`` when a run could not look for it: a year that failed, a
+search that GitHub cut short, or a run without a token, which finds merged pull
+requests only. List it under ``exclude_repos`` to take it off the page.
+
 Use ``[cv] max_items = 15`` to keep generated LaTeX/Typst/Markdown CV snippets
 crisp while retaining the full verified project, PR, and review totals in the
 summary line and JSON/Cap'n Proto snapshot.
