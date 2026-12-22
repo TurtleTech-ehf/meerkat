@@ -1476,6 +1476,14 @@ format = "myst"
     );
     assert_eq!(cm["@type"], "SoftwareSourceCode");
     assert_eq!(cm["version"], "0.4.0");
+    assert_eq!(cm["codeRepository"], "https://github.com/org/demorse");
+    assert_eq!(cm["issueTracker"], "https://github.com/org/demorse/issues");
+    assert_eq!(cm["url"], "https://demorse.example.org");
+    assert_eq!(
+        cm["identifier"],
+        json!(["https://doi.org/10.5281/zenodo.1234567", gh_swh.swhid])
+    );
+    assert_eq!(cm["referencePublication"][0]["name"], "DemoRSE");
 
     let bib = format_biblatex_software(&cfg, Some(&gh_swh), "0.4.0", "2026");
     assert!(bib.contains("@software{") && bib.contains("swhid"));
@@ -1483,6 +1491,10 @@ format = "myst"
     let rocrate = export_rocrate_jsonld(&snap, Some(&cite_manifest));
     assert_eq!(rocrate["@context"], "https://w3id.org/ro/crate/1.1/context");
     assert!(rocrate["@graph"].as_array().unwrap().len() >= 3);
+    assert_eq!(
+        rocrate["@graph"][1]["codeRepository"],
+        "https://github.com/org/demorse"
+    );
 
     // Deterministic CycloneDX 1.6 SBOM (stackhands/attest-sbom format)
     let lock = r#"
@@ -1526,6 +1538,24 @@ checksum = "cafebabe"
     assert_eq!(sbom1["bomFormat"], "CycloneDX");
     assert_eq!(sbom1["specVersion"], "1.6");
     assert_eq!(sbom1["components"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        sbom1["components"][0]["hashes"],
+        json!([{ "alg": "SHA-256", "content": "deadbeef" }])
+    );
+    assert_eq!(
+        sbom1["components"][0]["externalReferences"][0]["url"],
+        "registry+https://github.com/rust-lang/crates.io-index"
+    );
+    let app = &sbom1["metadata"]["component"];
+    assert_eq!(
+        app["hashes"],
+        json!([{ "alg": "SHA-256", "content": "0000" }])
+    );
+    assert_eq!(
+        app["externalReferences"][0]["url"],
+        "https://github.com/TurtleTech-ehf/meerkat"
+    );
+    assert_eq!(app["properties"].as_array().unwrap().len(), 3);
 }
 
 #[test]

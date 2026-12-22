@@ -174,28 +174,24 @@ pub fn export_codemeta_json(
         "license": format!("https://spdx.org/licenses/{license_spdx}"),
     });
 
-    let map = obj.as_object_mut().unwrap();
     if !repo_url.is_empty() {
-        map.insert("codeRepository".into(), json!(repo_url));
-        map.insert("issueTracker".into(), json!(format!("{repo_url}/issues")));
+        obj["codeRepository"] = json!(repo_url);
+        obj["issueTracker"] = json!(format!("{repo_url}/issues"));
     }
     if !cfg.docs_url.is_empty() {
-        map.insert("url".into(), json!(cfg.docs_url));
+        obj["url"] = json!(cfg.docs_url);
     }
     if !cfg.output.author.is_empty() {
-        map.insert(
-            "author".into(),
-            json!([{ "@type": "Organization", "name": cfg.output.author }]),
-        );
+        obj["author"] = json!([{ "@type": "Organization", "name": cfg.output.author }]);
     }
     if !langs.is_empty() {
-        map.insert("programmingLanguage".into(), json!(langs));
+        obj["programmingLanguage"] = json!(langs);
     }
     if !identifiers.is_empty() {
-        map.insert("identifier".into(), json!(identifiers));
+        obj["identifier"] = json!(identifiers);
     }
     if !ref_pub.is_empty() {
-        map.insert("referencePublication".into(), json!(ref_pub));
+        obj["referencePublication"] = json!(ref_pub);
     }
 
     obj
@@ -328,18 +324,12 @@ pub fn export_rocrate_jsonld(snap: &StatsSnapshot, citations: Option<&CitationMa
         ]
     });
     if !repo_url.is_empty() {
-        root_dataset
-            .as_object_mut()
-            .unwrap()
-            .insert("codeRepository".into(), json!(repo_url));
+        root_dataset["codeRepository"] = json!(repo_url);
     }
     if let Some(ref gh) = snap.git_health
         && !gh.swhid.is_empty()
     {
-        root_dataset
-            .as_object_mut()
-            .unwrap()
-            .insert("identifier".into(), json!(gh.swhid));
+        root_dataset["identifier"] = json!(gh.swhid);
     }
 
     // Insert root dataset at index 1 (conventional RO-Crate order)
@@ -521,16 +511,10 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
                 "purl": purl,
             });
             if let Some(chk) = checksum {
-                comp.as_object_mut().unwrap().insert(
-                    "hashes".into(),
-                    json!([{ "alg": "SHA-256", "content": chk }]),
-                );
+                comp["hashes"] = json!([{ "alg": "SHA-256", "content": chk }]);
             }
             if let Some(src) = source {
-                comp.as_object_mut().unwrap().insert(
-                    "externalReferences".into(),
-                    json!([{ "type": "distribution", "url": src }]),
-                );
+                comp["externalReferences"] = json!([{ "type": "distribution", "url": src }]);
             }
             components.push(comp);
         }
@@ -556,22 +540,14 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
         "licenses": [{ "license": { "id": input.license } }],
     });
     if let Some(sha) = input.binary_sha256 {
-        main_comp.as_object_mut().unwrap().insert(
-            "hashes".into(),
-            json!([{ "alg": "SHA-256", "content": sha }]),
-        );
+        main_comp["hashes"] = json!([{ "alg": "SHA-256", "content": sha }]);
     }
     if !input.repo.is_empty() {
-        main_comp.as_object_mut().unwrap().insert(
-            "externalReferences".into(),
-            json!([{ "type": "vcs", "url": format!("https://github.com/{}", input.repo) }]),
-        );
+        main_comp["externalReferences"] =
+            json!([{ "type": "vcs", "url": format!("https://github.com/{}", input.repo) }]);
     }
     if !props.is_empty() {
-        main_comp
-            .as_object_mut()
-            .unwrap()
-            .insert("properties".into(), json!(props));
+        main_comp["properties"] = json!(props);
     }
 
     let mut tool_components = vec![json!({
