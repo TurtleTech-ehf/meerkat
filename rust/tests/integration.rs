@@ -1460,6 +1460,13 @@ format = "myst"
         swhid: "swh:1:snp:0123456789abcdef0123456789abcdef01234567".into(),
         ..Default::default()
     };
+    let archived = evaluate_fair4rs(root, None, Some(&gh_swh), "2026-12-14T03:00:00Z");
+    assert!(archived.checks[0].passed);
+    assert_eq!(
+        archived.checks[0].detail,
+        "Software Heritage SWHID (swh:1:snp:0123456789abcdef0123456789abcdef01234567)"
+    );
+
     let cff = export_citation_cff(&cfg, Some(&cite_manifest), Some(&gh_swh), "0.4.0");
     assert!(
         cff.contains("cff-version: 1.2.0")

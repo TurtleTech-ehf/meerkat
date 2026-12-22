@@ -321,17 +321,19 @@ pub fn evaluate_fair4rs(
     let has_doi = cfg
         .map(|c| !c.dois.is_empty() || !c.zenodo.is_empty())
         .unwrap_or(false);
-    let has_swhid = git_health.map(|g| !g.swhid.is_empty()).unwrap_or(false);
-    let pid_detail = match (has_doi, has_swhid) {
-        (true, true) => "DOI + Software Heritage SWHID present".into(),
-        (true, false) => "DOI configured in meerkat.toml / citations.toml".into(),
-        (false, true) => format!("Software Heritage SWHID ({})", git_health.unwrap().swhid),
-        (false, false) => "Add Zenodo/paper DOI or archive in Software Heritage".into(),
+    let swhid = git_health
+        .map(|g| g.swhid.as_str())
+        .filter(|swhid| !swhid.is_empty());
+    let pid_detail = match (has_doi, swhid) {
+        (true, Some(_)) => "DOI + Software Heritage SWHID present".into(),
+        (true, None) => "DOI configured in meerkat.toml / citations.toml".into(),
+        (false, Some(swhid)) => format!("Software Heritage SWHID ({swhid})"),
+        (false, None) => "Add Zenodo/paper DOI or archive in Software Heritage".into(),
     };
     checks.push(FairCheckItem {
         id: "FRSM-01".into(),
         label: "Persistent Identifier (DOI / SWHID)".into(),
-        passed: has_doi || has_swhid,
+        passed: has_doi || swhid.is_some(),
         detail: pid_detail,
     });
 
