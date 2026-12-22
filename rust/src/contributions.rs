@@ -128,6 +128,8 @@ fn prev_pkg_metrics(
         url: p.url.clone(),
         latest_version: p.latest_version.clone(),
         downloads: p.downloads,
+        // npm and CRAN rows show the last month as their downloads.
+        last_month: p.downloads,
         dependent_packages: p.dependent_packages,
         status: p.status,
         ..Default::default()
@@ -204,7 +206,7 @@ fn collect_attached_packages(
             name: pm.name,
             url: pm.url,
             latest_version: pm.latest_version,
-            downloads: pm.downloads.max(pm.last_month),
+            downloads: pm.last_month,
             dependent_packages: pm.dependent_packages,
             status: pm.status,
         });
@@ -221,7 +223,7 @@ fn collect_attached_packages(
             name: pm.name,
             url: pm.url,
             latest_version: pm.latest_version,
-            downloads: pm.downloads.max(pm.last_month),
+            downloads: pm.last_month,
             dependent_packages: pm.dependent_packages,
             status: pm.status,
         });
@@ -1321,6 +1323,34 @@ mod tests {
         let row = collect_widgets(&[with_package], &offline);
         assert_eq!((row.merged_prs, row.stars), (9, 30));
         assert_eq!((row.packages.len(), row.ecosystem_downloads), (0, 0));
+    }
+
+    #[test]
+    fn a_package_counted_by_the_month_can_go_down() {
+        let spec = ContributionSpec {
+            npm: vec!["widgets".into()],
+            cran: vec!["widgets".into()],
+            ..curated("acme/widgets")
+        };
+        let package = |registry: &str| UpstreamPackageReach {
+            registry: registry.into(),
+            name: "widgets".into(),
+            downloads: 90,
+            ..Default::default()
+        };
+        let before = UpstreamContribution {
+            packages: vec![package("npm"), package("CRAN")],
+            ..published("acme/widgets")
+        };
+        let downloads = |routes| {
+            let fetcher = Replies::new(routes);
+            let row = collect_upstream_contribution(&spec, "octocat", Some(&before), NOW, &fetcher);
+            row.packages.iter().map(|p| p.downloads).collect::<Vec<_>>()
+        };
+        let npm = ("api.npmjs.org/downloads", json!({ "downloads": 40 }));
+        let cran = ("cranlogs.r-pkg.org/downloads", json!([{ "downloads": 30 }]));
+        assert_eq!(downloads(vec![npm, cran]), [40, 30]);
+        assert_eq!(downloads(vec![]), [90, 90]);
     }
 
     #[test]
