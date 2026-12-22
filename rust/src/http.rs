@@ -148,8 +148,10 @@ pub trait HttpFetcher: Sync {
     }
 }
 
-/// Responses by URL and SHA-256 of the bearer token they were requested with.
-type ResponseCache = Arc<RwLock<HashMap<(String, Option<String>), Option<Vec<u8>>>>>;
+/// URL of a request and SHA-256 of the bearer token it was sent with.
+type CacheKey = (String, Option<String>);
+
+type ResponseCache = Arc<RwLock<HashMap<CacheKey, Option<Vec<u8>>>>>;
 
 #[derive(Clone)]
 pub struct UreqFetcher {
@@ -187,6 +189,16 @@ impl UreqFetcher {
     /// Number of entries currently memoized in the per-run response cache.
     pub fn cache_len(&self) -> usize {
         self.cache.read().map(|c| c.len()).unwrap_or(0)
+    }
+
+    /// Remember a response. A miss does not replace the body a parallel request got for its key.
+    fn memoize(&self, key: CacheKey, response: Option<Vec<u8>>) {
+        if let Ok(mut cache) = self.cache.write() {
+            let entry = cache.entry(key).or_default();
+            if response.is_some() {
+                *entry = response;
+            }
+        }
     }
 
     fn dispatch(
@@ -359,8 +371,8 @@ impl HttpFetcher for UreqFetcher {
             }
         }
 
-        if cacheable && let Ok(mut guard) = self.cache.write() {
-            guard.insert(cache_key, result.clone());
+        if cacheable {
+            self.memoize(cache_key, result.clone());
         }
         result
     }
@@ -625,6 +637,18 @@ mod tests {
         assert_eq!(fetcher.get_bytes(&throttled, Some("alpha")), None);
         let retried = fetcher.get_bytes(&throttled, Some("alpha"));
         assert_eq!(retried.unwrap(), b"allowed");
+    }
+
+    #[test]
+    fn a_late_miss_does_not_replace_a_memoized_body() {
+        let fetcher = UreqFetcher::with_timeout(2);
+        let url = "https://example.org/stats.json";
+        let key = || (url.to_string(), None);
+        fetcher.memoize(key(), None);
+        assert_eq!(fetcher.get_bytes(url, None), None);
+        fetcher.memoize(key(), Some(b"{}".to_vec()));
+        fetcher.memoize(key(), None);
+        assert_eq!(fetcher.get_bytes(url, None).unwrap(), b"{}");
     }
 
     #[test]
