@@ -50,7 +50,8 @@ Open the page under ``docs/orgmode/`` and check the totals against the JSON
 under ``docs/source/_static/``. To compare several projects, see :doc:`rollups`.
 
 To run the same command in GitHub Actions, add this step to a job that
-checks out the repository.
+checks out the repository. It writes the files named under ``[output]`` and
+commits nothing, so the job has to commit or deploy them afterwards.
 
 .. code-block:: yaml
 
