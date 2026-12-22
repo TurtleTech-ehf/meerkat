@@ -754,11 +754,11 @@ bibtex = """
     let errs = check_citations(&cfg, false, &MockFetcher::new());
     assert!(errs.is_empty(), "unexpected errors: {errs:?}");
 
-    let cpp = generate_cpp_header(&cfg, Some("eon::cite"));
+    let cpp = generate_cpp_header(&cfg, Some("eon::cite")).unwrap();
     assert!(cpp.contains("namespace eon::cite") && cpp.contains("GprDimer"));
     let rs = generate_rust_module(&cfg).unwrap();
     assert!(rs.contains("AtomicU64") && rs.contains("pub fn please_cite"));
-    let py = generate_python_module(&cfg);
+    let py = generate_python_module(&cfg).unwrap();
     assert!(py.contains("please_cite = cite") && py.contains("enable_atexit_citations"));
     let org = render_citing_page(&cfg, "org");
     assert!(org.contains("#+TITLE: Citing eOn"));

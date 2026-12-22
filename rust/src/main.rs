@@ -664,13 +664,13 @@ fn main() -> Result<()> {
                     } else {
                         Some(namespace.as_str())
                     };
-                    fs::write(&out, generate_cpp_header(&cfg, ns))?;
+                    fs::write(&out, generate_cpp_header(&cfg, ns)?)?;
                 }
                 CiteLang::Rust => {
                     fs::write(&out, generate_rust_module(&cfg)?)?;
                 }
                 CiteLang::Python => {
-                    fs::write(&out, generate_python_module(&cfg))?;
+                    fs::write(&out, generate_python_module(&cfg)?)?;
                 }
                 CiteLang::Capnp => {
                     fs::write(&out, encode_citations_packed(&cfg)?)?;
