@@ -656,3 +656,36 @@ def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
         {"total_count": 0, "items": [], "incomplete_results": True},
     ):
         assert kept(search(unfinished)) == ["acme/merges", "acme/reviews"], unfinished
+
+
+def test_an_interrupted_write_keeps_the_published_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = tmp_path / "contributions.toml"
+    manifest.write_text(
+        """schema_version = 2
+
+[contributor]
+handle = "octocat"
+
+[[contributions]]
+repo = "acme/widgets"
+
+[output]
+format = "json"
+json = "contributions.json"
+""",
+        encoding="utf-8",
+    )
+    cfg = load_contributions_config(manifest)
+    run_contributions(cfg, fetcher=Replies(), now_utc=BEFORE)
+    published = (tmp_path / "contributions.json").read_bytes()
+
+    def crash(*_: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.replace", crash)
+    with pytest.raises(OSError, match="disk full"):
+        run_contributions(cfg, fetcher=Replies(), now_utc=NOW)
+    assert (tmp_path / "contributions.json").read_bytes() == published
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["contributions.json", "contributions.toml"]

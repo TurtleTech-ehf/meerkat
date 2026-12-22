@@ -31,7 +31,7 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
-from meerkat.files import read_json_object
+from meerkat.files import atomic_write_text, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.svg import render_contributions_svg
 
@@ -997,11 +997,9 @@ def write_cv_outputs(snapshot: dict[str, Any], root_dir: Path, cv_cfg: CvOutputs
     for fmt, rel in targets:
         if rel is None:
             continue
-        abs_path = root_dir / rel
-        abs_path.parent.mkdir(parents=True, exist_ok=True)
-        abs_path.write_text(
+        atomic_write_text(
+            root_dir / rel,
             render_cv(snapshot, fmt, max_items=cv_cfg.max_items, min_prs=cv_cfg.min_prs),
-            encoding="utf-8",
         )
 
 
@@ -1054,20 +1052,15 @@ def run_contributions(
         "totals": totals,
     }
 
-    json_abs.parent.mkdir(parents=True, exist_ok=True)
-    json_abs.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(json_abs, json.dumps(snapshot, indent=2) + "\n")
 
     if cfg.svg_path is not None:
-        svg_abs = cfg.root_dir / cfg.svg_path
-        svg_abs.parent.mkdir(parents=True, exist_ok=True)
-        svg_abs.write_text(render_contributions_svg(snapshot), encoding="utf-8")
+        atomic_write_text(cfg.root_dir / cfg.svg_path, render_contributions_svg(snapshot))
 
     if cfg.page_path is not None and cfg.format != "json":
         from meerkat.render import render_contributions_page
 
-        page_abs = cfg.root_dir / cfg.page_path
-        page_abs.parent.mkdir(parents=True, exist_ok=True)
-        page_abs.write_text(render_contributions_page(cfg, snapshot), encoding="utf-8")
+        atomic_write_text(cfg.root_dir / cfg.page_path, render_contributions_page(cfg, snapshot))
 
     if cfg.cv is not None:
         write_cv_outputs(snapshot, cfg.root_dir, cfg.cv)
