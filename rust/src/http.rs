@@ -69,6 +69,14 @@ fn parse_remote_url(url: &str) -> Result<Uri, &'static str> {
     Ok(uri)
 }
 
+/// Whether `value` is one plain path segment, so that no server reads it as another route.
+pub fn is_path_segment(value: &str) -> bool {
+    !matches!(value, "" | "." | "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+}
+
 fn is_loopback(uri: &Uri) -> bool {
     uri.host().is_some_and(|host| {
         ["127.0.0.1", "[::1]", "localhost"]

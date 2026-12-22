@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::env;
 
 use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
-use crate::http::HttpFetcher;
+use crate::http::{HttpFetcher, is_path_segment};
 use crate::model::{
     AnticsBreakdownRow, AnticsMetrics, CitationField, CollectorStatus, GitHubMetrics,
     PackageMetrics, ScholarlyMetrics, ScholarlyWork, ZenodoRecord, saturating_sum,
@@ -46,6 +46,13 @@ pub(crate) fn github_token() -> Option<String> {
         .or_else(|_| env::var("GH_TOKEN"))
         .ok()
         .filter(|s| !s.is_empty())
+}
+
+/// Whether `repo` names one GitHub repository as `owner/name`. Anything else could lead a
+/// request that carries the token to another endpoint of the API.
+pub(crate) fn is_github_slug(repo: &str) -> bool {
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| is_path_segment(owner) && is_path_segment(name))
 }
 
 /// Enrich a PackageMetrics entry with downstream dependency impact via
@@ -98,7 +105,7 @@ pub fn enrich_downstream_impact(
 
 /// Query Software Heritage for the latest archived snapshot SWHID of a GitHub repo.
 pub fn collect_swhid(repo: &str, prev_swhid: &str, fetcher: &dyn HttpFetcher) -> String {
-    if repo.is_empty() {
+    if !is_github_slug(repo) {
         return prev_swhid.to_string();
     }
     let url = format!(
@@ -372,24 +379,23 @@ pub fn collect_github(
     fetcher: &dyn HttpFetcher,
 ) -> GitHubMetrics {
     let token = github_token();
-    let tok = token.as_deref();
-
+    let named = is_github_slug(repo);
+    if !named {
+        eprintln!("[warn] GitHub is not queried: {repo:?} is not an owner/name repository");
+    }
+    let fetch = |path: &str| {
+        if !named {
+            return None;
+        }
+        let url = format!("https://api.github.com/repos/{repo}{path}");
+        fetcher.get_json(&url, token.as_deref())
+    };
     let (meta, (releases, contributors)) = rayon::join(
-        || fetcher.get_json(&format!("https://api.github.com/repos/{repo}"), tok),
+        || fetch(""),
         || {
             rayon::join(
-                || {
-                    fetcher.get_json(
-                        &format!("https://api.github.com/repos/{repo}/releases?per_page=100"),
-                        tok,
-                    )
-                },
-                || {
-                    fetcher.get_json(
-                        &format!("https://api.github.com/repos/{repo}/contributors?per_page=100"),
-                        tok,
-                    )
-                },
+                || fetch("/releases?per_page=100"),
+                || fetch("/contributors?per_page=100"),
             )
         },
     );
@@ -916,6 +922,37 @@ mod tests {
             ..measured
         };
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn github_is_only_asked_about_owner_name_repositories() {
+        let replies = Replies::new(&[]);
+        for repo in [
+            "widgets",
+            "/widgets",
+            "../user/emails",
+            "acme/..",
+            "acme/../../user",
+            "acme/widgets/issues",
+            "acme/widgets?per_page=1",
+            "acme/widgets#",
+            "acme%2Fwidgets/issues",
+            "acme/wid gets",
+            "https://github.com/acme/widgets",
+        ] {
+            let out = collect_github(repo, None, NOW, &replies);
+            assert_eq!(out.status, CollectorStatus::Error, "{repo}");
+            let swhid = collect_swhid(repo, "swh:1:snp:kept", &replies);
+            assert_eq!(swhid, "swh:1:snp:kept", "{repo}");
+        }
+        assert_eq!(replies.asked.lock().unwrap().len(), 0);
+
+        collect_github("acme-inc/widgets.rs", None, NOW, &replies);
+        let asked = replies.asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        for url in asked.iter() {
+            assert!(url.starts_with("https://api.github.com/repos/acme-inc/widgets.rs"));
+        }
     }
 
     #[test]

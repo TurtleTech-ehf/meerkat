@@ -27,7 +27,7 @@ use std::path::Path;
 
 use crate::collectors::{
     collect_conda_forge, collect_cran, collect_crate, collect_npm, collect_pypi, github_token,
-    status_for, update, val_str, val_u64,
+    is_github_slug, status_for, update, val_str, val_u64,
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
@@ -230,6 +230,9 @@ fn fetch_contributor_rank(
     fetcher: &dyn HttpFetcher,
     out: &mut UpstreamContribution,
 ) -> bool {
+    if !is_github_slug(repo) {
+        return false;
+    }
     let contribs_api = format!("https://api.github.com/repos/{repo}/contributors?per_page=100");
     let Some(arr) = fetcher
         .get_json(&contribs_api, tok)
@@ -325,7 +328,7 @@ fn batch_fetch_github_graphql(
         let mut parts = Vec::with_capacity(chunk.len());
         let mut valid_indices = Vec::with_capacity(chunk.len());
         for (i, slug) in chunk.iter().enumerate() {
-            let Some((owner, name)) = slug.split_once('/') else {
+            let Some((owner, name)) = slug.split_once('/').filter(|_| is_github_slug(slug)) else {
                 continue;
             };
             let owner_lit = serde_json::to_string(owner).unwrap_or_default();
@@ -456,7 +459,12 @@ pub fn collect_upstream_contribution(
 
     let mut any_ok = false;
 
-    if spec.forge == "github" && !spec.repo.is_empty() && !handle.is_empty() {
+    if spec.forge == "github" && !spec.repo.is_empty() && !is_github_slug(&spec.repo) {
+        eprintln!(
+            "[warn] GitHub is not queried: {:?} is not an owner/name repository",
+            spec.repo
+        );
+    } else if spec.forge == "github" && !spec.repo.is_empty() && !handle.is_empty() {
         out.merged_prs_url = github_merged_prs_url(&spec.repo, handle);
         out.reviewed_prs_url = github_reviewed_prs_url(&spec.repo, handle);
 
@@ -1021,7 +1029,9 @@ pub fn run_contributions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
+    use std::sync::Mutex;
     use tempfile::TempDir;
 
     #[test]
@@ -1046,6 +1056,72 @@ mod tests {
             let prev = load_previous_contributions(&json_path, Some(&capnp_path));
             assert_eq!(prev, newer.contributions);
         }
+    }
+
+    /// Refuses every request and records its URL or its GraphQL query.
+    #[derive(Default)]
+    struct Offline(Mutex<Vec<String>>);
+
+    impl HttpFetcher for Offline {
+        fn get_json(&self, url: &str, _auth_bearer: Option<&str>) -> Option<Value> {
+            self.0.lock().unwrap().push(url.to_string());
+            None
+        }
+
+        fn get_bytes(&self, url: &str, _auth_bearer: Option<&str>) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().push(url.to_string());
+            None
+        }
+
+        fn post_json(&self, _url: &str, body: &Value, _auth: Option<&str>) -> Option<Value> {
+            self.0.lock().unwrap().push(body.to_string());
+            None
+        }
+    }
+
+    fn curated(repo: &str) -> ContributionSpec {
+        ContributionSpec {
+            name: repo.into(),
+            slug: repo.into(),
+            repo: repo.into(),
+            forge: "github".into(),
+            role: "contributor".into(),
+            area: String::new(),
+            note: String::new(),
+            since: String::new(),
+            url: String::new(),
+            highlights: Vec::new(),
+            crates: Vec::new(),
+            pypi: Vec::new(),
+            conda_forge: Vec::new(),
+            npm: Vec::new(),
+            cran: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn github_is_not_asked_about_a_repository_that_is_not_owner_name() {
+        let profile = ContributorProfile {
+            handle: "octocat".into(),
+            ..Default::default()
+        };
+        let collect = |repo: &str| {
+            let offline = Offline::default();
+            let (rows, _) = collect_contributions_batch(
+                &profile,
+                &[curated(repo)],
+                &DiscoveryConfig::default(),
+                &[],
+                "2026-12-15T06:00:00Z",
+                &offline,
+            );
+            assert_eq!(rows[0].status, CollectorStatus::Error, "{repo}");
+            offline.0.into_inner().unwrap()
+        };
+        for repo in ["../user", "acme/../../user", "acme/widgets is:private"] {
+            assert_eq!(collect(repo), Vec::<String>::new(), "{repo}");
+        }
+        assert!(!collect("acme/widgets").is_empty());
     }
 
     #[test]
