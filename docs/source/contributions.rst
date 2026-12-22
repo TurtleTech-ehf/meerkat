@@ -154,4 +154,6 @@ requests only. List it under ``exclude_repos`` to take it off the page.
 
 Use ``[cv] max_items = 15`` to keep generated LaTeX/Typst/Markdown CV snippets
 crisp while retaining the full verified project, PR, and review totals in the
-summary line and JSON/Cap'n Proto snapshot.
+summary line and JSON/Cap'n Proto snapshot. ``[cv] min_prs = 5`` leaves projects
+with fewer merged pull requests out of the CV files altogether, also out of
+their totals.

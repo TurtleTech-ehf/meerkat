@@ -22,6 +22,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -878,14 +879,17 @@ fn discover_projects(
     DiscoveredProjects { found: specs, kept }
 }
 
+/// Most merged pull requests first, then most reviews, most stars and the name.
+pub(crate) fn by_activity(a: &UpstreamContribution, b: &UpstreamContribution) -> Ordering {
+    b.merged_prs
+        .cmp(&a.merged_prs)
+        .then_with(|| b.reviewed_prs.cmp(&a.reviewed_prs))
+        .then_with(|| b.stars.cmp(&a.stars))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+}
+
 pub fn sort_contributions(items: &mut [UpstreamContribution]) {
-    items.sort_by(|a, b| {
-        b.merged_prs
-            .cmp(&a.merged_prs)
-            .then_with(|| b.reviewed_prs.cmp(&a.reviewed_prs))
-            .then_with(|| b.stars.cmp(&a.stars))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    items.sort_by(by_activity);
 }
 
 pub fn compute_contributions_totals(items: &[UpstreamContribution]) -> ContributionsTotals {
