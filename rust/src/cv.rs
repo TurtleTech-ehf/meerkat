@@ -630,9 +630,7 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
                 "type": "open-source",
             });
             if !c.since.is_empty() {
-                obj.as_object_mut()
-                    .unwrap()
-                    .insert("startDate".into(), json!(c.since));
+                obj["startDate"] = json!(c.since);
             }
             obj
         })
@@ -663,7 +661,7 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
         }
     });
 
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()) + "\n"
+    format!("{payload:#}\n")
 }
 
 pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> String {
@@ -941,6 +939,23 @@ mod tests {
             let text = render(format, 20, Some(1));
             assert!(text.contains(headline), "{format:?}: {text}");
         }
+    }
+
+    #[test]
+    fn a_resume_project_starts_only_when_the_year_is_known() {
+        let project = |since: &str, merged_prs| UpstreamContribution {
+            since: since.into(),
+            merged_prs,
+            ..Default::default()
+        };
+        let snap = ContributionsSnapshot {
+            contributions: vec![project("2021", 2), project("", 1)],
+            ..Default::default()
+        };
+        let text = render_cv(&snap, CvFormat::JsonResume, &CvRenderOptions::default());
+        let resume: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(resume["projects"][0]["startDate"], "2021");
+        assert_eq!(resume["projects"][1].get("startDate"), None);
     }
 
     #[test]
