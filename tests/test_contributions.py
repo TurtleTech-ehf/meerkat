@@ -273,6 +273,40 @@ def test_render_cv_invalid_format_raises() -> None:
         render_cv({"contributions": [], "totals": {}, "contributor": {}}, "docx")
 
 
+def test_cv_headlines_cover_the_projects_that_pass_the_filter() -> None:
+    def project(name: str, merged_prs: int, reviewed_prs: int, **fields: Any) -> dict[str, Any]:
+        no_links = dict.fromkeys(("repo_url", "merged_prs_url", "reviewed_prs_url"), "")
+        counts = {"merged_prs": merged_prs, "reviewed_prs": reviewed_prs, "stars": 0}
+        return {"name": name, "repo": name, "role": "maintainer"} | no_links | counts | fields
+
+    snapshot = {
+        "contributions": [
+            project("small", 10, 1),
+            project("medium", 20, 2),
+            project("large", 1000, 4),
+            project("unread", 5000, 9, status="error"),
+        ],
+        "totals": {"project_count": 4, "merged_prs": 6030, "reviewed_prs": 16},
+    }
+
+    prose = render_cv(snapshot, "prose", min_prs=50)
+    assert "Across 1 upstream projects" in prose
+    assert ": 1,000 merged pull requests authored and 4 peer reviews of" in prose
+    # The shown projects are the largest ones, and the total still covers the others.
+    latex = render_cv(snapshot, "latex", max_items=1)
+    assert r"\textbf{Total (3 projects; top 1 shown)} & & \textbf{1,030} & \textbf{7} & & \\" in latex
+    assert "large & Maintainer" in latex and "small" not in latex
+    assert r"\textbf{Total (1 projects)} & & \textbf{1,000} &" in render_cv(snapshot, "latex", min_prs=50)
+
+    for fmt, headline in (
+        ("org", "*1,020 merged PRs* authored and *6 peer reviews* of others' PRs across 2 upstream projects (top 1 listed below)."),
+        ("markdown", "across 2 upstream projects (top 1 listed below)."),
+        ("html", "<strong>6 peer reviews</strong> across 2 upstream projects."),
+    ):
+        text = render_cv(snapshot, fmt, max_items=1, min_prs=20)
+        assert headline in text, text
+
+
 def test_values_do_not_become_code_in_any_format() -> None:
     row = {
         "name": 'A"]|<b>\n#let x = 1',

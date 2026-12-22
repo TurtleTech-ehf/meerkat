@@ -135,6 +135,16 @@ def table_row(page: Markup, row: dict[str, Any], reach: str) -> str:
     )
 
 
+def _by_activity(row: dict[str, Any]) -> tuple[int, int, int, str]:
+    """Sort key: the most merged pull requests first, then reviews, stars and the name."""
+    return (
+        -int(row["merged_prs"]),
+        -int(row["reviewed_prs"]),
+        -int(row["stars"]),
+        str(row["name"]).casefold(),
+    )
+
+
 def passes_discovery_threshold(
     merged_prs: int,
     reviewed_prs: int,
@@ -677,14 +687,7 @@ def collect_upstream_contributions(
         for row in discovered_rows
         if passes_discovery_threshold(row["merged_prs"], row["reviewed_prs"], disc)
     ]
-    discovered_rows.sort(
-        key=lambda r: (
-            -int(r["merged_prs"]),
-            -int(r["reviewed_prs"]),
-            -int(r["stars"]),
-            str(r["name"]).casefold(),
-        )
-    )
+    discovered_rows.sort(key=_by_activity)
     if disc.max_discovered > 0 and len(discovered_rows) > disc.max_discovered:
         discovered_rows = discovered_rows[: disc.max_discovered]
 
@@ -693,15 +696,7 @@ def collect_upstream_contributions(
         if row["repo"] in found:
             _update_contributor_rank(row, handle, headers, fetcher)
 
-    rows = [*curated_rows, *discovered_rows]
-    rows.sort(
-        key=lambda r: (
-            -int(r["merged_prs"]),
-            -int(r["reviewed_prs"]),
-            -int(r["stars"]),
-            str(r["name"]).casefold(),
-        )
-    )
+    rows = sorted([*curated_rows, *discovered_rows], key=_by_activity)
 
     totals = {
         "project_count": len(rows),
@@ -716,17 +711,39 @@ def collect_upstream_contributions(
     return rows, totals
 
 
-def _filter_rows(
-    snapshot: dict[str, Any], max_items: int | None = None, min_prs: int = 0
-) -> list[dict[str, Any]]:
-    rows = [
-        c
-        for c in snapshot.get("contributions", [])
-        if c.get("status") != "error" and int(c.get("merged_prs", 0)) >= min_prs
+class _Selection(NamedTuple):
+    """The projects of a CV and the numbers of its headline."""
+
+    # The projects to show, those with the most merged pull requests first.
+    rows: list[dict[str, Any]]
+    # These count every project with enough merged pull requests, shown or not.
+    project_count: int
+    merged_prs: int
+    reviewed_prs: int
+
+    @property
+    def truncated(self) -> bool:
+        return len(self.rows) < self.project_count
+
+    def scope_note(self) -> str:
+        """What the numbers of an Org or Markdown page cover."""
+        note = f"{self.project_count} upstream projects"
+        return f"{note} (top {len(self.rows)} listed below)" if self.truncated else note
+
+
+def _select(snapshot: dict[str, Any], max_items: int | None, min_prs: int) -> _Selection:
+    passing = [
+        row
+        for row in snapshot.get("contributions", [])
+        if row.get("status") != "error" and int(row["merged_prs"]) >= min_prs
     ]
-    if max_items is not None:
-        rows = rows[:max_items]
-    return rows
+    passing.sort(key=_by_activity)
+    return _Selection(
+        rows=passing if max_items is None else passing[:max_items],
+        project_count=len(passing),
+        merged_prs=sum(int(row["merged_prs"]) for row in passing),
+        reviewed_prs=sum(int(row["reviewed_prs"]) for row in passing),
+    )
 
 
 def _latex_link(text: str, url: str) -> str:
@@ -762,10 +779,8 @@ def render_cv(
     min_prs: int = 0,
 ) -> str:
     """Render a ContributionsSnapshot in any CV/resume format."""
-    rows = _filter_rows(snapshot, max_items=max_items, min_prs=min_prs)
-    tot = snapshot.get("totals", {})
-    full_count = max(int(tot.get("project_count", 0)), len(rows))
-    truncated = len(rows) < full_count
+    cv = _select(snapshot, max_items, min_prs)
+    rows = cv.rows
     prof = snapshot.get("contributor", {})
     updated = one_line(str(snapshot.get("updated_utc", ""))[:10])
     handle = str(prof.get("handle", ""))
@@ -807,9 +822,9 @@ def render_cv(
             clauses.append("contribute to " + ", ".join(contrib))
         body = "; ".join(clauses) + "." if clauses else ""
         summary = (
-            f"{body} Across {full_count} upstream projects (verified {updated} UTC): "
-            f"{int(tot.get('merged_prs', 0)):,} merged pull requests authored and "
-            f"{int(tot.get('reviewed_prs', 0)):,} peer reviews of other contributors' pull requests."
+            f"{body} Across {cv.project_count} upstream projects (verified {updated} UTC): "
+            f"{cv.merged_prs:,} merged pull requests authored and "
+            f"{cv.reviewed_prs:,} peer reviews of other contributors' pull requests."
         )
         return one_line(summary) + "\n"
 
@@ -829,16 +844,15 @@ def render_cv(
                 f"{int(c['stars']):,} & {latex(_reach_note(c))} \\\\"
             )
         total_lbl = (
-            f"Total ({full_count} projects; top {len(rows)} shown)"
-            if truncated
-            else f"Total ({len(rows)} projects)"
+            f"Total ({cv.project_count} projects; top {len(rows)} shown)"
+            if cv.truncated
+            else f"Total ({cv.project_count} projects)"
         )
         lines.extend(
             [
                 "\\hline",
                 f"\\textbf{{{total_lbl}}} & & "
-                f"\\textbf{{{int(tot.get('merged_prs', 0)):,}}} & "
-                f"\\textbf{{{int(tot.get('reviewed_prs', 0)):,}}} & & \\\\",
+                f"\\textbf{{{cv.merged_prs:,}}} & \\textbf{{{cv.reviewed_prs:,}}} & & \\\\",
                 "\\hline",
                 "\\end{tabular}",
                 "",
@@ -878,17 +892,12 @@ def render_cv(
 
     if fmt == "org":
         page = Markup.ORG
-        scope_note = (
-            f"{full_count} upstream projects (top {len(rows)} listed below)"
-            if truncated
-            else f"{len(rows)} upstream projects"
-        )
         lines = [
             f"* {one_line(title)}",
             "",
             f"Verified GitHub activity for {page.code(f'@{handle}')} as of *{page.text(updated)} UTC*: "
-            f"*{int(tot.get('merged_prs', 0)):,} merged PRs* authored and "
-            f"*{int(tot.get('reviewed_prs', 0)):,} peer reviews* of others' PRs across {scope_note}.",
+            f"*{cv.merged_prs:,} merged PRs* authored and "
+            f"*{cv.reviewed_prs:,} peer reviews* of others' PRs across {cv.scope_note()}.",
             "",
             "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
             "|---------+------+------------+------------------+---------------+---------------|",
@@ -899,17 +908,12 @@ def render_cv(
 
     if fmt == "markdown":
         page = Markup.MARKDOWN
-        scope_note = (
-            f"{full_count} upstream projects (top {len(rows)} listed below)"
-            if truncated
-            else f"{len(rows)} upstream projects"
-        )
         lines = [
             f"## {one_line(title)}",
             "",
             f"Verified GitHub activity for {page.code(f'@{handle}')} as of **{page.text(updated)} UTC**: "
-            f"**{int(tot.get('merged_prs', 0)):,} merged PRs** authored and "
-            f"**{int(tot.get('reviewed_prs', 0)):,} peer reviews** of others' PRs across {scope_note}.",
+            f"**{cv.merged_prs:,} merged PRs** authored and "
+            f"**{cv.reviewed_prs:,} peer reviews** of others' PRs across {cv.scope_note()}.",
             "",
             "| Project | Role | Merged PRs | Reviews (Others) | Project Stars | Reach / Notes |",
             "|---|---|---:|---:|---:|---|",
@@ -996,8 +1000,8 @@ def render_cv(
             "</style></head><body>"
             f"<h1>{html(title)}</h1>"
             f"<p>Verified GitHub activity for <strong>@{html(handle)}</strong> ({html(updated)} UTC): "
-            f"<strong>{int(tot.get('merged_prs', 0)):,} merged PRs</strong> authored and "
-            f"<strong>{int(tot.get('reviewed_prs', 0)):,} peer reviews</strong> across {full_count} upstream projects.</p>"
+            f"<strong>{cv.merged_prs:,} merged PRs</strong> authored and "
+            f"<strong>{cv.reviewed_prs:,} peer reviews</strong> across {cv.project_count} upstream projects.</p>"
             "<table><thead><tr><th>Project</th><th>Role</th><th class=\"num\">Merged PRs</th>"
             "<th class=\"num\">Reviews</th><th class=\"num\">Stars</th><th>Reach</th></tr></thead>"
             f"<tbody>{''.join(rows_html)}</tbody></table>"
