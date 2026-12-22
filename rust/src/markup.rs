@@ -168,6 +168,42 @@ pub(crate) fn html(text: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
+/// `text` inside a LaTeX document.
+pub(crate) fn latex(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in one_line(text).chars() {
+        match c {
+            '\\' => out.push_str(r"\textbackslash{}"),
+            '~' => out.push_str(r"\textasciitilde{}"),
+            '^' => out.push_str(r"\textasciicircum{}"),
+            '&' | '%' | '$' | '#' | '_' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The address of a LaTeX link. A bare `%` or `#` works in `\href`, but not in the argument of
+/// another macro, where a percent sign hides the rest of the line.
+pub(crate) fn latex_url(url: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in link_target(url)?.chars() {
+        if "%#&_$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
+/// `text` inside a quoted string of Typst.
+pub(crate) fn typst(text: &str) -> String {
+    one_line(text).replace('\\', r"\\").replace('"', "\\\"")
+}
+
 fn is_plain(c: char, inert: &str) -> bool {
     !c.is_ascii() || c.is_ascii_alphanumeric() || PLAIN.contains(c) || inert.contains(c)
 }
@@ -367,5 +403,15 @@ mod tests {
             html("<a href='x'>\n\"&"),
             "&lt;a href=&#x27;x&#x27;&gt; &quot;&amp;"
         );
+        assert_eq!(
+            latex("50% \\x{a}_b\n\nc~^"),
+            r"50\% \textbackslash{}x\{a\}\_b c\textasciitilde{}\textasciicircum{}"
+        );
+        assert_eq!(
+            latex_url("https://example.org/a_b?q=is%3Apr&x=1#c}").as_deref(),
+            Some(r"https://example.org/a\_b?q=is\%3Apr\&x=1\#c\%7D")
+        );
+        assert_eq!(latex_url("javascript:alert(1)"), None);
+        assert_eq!(typst("a\"\n#b\\"), r#"a\" #b\\"#);
     }
 }
