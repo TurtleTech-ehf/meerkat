@@ -3,6 +3,7 @@
 use chrono::Utc;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tokei::{Config as TokeiConfig, Languages};
@@ -101,15 +102,22 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The lowercased start of a license file, where the license is named. A checkout can keep
+/// anything under that name, so a device or pipe is skipped and a long file is not read whole.
+fn license_head(path: &Path) -> Option<String> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut start = Vec::new();
+    let mut file = fs::File::open(path).ok()?.take(4096);
+    file.read_to_end(&mut start).ok()?;
+    let text = String::from_utf8_lossy(&start);
+    Some(text.chars().take(1200).collect::<String>().to_lowercase())
+}
+
 fn detect_license(root_dir: &Path) -> String {
     for candidate in ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"] {
-        let p = root_dir.join(candidate);
-        if let Ok(content) = fs::read_to_string(&p) {
-            let head = content
-                .chars()
-                .take(1200)
-                .collect::<String>()
-                .to_lowercase();
+        if let Some(head) = license_head(&root_dir.join(candidate)) {
             if head.contains("mit license")
                 || head.contains("permission is hereby granted, free of charge")
             {
@@ -253,4 +261,28 @@ pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
         has_ci,
         swhid: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_license_is_recognised_from_its_start_alone() {
+        let dir = TempDir::new().unwrap();
+        let mut text = b"MIT License\n".to_vec();
+        text.resize(1 << 20, 0xff);
+        fs::write(dir.path().join("LICENSE"), text).unwrap();
+        assert_eq!(detect_license(dir.path()), "MIT");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_license_has_to_be_a_regular_file() {
+        let dir = TempDir::new().unwrap();
+        std::os::unix::fs::symlink("/dev/null", dir.path().join("LICENSE")).unwrap();
+        fs::write(dir.path().join("COPYING"), "BSD 2-Clause License").unwrap();
+        assert_eq!(detect_license(dir.path()), "BSD-2-Clause");
+    }
 }
