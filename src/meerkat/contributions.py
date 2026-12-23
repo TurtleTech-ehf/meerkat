@@ -669,10 +669,17 @@ def _row_from_graphql(
     return _ok(row, now, True, prev)
 
 
+def _row_key(forge: str, name: str) -> str:
+    """Two forges can have a repository of the same name."""
+    return name.lower() if forge == "github" else f"{forge}:{name.lower()}"
+
+
 def contribution_rows(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """The rows of a published snapshot or rollup, by repository or, without one, by slug."""
     return {
-        str(row.get("repo") or row.get("slug") or "").lower(): row
+        _row_key(
+            str(row.get("forge") or "github"), str(row.get("repo") or row.get("slug") or "")
+        ): row
         for row in _tables(_table(document).get("contributions"))
     }
 
@@ -698,14 +705,18 @@ def collect_upstream_contributions(
     def published(spec: ContributionSpec) -> dict[str, Any]:
         # A slug decides only for a row without a repository. Two repositories under one slug are
         # two projects, and one must not inherit the numbers of the other.
-        by_slug = earlier.get(spec.slug.lower(), {})
-        return earlier.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
+        if spec.repo and (row := earlier.get(_row_key(spec.forge, spec.repo))):
+            return row
+        by_slug = earlier.get(_row_key(spec.forge, spec.slug), {})
+        address = by_slug.get("repo_url")
+        same_place = not spec.url or not address or address == spec.url
+        return by_slug if same_place and not by_slug.get("repo") else {}
 
     effective_poster: JsonPoster | None = poster
     if effective_poster is None and fetcher is fetch_json and "Authorization" in headers:
         effective_poster = post_json
 
-    curated_repos = {s.repo.lower() for s in specs if s.repo}
+    curated_repos = {s.repo.lower() for s in specs if s.repo and s.forge == "github"}
     discovered: list[ContributionSpec] = []
     kept: list[ContributionSpec] = []
     if disc.enabled and handle:

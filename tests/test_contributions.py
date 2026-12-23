@@ -653,6 +653,21 @@ def test_a_row_takes_over_only_what_belongs_to_it() -> None:
     assert _pick(row, "merged_prs", "stars", "packages", "ecosystem_downloads") == (9, 30, [], 0)
 
 
+def test_a_repository_of_the_same_name_on_another_forge_is_another_project() -> None:
+    crates = ("widgets",)
+    lab = replace(WIDGETS, forge="gitlab", url="https://gitlab.com/acme/widgets", crates=crates)
+    published = {"registry": "crates.io", "name": "widgets", "downloads": 90, "status": "ok"}
+    on_lab = _published("acme/widgets", forge="gitlab", merged_prs=0, packages=[published])
+    on_github = _published("acme/widgets")
+
+    for earlier in ((on_lab, on_github), (on_github, on_lab)):
+        rows = {row["forge"]: row for row in _collect(Replies(), *earlier, specs=(WIDGETS, lab))}
+        assert _pick(rows["github"], "merged_prs", "ecosystem_downloads") == (9, 0)
+        assert _pick(rows["gitlab"], "merged_prs", "ecosystem_downloads") == (0, 90)
+    (row,) = _collect(Replies(), on_github, specs=(lab,))
+    assert _pick(row, "status", "merged_prs") == ("error", 0)
+
+
 def test_a_package_row_follows_its_registry_and_survives_an_outage() -> None:
     spec = replace(WIDGETS, crates=("widgets",), npm=("widgets",), cran=("widgets",))
     before = _published(

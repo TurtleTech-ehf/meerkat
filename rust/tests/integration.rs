@@ -2308,3 +2308,93 @@ fn an_incomplete_run_ends_with_its_own_exit_code() {
     assert_eq!(code, Some(3), "{said}");
     assert!(said.contains("Demo (no figures so far)"), "{said}");
 }
+
+#[test]
+fn projects_with_the_same_slug_keep_their_own_figures() {
+    let dir = TempDir::new().unwrap();
+    let project = |name: &str, address: &str, repo: &str| {
+        let repo = if repo.is_empty() {
+            String::new()
+        } else {
+            format!("repo_url = 'https://{repo}'\n")
+        };
+        format!(
+            "[[projects]]\nname = '{name}'\nslug = 'widgets'\n{repo}\
+             stats_json_url = 'https://{address}/stats.json'\n"
+        )
+    };
+    let run =
+        |fetcher: &MockFetcher, projects: &[&String], local: Option<&HashMap<String, PathBuf>>| {
+            let list: String = projects.iter().map(|project| project.as_str()).collect();
+            let manifest = dir.path().join("rollup.toml");
+            let head = "[rollup]\ntitle = 'All'\n[output]\nformat = 'json'\njson = 'rollup.json'\n";
+            fs::write(&manifest, format!("{head}{list}")).unwrap();
+            let cfg = load_rollup_config(&manifest).unwrap();
+            let rollup = run_rollup(&cfg, fetcher, None, local).unwrap();
+            rollup
+                .projects
+                .iter()
+                .map(|row| (row.status.as_str(), row.all_downloads))
+                .collect::<Vec<_>>()
+        };
+
+    let acme = project("Acme", "acme.example", "github.com/acme/widgets");
+    let other = project("Other", "other.example", "github.com/other/widgets");
+    let lab = project("Lab", "lab.example", "gitlab.com/acme/widgets");
+    let plain = project("Plain", "plain.example", "");
+    let mut everybody = MockFetcher::new();
+    for (name, count) in [("acme", 1), ("other", 20), ("lab", 300), ("plain", 4000)] {
+        let report = json!({"totals": {"all_downloads": count}});
+        everybody = everybody.with_json(&format!("{name}.example"), report);
+    }
+    let nobody = MockFetcher::new();
+    assert_eq!(
+        run(&everybody, &[&acme, &other, &lab, &plain], None),
+        [("ok", 1), ("ok", 20), ("ok", 300), ("ok", 4000)]
+    );
+    assert_eq!(
+        run(&nobody, &[&plain, &lab, &other, &acme], None),
+        [
+            ("cached", 4000),
+            ("cached", 300),
+            ("cached", 20),
+            ("cached", 1)
+        ]
+    );
+    // A project that is new under a known slug has no figures yet
+    let new = project("New", "new.example", "github.com/new/widgets");
+    assert_eq!(
+        run(&nobody, &[&new, &acme], None),
+        [("error", 0), ("cached", 1)]
+    );
+    // The report moved, and the repository tells whose it is
+    let moved = project("Acme", "moved.example", "www.github.com/Acme/widgets.git");
+    assert_eq!(
+        run(&nobody, &[&moved, &new], None),
+        [("cached", 1), ("error", 0)]
+    );
+    // One repository can hold several projects, and then it tells nothing
+    let part = project("Part", "part.example", "github.com/acme/widgets");
+    assert_eq!(
+        run(&nobody, &[&moved, &part], None),
+        [("cached", 1), ("error", 0)]
+    );
+
+    let report = json!({"totals": {"all_downloads": 7}});
+    let file = dir.path().join("local.json");
+    fs::write(&file, report.to_string()).unwrap();
+    let by_slug = HashMap::from([("widgets".to_string(), file.clone())]);
+    assert_eq!(
+        run(&nobody, &[&other, &new], Some(&by_slug)),
+        [("error", 0), ("error", 0)]
+    );
+    assert_eq!(run(&nobody, &[&other], Some(&by_slug)), [("ok", 7)]);
+    for copy in ["rollup.json", "rollup.capnp.bin"] {
+        fs::remove_file(dir.path().join(copy)).unwrap();
+    }
+    let by_repo = HashMap::from([("github.com/new/widgets".to_string(), file)]);
+    assert_eq!(
+        run(&nobody, &[&other, &new], Some(&by_repo)),
+        [("error", 0), ("ok", 7)]
+    );
+}

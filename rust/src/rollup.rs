@@ -42,10 +42,65 @@ fn report_from_capnp(bytes: &[u8]) -> Option<StatsSnapshot> {
         .filter(|report| !report.project.slug.is_empty() && !report.updated_utc.is_empty())
 }
 
+/// Host, owner and name of the repository behind an address, all in lowercase.
+fn repository(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let address = url.split_once("://")?.1;
+    let address = address.split(['?', '#']).next()?;
+    let mut parts = address.split('/').filter(|part| !part.is_empty());
+    let host = parts.next()?.trim_start_matches("www.").to_string();
+    // Other forges nest groups, and put their own pages behind a dash.
+    let depth = if host == "github.com" { 2 } else { usize::MAX };
+    let path: Vec<&str> = parts.take(depth).take_while(|&part| part != "-").collect();
+    if path.len() < 2 {
+        return None;
+    }
+    let path = path.join("/");
+    Some(format!("{host}/{}", path.trim_end_matches(".git")))
+}
+
+/// The row an earlier run published for a project.
+///
+/// Slugs are short names that two projects can share, so they decide nothing here. The address of
+/// the report does, or the repository when it holds this project alone.
+fn last_row<'a>(
+    pref: &RollupProjectRef,
+    projects: &[RollupProjectRef],
+    rows: &'a [RollupProject],
+) -> Option<&'a RollupProject> {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.stats_json_url == pref.stats_json_url)
+    {
+        return Some(row);
+    }
+    let repo = repository(&pref.repo_url)?;
+    let same = |url: &str| repository(url).as_deref() == Some(repo.as_str());
+    let mut candidates = rows.iter().filter(|row| same(&row.repo_url));
+    let row = candidates.next()?;
+    let shared = candidates.next().is_some()
+        || projects.iter().filter(|p| same(&p.repo_url)).count() > 1
+        || projects
+            .iter()
+            .any(|p| p.stats_json_url == row.stats_json_url);
+    (!shared).then_some(row)
+}
+
+/// The local report of a project: by its repository, or by its slug when no other project has it.
+fn local_report<'a>(
+    pref: &RollupProjectRef,
+    projects: &[RollupProjectRef],
+    local_map: &'a HashMap<String, PathBuf>,
+) -> Option<&'a PathBuf> {
+    let by_repository = repository(&pref.repo_url).and_then(|repo| local_map.get(&repo));
+    let same_slug = projects.iter().filter(|p| p.slug == pref.slug).count();
+    by_repository.or_else(|| local_map.get(&pref.slug).filter(|_| same_slug == 1))
+}
+
 fn fetch_project_snapshot(
     pref: &RollupProjectRef,
     fetcher: &dyn HttpFetcher,
-    local_map: Option<&HashMap<String, PathBuf>>,
+    local: Option<&PathBuf>,
 ) -> Option<StatsSnapshot> {
     // Prefer Cap'n Proto packed binary when configured, falling back to JSON
     if !pref.stats_capnp_url.is_empty()
@@ -59,7 +114,7 @@ fn fetch_project_snapshot(
     {
         return Some(report);
     }
-    let bytes = fs::read(local_map?.get(&pref.slug)?).ok()?;
+    let bytes = fs::read(local?).ok()?;
     report_from_capnp(&bytes).or_else(|| report_from_json(serde_json::from_slice(&bytes).ok()?))
 }
 
@@ -226,18 +281,15 @@ pub fn update_rollup(
         |rollup| rollup.updated_utc.as_str(),
     );
     let previous = previous.unwrap_or_default();
-    let last_rows: HashMap<&str, &RollupProject> = previous
-        .projects
-        .iter()
-        .map(|row| (row.slug.as_str(), row))
-        .collect();
 
     let rows: Vec<RollupProject> = cfg
         .projects
         .par_iter()
         .map(|pref| {
-            let report = fetch_project_snapshot(pref, fetcher, local_map);
-            project_row(pref, report, last_rows.get(pref.slug.as_str()).copied())
+            let local = local_map.and_then(|map| local_report(pref, &cfg.projects, map));
+            let report = fetch_project_snapshot(pref, fetcher, local);
+            let last = last_row(pref, &cfg.projects, &previous.projects);
+            project_row(pref, report, last)
         })
         .collect();
     let totals = rollup_totals(&rows);
@@ -309,4 +361,31 @@ pub fn update_rollup(
         document: rollup,
         gaps: missing,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_is_known_by_host_owner_and_name() {
+        for url in [
+            "https://github.com/Acme/Widgets",
+            "https://www.github.com/acme/widgets.git",
+            "http://github.com/acme/widgets/tree/main?tab=readme#top",
+        ] {
+            assert_eq!(
+                repository(url).as_deref(),
+                Some("github.com/acme/widgets"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            repository("https://gitlab.com/acme/tools/widgets/-/issues").as_deref(),
+            Some("gitlab.com/acme/tools/widgets")
+        );
+        for url in ["", "acme/widgets", "https://github.com/acme", "https://"] {
+            assert_eq!(repository(url), None, "{url}");
+        }
+    }
 }

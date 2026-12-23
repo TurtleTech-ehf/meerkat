@@ -158,7 +158,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rollup.add_argument(
         "--local-map",
         default="",
-        help="Optional JSON file mapping project slug -> local stats.json fallback path",
+        help="JSON file with the local stats.json of a project under its repository "
+        "(github.com/owner/name), or under its slug when no other project has that slug",
     )
     p_rollup.set_defaults(func=_cmd_rollup)
 

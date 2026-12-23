@@ -103,6 +103,8 @@ enum Commands {
     Rollup {
         #[arg(long)]
         manifest: PathBuf,
+        /// JSON file with the local report of a project under its repository
+        /// (`github.com/owner/name`), or under its slug when no other project has that slug.
         #[arg(long)]
         local_map: Option<PathBuf>,
     },

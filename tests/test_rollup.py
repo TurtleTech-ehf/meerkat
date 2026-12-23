@@ -239,6 +239,7 @@ def _published(slug: str, downloads: int, stars: int, citations: int) -> dict[st
     return {
         "name": slug.title(),
         "slug": slug,
+        "stats_json_url": f"https://example.org/{slug}.json",
         "status": "ok",
         "all_downloads": downloads,
         "stars": stars,
@@ -331,3 +332,55 @@ def test_rollup_falls_back_to_local_reports(tmp_path: Path) -> None:
     report = run_rollup(cfg, Replies(("alpha.json", {})), NOW, local_map=local)
     assert _statuses(report) == ["ok", "error", "error"]
     assert report["totals"]["all_downloads"] == 300
+
+
+def test_projects_with_the_same_slug_keep_their_own_figures(tmp_path: Path) -> None:
+    def project(name: str, address: str, extra: str = "") -> str:
+        return (
+            f'[[projects]]\nname = "{name}"\nslug = "widgets"\n{extra}'
+            f'stats_json_url = "https://{address}/stats.json"\n'
+        )
+
+    def repo(address: str) -> str:
+        return f'repo_url = "https://{address}"\n'
+
+    head = '[rollup]\ntitle = "Portfolio"\n[output]\nformat = "json"\njson = "rollup.json"\n'
+    manifest = tmp_path / "rollup.toml"
+
+    def run(replies: Replies, *projects: str, local: Any = None) -> list[tuple[str, int]]:
+        manifest.write_text(head + "".join(projects), encoding="utf-8")
+        report = run_rollup(load_rollup_config(manifest), replies, NOW, local_map=local)
+        return [(row["status"], row["all_downloads"]) for row in report["projects"]]
+
+    acme = project("Acme", "acme.example", repo("github.com/acme/widgets"))
+    other = project("Other", "other.example", repo("github.com/other/widgets"))
+    lab = project("Lab", "lab.example", repo("gitlab.com/acme/widgets"))
+    plain = project("Plain", "plain.example")
+    names = ("acme", "other", "lab", "plain")
+    everybody = Replies(
+        *(
+            (f"{name}.example", {"totals": {"all_downloads": count}})
+            for name, count in zip(names, (1, 20, 300, 4000))
+        )
+    )
+    measured = run(everybody, acme, other, lab, plain)
+    assert measured == [("ok", 1), ("ok", 20), ("ok", 300), ("ok", 4000)]
+    kept = run(Replies(), plain, lab, other, acme)
+    assert kept == [("cached", 4000), ("cached", 300), ("cached", 20), ("cached", 1)]
+    # A project that is new under a known slug has no figures yet.
+    new = project("New", "new.example", repo("github.com/new/widgets"))
+    assert run(Replies(), new, acme) == [("error", 0), ("cached", 1)]
+    # The report moved, and the repository tells whose it is.
+    moved = project("Acme", "moved.example", repo("www.github.com/Acme/widgets.git"))
+    assert run(Replies(), moved, new) == [("cached", 1), ("error", 0)]
+    # One repository can hold several projects, and then it tells nothing.
+    part = project("Part", "part.example", repo("github.com/acme/widgets"))
+    assert run(Replies(), moved, part) == [("cached", 1), ("error", 0)]
+
+    (tmp_path / "local.json").write_text('{"totals": {"all_downloads": 7}}', encoding="utf-8")
+    local = {"widgets": tmp_path / "local.json"}
+    assert run(Replies(), other, new, local=local) == [("error", 0), ("error", 0)]
+    assert run(Replies(), other, local=local) == [("ok", 7)]
+    by_repo = {"github.com/new/widgets": tmp_path / "local.json"}
+    (tmp_path / "rollup.json").unlink()
+    assert run(Replies(), other, new, local=by_repo) == [("error", 0), ("ok", 7)]

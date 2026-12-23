@@ -1036,28 +1036,27 @@ pub(crate) fn collect_batch(
     let token = github_token();
     let tok = token.as_deref();
 
-    let prev_by_repo: HashMap<String, &UpstreamContribution> = prev_items
-        .iter()
-        .filter(|c| !c.repo.is_empty())
-        .map(|c| (c.repo.to_lowercase(), c))
-        .collect();
-    let prev_by_slug: HashMap<String, &UpstreamContribution> = prev_items
-        .iter()
-        .map(|c| (c.slug.to_lowercase(), c))
-        .collect();
     // The slug decides only when a repository is missing. Two different repositories under one
-    // slug are two projects, and one must not inherit the numbers of the other.
+    // slug are two projects, and so are two of the same name on different forges. One must not
+    // inherit the numbers of the other.
     let previous = |spec: &ContributionSpec| {
-        let by_repo = prev_by_repo.get(&spec.repo.to_lowercase());
-        by_repo.copied().or_else(|| {
-            let by_slug = prev_by_slug.get(&spec.slug.to_lowercase()).copied();
-            by_slug.filter(|c| c.repo.is_empty() || spec.repo.is_empty())
-        })
+        let mut rows = prev_items
+            .iter()
+            .filter(|c| c.forge.is_empty() || c.forge == spec.forge);
+        rows.clone()
+            .find(|c| !c.repo.is_empty() && c.repo.eq_ignore_ascii_case(&spec.repo))
+            .or_else(|| {
+                rows.find(|c| {
+                    c.slug.eq_ignore_ascii_case(&spec.slug)
+                        && (c.repo.is_empty() || spec.repo.is_empty())
+                        && (spec.url.is_empty() || c.repo_url.is_empty() || c.repo_url == spec.url)
+                })
+            })
     };
 
     let curated_repos: HashSet<String> = specs
         .iter()
-        .filter(|s| !s.repo.is_empty())
+        .filter(|s| s.forge == "github" && !s.repo.is_empty())
         .map(|s| s.repo.to_lowercase())
         .collect();
 
@@ -1640,6 +1639,51 @@ mod tests {
         let row = collect_widgets(&[with_package], &offline);
         assert_eq!((row.merged_prs, row.stars), (9, 30));
         assert_eq!((row.packages.len(), row.ecosystem_downloads), (0, 0));
+    }
+
+    #[test]
+    fn a_repository_of_the_same_name_on_another_forge_is_another_project() {
+        let lab = ContributionSpec {
+            forge: "gitlab".into(),
+            url: "https://gitlab.com/acme/widgets".into(),
+            crates: vec!["widgets".into()],
+            ..curated("acme/widgets")
+        };
+        let on_github = UpstreamContribution {
+            forge: "github".into(),
+            ..published("acme/widgets")
+        };
+        let on_lab = UpstreamContribution {
+            forge: "gitlab".into(),
+            merged_prs: 0,
+            packages: vec![UpstreamPackageReach {
+                registry: "crates.io".into(),
+                name: "widgets".into(),
+                downloads: 90,
+                ..Default::default()
+            }],
+            ..published("acme/widgets")
+        };
+        let collect = |specs: &[ContributionSpec], before: &[UpstreamContribution]| {
+            let offline = Replies::new(vec![]);
+            let discovery = DiscoveryConfig::default();
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), specs, &discovery, before, NOW, &offline);
+            rows.into_iter()
+                .map(|row| (row.forge, row.merged_prs, row.ecosystem_downloads))
+                .collect::<Vec<_>>()
+        };
+        let both = [curated("acme/widgets"), lab.clone()];
+        for before in [
+            [on_lab.clone(), on_github.clone()],
+            [on_github.clone(), on_lab],
+        ] {
+            assert_eq!(
+                collect(&both, &before),
+                [("github".into(), 9, 0), ("gitlab".into(), 0, 90)]
+            );
+        }
+        assert_eq!(collect(&[lab], &[on_github]), [("gitlab".into(), 0, 0)]);
     }
 
     #[test]

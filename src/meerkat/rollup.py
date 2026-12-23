@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from meerkat.collectors import _table, _tables
 from meerkat.config import RollupConfig, RollupProjectRef
@@ -106,16 +107,67 @@ def _read_figures(
         return None
 
 
+def _repository(url: str) -> str | None:
+    """Host, owner and name of the repository behind an address, all in lowercase."""
+    parts = urlsplit(url.strip().lower())
+    host = parts.netloc.removeprefix("www.")
+    path = [part for part in parts.path.split("/") if part]
+    if host == "github.com":
+        path = path[:2]
+    elif "-" in path:
+        # Other forges nest groups, and put their own pages behind a dash.
+        path = path[: path.index("-")]
+    if not host or len(path) < 2:
+        return None
+    return f"{host}/{'/'.join(path).removesuffix('.git')}"
+
+
+def _last_row(
+    pref: RollupProjectRef, projects: tuple[RollupProjectRef, ...], rows: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The row an earlier run published for a project.
+
+    Slugs are short names that two projects can share, so they decide nothing here. The address of
+    the report does, or the repository when it holds this project alone.
+    """
+    for row in rows:
+        if row.get("stats_json_url") == pref.stats_json_url:
+            return row
+    repo = _repository(pref.repo_url)
+    if repo is None:
+        return None
+    candidates = [row for row in rows if _repository(str(row.get("repo_url") or "")) == repo]
+    projects_there = [p for p in projects if _repository(p.repo_url) == repo]
+    if len(candidates) != 1 or len(projects_there) != 1:
+        return None
+    taken = {p.stats_json_url for p in projects}
+    return None if candidates[0].get("stats_json_url") in taken else candidates[0]
+
+
+def _local_report(
+    pref: RollupProjectRef, projects: tuple[RollupProjectRef, ...], local_map: dict[str, Any]
+) -> Any | None:
+    """The local report of a project.
+
+    It is listed by its repository, or by its slug when no other project has that slug.
+    """
+    repo = _repository(pref.repo_url)
+    if repo in local_map:
+        return local_map[repo]
+    same_slug = sum(p.slug == pref.slug for p in projects)
+    return local_map.get(pref.slug) if same_slug == 1 else None
+
+
 def _project_row(
     pref: RollupProjectRef,
     fetcher: JsonFetcher,
-    local_map: dict[str, Any] | None,
+    local_report: Any | None,
     last_row: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """One row per configured project: this run's report, or the figures of its last one."""
     figures = _read_figures(pref.slug, _reported_figures, fetcher(pref.stats_json_url, None, 20))
-    if figures is None and local_map and pref.slug in local_map:
-        local = read_json_object(Path(local_map[pref.slug]))
+    if figures is None and local_report is not None:
+        local = read_json_object(Path(local_report))
         figures = _read_figures(pref.slug, _reported_figures, local)
     if figures is None:
         figures = _read_figures(pref.slug, _last_figures, last_row)
@@ -183,13 +235,15 @@ def run_rollup(
 
     # Projects and contributions that do not answer in this run keep their last figures
     previous = read_json_object(json_abs)
-    last_rows = {
-        str(row.get("slug")): row
-        for row in _tables(_table(previous).get("projects"))
-        if has_figures(row)
-    }
+    last_rows = [row for row in _tables(_table(previous).get("projects")) if has_figures(row)]
     rows = [
-        _project_row(pref, fetcher, local_map, last_rows.get(pref.slug)) for pref in cfg.projects
+        _project_row(
+            pref,
+            fetcher,
+            _local_report(pref, cfg.projects, local_map or {}),
+            _last_row(pref, cfg.projects, last_rows),
+        )
+        for pref in cfg.projects
     ]
     for row in rows:
         gaps.add(row["name"], row, stamp="updated_utc")
