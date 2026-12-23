@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -49,17 +50,24 @@ def read_json_object(path: Path) -> dict[str, Any] | None:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Replace ``path`` through a synced sibling file.
+    """Replace ``path`` as :func:`atomic_write_bytes` does, in UTF-8 on every system."""
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace ``path`` through a synced sibling file with the permissions of the old one.
 
     An interrupted run leaves the old document or the new one, never a part of either.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.meerkat-tmp")
     try:
-        with tmp.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        with tmp.open("xb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if path.exists():
+            shutil.copymode(path, tmp)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)

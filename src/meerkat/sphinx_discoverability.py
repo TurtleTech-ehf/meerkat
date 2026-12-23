@@ -17,10 +17,13 @@ import json
 import re
 import subprocess
 import tomllib
-import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import quote, urlsplit, urlunsplit
+from xml.parsers import expat
+
+from meerkat.files import atomic_write_bytes
 
 __all__ = [
     "UNIFIED_AUTHOR_ID",
@@ -51,13 +54,14 @@ _UNIFIED_SAME_AS = (
     "https://bsky.app/profile/rgoswami.me",
 )
 
-_SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 _SITEMAP_SCHEME_DEFAULT = "{link}"
 _SITEMAP_EXCLUDES_DEFAULT = ("search.html", "genindex.html", "404.html")
 _STOCK_SITEMAP_SCHEME = "{lang}{version}{link}"
 
 _SENTENCE_BREAK = re.compile(r"[.!?](?=\s|$)")
 _HTML_TAG = re.compile(r"<[^>]+>")
+# The name of an XML start tag, and the whole tag: a ">" in quotes belongs to an attribute.
+_XML_START_TAG = re.compile(rb"""<([^\s/>]+)(?:[^"'>]|"[^"]*"|'[^']*')*>""")
 _META_TAG = re.compile(r"<meta\b([^>]*)/?>", re.IGNORECASE)
 _ATTR = re.compile(r"""([:\w-]+)\s*=\s*["']([^"']*)["']""")
 _OWNED_HEAD = re.compile(
@@ -525,47 +529,54 @@ def stamp_sitemap_lastmod(
 
     ``<loc>`` is rewritten through :func:`canonical_url` when ``baseurl`` is
     set, so the sitemap matches the canonical tags. An existing ``<lastmod>``
-    is left unchanged.
+    is left unchanged, and so is the rest of the file: other languages, images,
+    comments, and the entries of a sitemap index. A file that is not XML or
+    that has a document type is not changed at all, and a warning names it.
     """
     path = Path(sitemap_path)
     root = Path(repo_root)
-    tree = ET.parse(path)
-    element = tree.getroot()
-    ns = _clark_ns(element.tag)
+    data = path.read_bytes()
+    try:
+        pages = _sitemap_pages(data)
+    except (ValueError, expat.ExpatError) as exc:
+        _warn(f"{path} is left unchanged: {exc}")
+        return
     cache: dict[str, str | None] = {}
-    for url_el in list(element):
-        if _local(url_el.tag) != "url":
+    edits: list[tuple[int, int, bytes]] = []
+    for page in pages:
+        loc, lastmod = page.loc, page.lastmod
+        original = loc.text.strip() if loc else ""
+        if loc is None or not original:
             continue
-        loc_el = _child(url_el, ns, "loc")
-        if loc_el is None or not (loc_el.text or "").strip():
-            continue
-        original = (loc_el.text or "").strip()
         pagename = _pagename_from_url(original, baseurl) if baseurl else ""
         if baseurl and pagename:
-            loc_el.text = canonical_url(baseurl, pagename, clean_urls)
-        last_el = _child(url_el, ns, "lastmod")
-        if last_el is not None and (last_el.text or "").strip():
+            address = canonical_url(baseurl, pagename, clean_urls)
+            if address != original:
+                edits.append(loc.filled(address))
+        if lastmod is not None and lastmod.text.strip():
             continue
         if not pagename:
             pagename = _pagename_from_url(original, baseurl or _infer_base(original))
-        stamp = cache.get(pagename)
         if pagename not in cache:
-            stamp = _git_lastmod(root, pagename)
-            cache[pagename] = stamp
+            cache[pagename] = _git_lastmod(root, pagename)
+        stamp = cache[pagename]
         if not stamp:
             continue
-        if last_el is None:
-            last_el = ET.Element(_q("lastmod", ns))
-            children = list(url_el)
-            insert_at = 1
-            for index, child in enumerate(children):
-                if _local(child.tag) == "loc":
-                    insert_at = index + 1
-                    break
-            children.insert(insert_at, last_el)
-            url_el[:] = children
-        last_el.text = stamp
-    path.write_text(_serialize_sitemap(element), encoding="utf-8")
+        if lastmod is not None:
+            edits.append(lastmod.filled(stamp))
+            continue
+        tag = loc.tag.removesuffix(b"loc") + b"lastmod"
+        element = b"%b<%b>%b</%b>" % (_indent_before(data, loc.start), tag, stamp.encode(), tag)
+        edits.append((loc.end, loc.end, element))
+    if not edits:
+        return
+    parts: list[bytes] = []
+    done = 0
+    for first, last, new in sorted(edits):
+        parts += (data[done:first], new)
+        done = last
+    parts.append(data[done:])
+    atomic_write_bytes(path, b"".join(parts))
 
 
 def setup(app: Any) -> dict[str, Any]:
@@ -1130,60 +1141,101 @@ def _git_time(repo_root: Path, rels: list[str]) -> str | None:
     return stamp or None
 
 
-def _serialize_sitemap(root: ET.Element) -> str:
-    ns = _clark_ns(root.tag) or _SITEMAP_NS
-    lines = [
-        '<?xml version="1.0" encoding="utf-8"?>',
-        f'<urlset xmlns="{ns}">',
-    ]
-    for url_el in list(root):
-        if _local(url_el.tag) != "url":
-            continue
-        lines.append("  <url>")
-        for child in list(url_el):
-            name = _local(child.tag)
-            text = _xml_text(child.text or "")
-            lines.append(f"    <{name}>{text}</{name}>")
-        lines.append("  </url>")
-    lines.append("</urlset>")
-    return "\n".join(lines) + "\n"
+@dataclass(slots=True)
+class _SitemapField:
+    """A ``<loc>`` or ``<lastmod>``, and where it stands in the file in bytes."""
+
+    tag: bytes
+    start: int
+    content: int
+    content_end: int
+    end: int
+    text: str = ""
+
+    def filled(self, text: str) -> tuple[int, int, bytes]:
+        """The edit that makes ``text`` the content: where it begins and ends, and the new bytes."""
+        new = html.escape(text, quote=False).encode("ascii", "xmlcharrefreplace")
+        if self.content == self.end:
+            # <lastmod/> is a single tag, and "/>" are its last two bytes.
+            return self.content - 2, self.content, b">%b</%b>" % (new, self.tag)
+        return self.content, self.content_end, new
 
 
-def _xml_text(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
+@dataclass(slots=True)
+class _SitemapPage:
+    """One ``<url>``. Its fields are direct children in the same namespace, not ``<image:loc>``."""
+
+    namespace: str
+    loc: _SitemapField | None = None
+    lastmod: _SitemapField | None = None
 
 
-def _q(name: str, ns: str) -> str:
-    if ns:
-        return f"{{{ns}}}{name}"
-    return name
+def _sitemap_pages(data: bytes) -> list[_SitemapPage]:
+    """Every ``<url>`` of a sitemap in the order of the file. A sitemap index has none."""
+    if b"\0" in data:
+        # The parser would read UTF-16, where a tag does not end with the byte of ">".
+        raise ValueError("it is not in UTF-8")
+    pages: list[_SitemapPage] = []
+    open_elements: list[Any] = []
+    parser = expat.ParserCreate("utf-8", "}")
+
+    def doctype(*_declaration: Any) -> None:
+        raise ValueError("it has a document type declaration")
+
+    def start(name: str, _attributes: dict[str, str]) -> None:
+        namespace, _, local = name.rpartition("}")
+        parent = open_elements[-1] if open_elements else None
+        element: Any = None
+        if len(open_elements) == 1 and local == "url":
+            element = _SitemapPage(namespace)
+            pages.append(element)
+        elif (
+            isinstance(parent, _SitemapPage)
+            and namespace == parent.namespace
+            and local in ("loc", "lastmod")
+            and getattr(parent, local) is None
+        ):
+            tag = _XML_START_TAG.match(data, parser.CurrentByteIndex)
+            element = _SitemapField(tag[1], tag.start(), tag.end(), tag.end(), tag.end())
+            setattr(parent, local, element)
+        open_elements.append(element)
+
+    def characters(text: str) -> None:
+        if isinstance(open_elements[-1], _SitemapField):
+            open_elements[-1].text += text
+
+    def end(_name: str) -> None:
+        field = open_elements.pop()
+        if isinstance(field, _SitemapField) and data[field.content - 2 : field.content] != b"/>":
+            field.content_end = parser.CurrentByteIndex
+            field.end = data.index(b">", field.content_end) + 1
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = start
+    parser.CharacterDataHandler = characters
+    parser.EndElementHandler = end
+    parser.Parse(data, True)
+    return pages
 
 
-def _clark_ns(tag: str) -> str:
-    if tag.startswith("{"):
-        return tag[1:].split("}", 1)[0]
-    return ""
+def _indent_before(data: bytes, index: int) -> bytes:
+    """The line break and the indentation in front of ``index``, if nothing else is there."""
+    start = index
+    while data[start - 1 : start] in (b" ", b"\t"):
+        start -= 1
+    for line_break in (b"\r\n", b"\n"):
+        if data.endswith(line_break, 0, start):
+            return data[start - len(line_break) : index]
+    return b""
 
 
-def _local(tag: str) -> str:
-    if tag.startswith("{"):
-        return tag.split("}", 1)[1]
-    return tag
-
-
-def _child(parent: ET.Element, ns: str, name: str) -> ET.Element | None:
-    found = parent.find(_q(name, ns))
-    if found is not None:
-        return found
-    for child in list(parent):
-        if _local(child.tag) == name:
-            return child
-    return None
+def _warn(message: str) -> None:
+    """Print a warning through Sphinx where it is installed, so that its options apply."""
+    try:
+        from sphinx.util import logging
+    except ImportError:
+        import logging
+    logging.getLogger(__name__).warning(message)
 
 
 def _yaml_safe_load(text: str) -> dict[str, Any] | None:
