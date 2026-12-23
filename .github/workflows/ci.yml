@@ -25,8 +25,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pytest
-        run: python3 -m pip install pytest
+      # Without Sphinx the tests that build a documentation site are skipped.
+      - name: Install pytest and Sphinx
+        run: python3 -m pip install pytest sphinx shibuya myst-parser sphinx-sitemap
 
       - name: Run Python test suite (v1 compatibility + codegen smoke tests)
         run: pytest -v

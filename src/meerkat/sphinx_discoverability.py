@@ -2,8 +2,8 @@
 
 Enable it with ``extensions = ["meerkat.sphinx_discoverability"]``.
 The extension writes ``<meta>``, canonical, Open Graph, Twitter, and
-Schema.org tags through Sphinx's ``metatags`` context, so any theme can
-pick them up. On ``build-finished`` it writes ``robots.txt`` and stamps
+Schema.org tags through Sphinx's ``metatags`` context. A page of a theme
+that does not print them gets them at the end of its head. On ``build-finished`` it writes ``robots.txt`` and stamps
 ``sitemap.xml`` ``<lastmod>`` values from git.
 
 Antics and Snapper snippets stay out of ``metatags`` unless configured.
@@ -592,8 +592,10 @@ def setup(app: Any) -> dict[str, Any]:
     app.add_config_value("meerkat_snapper_default", "", "html")
     app.add_config_value("meerkat_snapper_engine", "", "html")
     app.connect("config-inited", _on_config_inited)
+    app.connect("builder-inited", _on_builder_inited)
     app.connect("html-page-context", _on_html_page_context, priority=600)
-    app.connect("build-finished", _on_build_finished)
+    # The sitemap is written in the same event, by an extension that may be listed after this one.
+    app.connect("build-finished", _on_build_finished, priority=900)
     try:
         from meerkat import __version__ as version
     except ImportError:  # pragma: no cover - package always provides __version__
@@ -619,6 +621,42 @@ def _on_config_inited(app: Any, config: Any) -> None:
         list(_SITEMAP_EXCLUDES_DEFAULT),
         ("", None, []),
     )
+
+
+def _on_builder_inited(app: Any) -> None:
+    """Look over every finished page, because not every theme prints ``metatags``."""
+    templates = getattr(getattr(app, "builder", None), "templates", None)
+    if templates is None:
+        return
+    render = templates.render
+
+    def render_with_head_tags(template: str, context: dict[str, Any]) -> str:
+        return _with_head_tags(render(template, context), context.get("meerkat_head_tags") or "")
+
+    templates.render = render_with_head_tags
+
+
+def _with_head_tags(page: str, tags: str) -> str:
+    """``page`` with ``tags`` in its head, once.
+
+    A tag of the theme that says the same thing in other words makes room.
+    """
+    jsonld = _JSONLD_SCRIPT.search(tags)
+    head, end, rest = page.partition("</head>")
+    head = head.replace(tags.strip(), "", 1)
+    if jsonld is None or not end or jsonld.group().strip() in head:
+        return page
+    own = {_head_tag_key(tag.group()) for tag in _OWNED_HEAD.finditer(tags)}
+    head = _OWNED_HEAD.sub(
+        lambda tag: "" if _head_tag_key(tag.group()) in own else tag.group(), head
+    )
+    return f"{head}{tags}{end}{rest}"
+
+
+def _head_tag_key(tag: str) -> str:
+    attributes = {name.lower(): value for name, value in _ATTR.findall(tag)}
+    key = attributes.get("property") or attributes.get("name") or attributes.get("rel") or ""
+    return key.lower()
 
 
 def _on_html_page_context(
@@ -716,6 +754,7 @@ def _on_html_page_context(
             default=str(getattr(config, "meerkat_snapper_default", "") or ""),
             engine=str(getattr(config, "meerkat_snapper_engine", "") or ""),
         )
+    context["meerkat_head_tags"] = context["metatags"]
     context["meerkat_antics_share_url"] = antics_share_url_from_meerkat_toml(facts[0] / "meerkat.toml")
     return None
 

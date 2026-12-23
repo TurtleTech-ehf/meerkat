@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -974,3 +977,91 @@ def _meta_description(page: str) -> str:
     match = re.search(r'<meta name="description" content="([^"]*)"', page)
     assert match is not None
     return match.group(1)
+
+
+def test_a_theme_that_leaves_the_head_tags_out_gets_them_once() -> None:
+    script = '<script type="application/ld+json">{"@graph":[]}</script>'
+    tags = (
+        '<meta name="description" content="Ours" />\n'
+        '<link rel="canonical" href="https://demo.example/a.html" />\n'
+        f'<meta property="og:title" content="Ours" />\n{script}\n'
+    )
+    theme = (
+        '<html><head><title>A</title><link rel="canonical" href="https://demo.example/a.html" />'
+        '<meta property="og:title" content="Theirs"/><meta name="twitter:creator" content="@a"/>'
+        '<meta property="og:image" content="https://demo.example/logo.png"/></head>'
+        '<body><p>&lt;/head> <meta property="og:title" content="in the text"/></p></body></html>'
+    )
+
+    class Templates:
+        printed = ""
+
+        def render(self, _template: str, _context: dict[str, Any]) -> str:
+            return theme.replace("</title>", f"</title>{self.printed}")
+
+    app = SimpleNamespace(builder=SimpleNamespace(templates=Templates()))
+    discoverability._on_builder_inited(app)
+    render = app.builder.templates.render
+
+    page = render("page.html", {"meerkat_head_tags": tags})
+    head, body = page.split("</head>", 1)
+    assert head.endswith(tags)
+    assert head.count('rel="canonical"') == head.count("og:title") == 1
+    assert "@a" in head and "logo.png" in head and "Theirs" not in head
+    assert body == theme.split("</head>", 1)[1]
+
+    # Search and index pages of other builders have no tags of ours.
+    assert render("page.html", {}) == theme
+    app.builder.templates.printed = Templates.printed = tags
+    assert render("page.html", {"meerkat_head_tags": tags}).count(script) == 1
+
+
+@pytest.mark.parametrize("theme", ["shibuya", "alabaster"])
+def test_the_documentation_site_has_its_head_tags_and_a_dated_sitemap(
+    tmp_path: Path, theme: str
+) -> None:
+    pytest.importorskip("sphinx")
+    pytest.importorskip("sphinx_sitemap")
+    pytest.importorskip(theme)
+    source = tmp_path / "docs"
+    source.mkdir()
+    (source / "conf.py").write_text(
+        f"""project = "Demo Kit"
+html_theme = {theme!r}
+extensions = ["meerkat.sphinx_discoverability", "sphinx_sitemap"]
+html_baseurl = "https://demo.example/docs/"
+meerkat_repo_root = {str(tmp_path)!r}
+""",
+        encoding="utf-8",
+    )
+    text = "The first paragraph of this page says what the page is about."
+    for name, more in (("index", "\n.. toctree::\n\n   guide\n"), ("guide", "")):
+        (source / f"{name}.rst").write_text(f"Title\n=====\n\n{text}\n{more}", encoding="utf-8")
+    git = ["git", "-c", "user.name=A", "-c", "user.email=a@example.org", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "docs"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "docs"], check=True)
+
+    out = tmp_path / "html"
+    build = [sys.executable, "-m", "sphinx", "-q", "-j", "2", "-b", "html", str(source), str(out)]
+    env = os.environ | {"PYTHONPATH": str(_REPO / "src")}
+    subprocess.run(build, check=True, env=env)
+
+    for name in ("index", "guide", "genindex"):
+        head = (out / f"{name}.html").read_text(encoding="utf-8").split("</head>")[0]
+        for tag in ('rel="canonical"', "og:title", "og:url", "twitter:card", "ld+json"):
+            assert head.count(tag) == 1, (name, tag)
+        assert head.count('name="description"') == (name != "genindex"), name
+    sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+    assert "<loc>https://demo.example/docs/</loc>" in sitemap
+    assert "index.html" not in sitemap
+    assert sitemap.count("<lastmod>") == 2
+
+
+def test_the_sitemap_of_the_website_lists_every_documentation_page() -> None:
+    listed = (_REPO / "site-svelte/static/sitemap.xml").read_text(encoding="utf-8")
+    docs = "https://meerkat.turtletech.us/docs/"
+    for page in (_REPO / "docs/source").glob("*.*"):
+        if page.suffix in {".rst", ".md"}:
+            address = docs if page.stem == "index" else f"{docs}{page.stem}.html"
+            assert f"<loc>{address}</loc>" in listed, page.name

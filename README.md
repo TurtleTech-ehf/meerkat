@@ -107,7 +107,7 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 
 ## Sphinx discoverability
 
-`meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, so any theme can use it. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git.
+`meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, and puts them into the page itself for a theme that does not print that, such as Shibuya. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git.
 
 ```python
 extensions = ["meerkat.sphinx_discoverability"]
