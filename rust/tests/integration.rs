@@ -2047,3 +2047,93 @@ repo_url = "https://github.com/TheochemUI/eOn"
     assert!(page.contains("since 2019"));
     assert!(page.contains("Co-maintainer (C++ / Meson / AKMC)"));
 }
+
+#[test]
+fn a_withdrawn_name_leaves_every_file() {
+    let cv = [
+        ("latex", "cv.tex"),
+        ("typst", "cv.typ"),
+        ("org", "cv.org"),
+        ("markdown", "cv.md"),
+        ("json_resume", "cv.json"),
+        ("html", "cv.html"),
+        ("prose", "cv.txt"),
+    ];
+    for command in ["contributions", "rollup"] {
+        let dir = TempDir::new().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        let (projects, chart) = if command == "rollup" {
+            (
+                "[[projects]]\nname = 'Own'\nstats_json_url = 'https://own.example/stats.json'\n",
+                "contributions_svg",
+            )
+        } else {
+            ("", "svg")
+        };
+        let targets: String = cv
+            .iter()
+            .map(|(key, name)| format!("{key} = '{name}'\n"))
+            .collect();
+        let manifest = format!(
+            "schema_version = 2\n[rollup]\ntitle = 'Projects'\n[contributor]\nhandle = 'octocat'\n\
+             [discovery]\nauto_discover = true\nsince_year = 2026\n{projects}\
+             [output]\nformat = 'myst'\njson = 'all.json'\npage = 'all.md'\n{chart} = 'all.svg'\n\
+             [cv]\n{targets}"
+        );
+        fs::write(file("manifest.toml"), manifest).unwrap();
+        let contributions = vec![UpstreamContribution {
+            name: "private-name".into(),
+            slug: "acme-private-name".into(),
+            repo: "acme/private-name".into(),
+            merged_prs: 9,
+            ..Default::default()
+        }];
+        let (json, capnp) = if command == "rollup" {
+            let rollup = PortfolioRollup {
+                contributions,
+                ..Default::default()
+            };
+            (
+                serde_json::to_vec(&rollup).unwrap(),
+                encode_rollup_packed(&rollup).unwrap(),
+            )
+        } else {
+            let snap = ContributionsSnapshot {
+                contributions,
+                ..Default::default()
+            };
+            (
+                serde_json::to_vec(&snap).unwrap(),
+                encode_contributions_packed(&snap).unwrap(),
+            )
+        };
+        fs::write(file("all.json"), json).unwrap();
+        fs::write(file("all.capnp.bin"), capnp).unwrap();
+        for name in cv
+            .iter()
+            .map(|(_, name)| *name)
+            .chain(["all.md", "all.svg"])
+        {
+            fs::write(file(name), "private-name").unwrap();
+        }
+
+        let offline = MockFetcher::new();
+        if command == "rollup" {
+            let cfg = load_rollup_config(&file("manifest.toml")).unwrap();
+            run_rollup(&cfg, &offline, None, None).unwrap();
+            let copy = decode_rollup_packed(&fs::read(file("all.capnp.bin")).unwrap()).unwrap();
+            assert_eq!(copy.contributions, []);
+        } else {
+            let cfg = load_contributions_config(&file("manifest.toml")).unwrap();
+            run_contributions(&cfg, &offline, None).unwrap();
+            let copy =
+                decode_contributions_packed(&fs::read(file("all.capnp.bin")).unwrap()).unwrap();
+            assert_eq!(copy.contributions, []);
+        }
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let path = entry.unwrap().path();
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).to_string();
+            assert!(!text.contains("private-name"), "{command}: {path:?}");
+        }
+    }
+}

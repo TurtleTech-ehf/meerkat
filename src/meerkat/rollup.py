@@ -17,7 +17,7 @@ from meerkat.contributions import (
     contributions_from_rollup,
     write_cv_outputs,
 )
-from meerkat.files import atomic_write_text, read_json_object
+from meerkat.files import atomic_write_text, drop_outdated_names, read_json_object
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_rollup_page
 from meerkat.svg import has_figures, render_contributions_svg, render_rollup_svg
@@ -219,19 +219,22 @@ def run_rollup(
         rollup["contributions"] = c_rows
         rollup["contributions_totals"] = c_totals
 
-    atomic_write_text(json_abs, json.dumps(rollup, indent=2) + "\n")
+    document = json.dumps(rollup, indent=2) + "\n"
+    atomic_write_text(json_abs, document)
+    if cfg.capnp_path is not None:
+        drop_outdated_names(cfg.root_dir / cfg.capnp_path, document)
 
     if cfg.svg_path is not None:
         atomic_write_text(cfg.root_dir / cfg.svg_path, render_rollup_svg(rollup))
 
-    if rollup.get("contributions"):
-        c_snap = contributions_from_rollup(rollup)
-        if cfg.contributions_svg_path is not None:
-            atomic_write_text(
-                cfg.root_dir / cfg.contributions_svg_path, render_contributions_svg(c_snap)
-            )
-        if cfg.cv is not None:
-            write_cv_outputs(c_snap, cfg.root_dir, cfg.cv)
+    # Without any project left these files are written too, or they would keep the old names
+    c_snap = contributions_from_rollup(rollup)
+    if cfg.contributions_svg_path is not None:
+        atomic_write_text(
+            cfg.root_dir / cfg.contributions_svg_path, render_contributions_svg(c_snap)
+        )
+    if cfg.cv is not None:
+        write_cv_outputs(c_snap, cfg.root_dir, cfg.cv)
 
     if cfg.format != "json":
         atomic_write_text(cfg.root_dir / cfg.page_path, render_rollup_page(cfg, rollup))

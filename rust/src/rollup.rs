@@ -279,14 +279,13 @@ pub fn run_rollup(
         atomic_write(&svg_abs, render_rollup_svg(&rollup).as_bytes())?;
     }
 
-    if !rollup.contributions.is_empty() {
-        let csnap = contributions_from_rollup(&rollup);
-        if let Some(ref csvg_rel) = cfg.contributions_svg_path {
-            let csvg_abs = cfg.root_dir.join(csvg_rel);
-            atomic_write(&csvg_abs, render_contributions_svg(&csnap).as_bytes())?;
-        }
-        write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
+    // Without any project left these files are written too, or they would keep the old names
+    let csnap = contributions_from_rollup(&rollup);
+    if let Some(ref csvg_rel) = cfg.contributions_svg_path {
+        let csvg_abs = cfg.root_dir.join(csvg_rel);
+        atomic_write(&csvg_abs, render_contributions_svg(&csnap).as_bytes())?;
     }
+    write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
 
     if cfg.format != "json" {
         let page_abs = cfg.root_dir.join(&cfg.page_path);

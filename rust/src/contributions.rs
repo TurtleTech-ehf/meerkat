@@ -98,6 +98,8 @@ struct GraphqlBatch {
     stats: HashMap<String, GraphqlRepoStats>,
     /// The current names of the repositories that were renamed or transferred.
     moved: HashMap<String, String>,
+    /// Whether GitHub called a repository private. Without an answer a name is missing here.
+    private: HashMap<String, bool>,
 }
 
 pub fn github_merged_prs_url(repo: &str, handle: &str) -> String {
@@ -390,6 +392,7 @@ fn batch_fetch_github_graphql(
             parts.push(format!(
                 "  r{i}: repository(owner: {owner_lit}, name: {name_lit}) {{\n\
                  \x20   nameWithOwner\n\
+                 \x20   isPrivate\n\
                  \x20   url\n\
                  \x20   stargazerCount\n\
                  \x20   forkCount\n\
@@ -443,6 +446,9 @@ fn batch_fetch_github_graphql(
             let Some(repo) = part('r') else {
                 continue;
             };
+            if let Some(private) = repo.get("isPrivate").and_then(|v| v.as_bool()) {
+                out.private.insert(slug.to_lowercase(), private);
+            }
             // A search finds nothing under a former name, unlike the lookup of a repository.
             if let Some(name) = val_str(repo.get("nameWithOwner"))
                 .filter(|name| is_github_slug(name) && !name.eq_ignore_ascii_case(slug))
@@ -503,6 +509,21 @@ fn search_total(reply: &Value) -> Option<&Value> {
     reply.get("total_count").filter(|_| !cut_short)
 }
 
+/// Whether a reply about a repository says that everybody can read it. A token may see private
+/// repositories, so an answer alone proves nothing.
+fn is_public(meta: &Value) -> Option<bool> {
+    meta.get("private").and_then(|v| v.as_bool()).map(|v| !v)
+}
+
+/// What the REST lookup says about one repository.
+struct RestAnswer {
+    row: UpstreamContribution,
+    /// The name GitHub has for the repository now.
+    current: String,
+    /// GitHub called the repository private.
+    private: bool,
+}
+
 /// Collect live upstream contribution metrics for a single external repository
 /// via GitHub REST API, with graceful cached fallback when offline or rate-limited.
 /// A GitHub row is `Ok` when its repository, merged and reviewed numbers were all read.
@@ -513,22 +534,22 @@ pub fn collect_upstream_contribution(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> UpstreamContribution {
-    collect_via_rest(spec, handle, prev, now, fetcher).0
+    collect_via_rest(spec, handle, prev, now, fetcher).row
 }
 
-/// The row of a repository, and the name GitHub has for the repository now.
 fn collect_via_rest(
     spec: &ContributionSpec,
     handle: &str,
     prev: Option<&UpstreamContribution>,
     now: &str,
     fetcher: &dyn HttpFetcher,
-) -> (UpstreamContribution, String) {
+) -> RestAnswer {
     let token = github_token();
     let tok = token.as_deref();
 
     let mut out = row_from_spec(spec, prev);
     let mut current = spec.repo.clone();
+    let mut private = false;
     if !spec.url.is_empty() {
         out.repo_url = spec.url.clone();
     } else if spec.forge == "github" && !spec.repo.is_empty() {
@@ -550,7 +571,9 @@ fn collect_via_rest(
         // 1. Repository metadata (stars, forks, primary language)
         let repo_url = format!("https://api.github.com/repos/{}", spec.repo);
         let mut has_repo = false;
-        if let Some(meta) = fetcher.get_json(&repo_url, tok)
+        let meta = fetcher.get_json(&repo_url, tok);
+        private = meta.as_ref().and_then(is_public) == Some(false);
+        if let Some(meta) = meta
             && update(&mut out.stars, meta.get("stargazers_count"))
         {
             has_repo = true;
@@ -619,7 +642,11 @@ fn collect_via_rest(
     if ok || out.fetched_at.is_empty() {
         out.fetched_at = now.to_string();
     }
-    (out, current)
+    RestAnswer {
+        row: out,
+        current,
+        private,
+    }
 }
 
 fn build_discovered_specs(
@@ -1017,8 +1044,11 @@ pub fn collect_contributions_batch(
         .filter(|spec| spec.forge == "github" && !spec.repo.is_empty())
         .map(|spec| spec.repo.clone())
         .collect();
-    let GraphqlBatch { stats, moved } =
-        batch_fetch_github_graphql(&all_gh_repos, &profile.handle, tok, fetcher);
+    let GraphqlBatch {
+        stats,
+        moved,
+        private,
+    } = batch_fetch_github_graphql(&all_gh_repos, &profile.handle, tok, fetcher);
 
     // The former and current names of the projects below. A project under both has one row.
     let mut listed = curated_repos;
@@ -1034,9 +1064,9 @@ pub fn collect_contributions_batch(
             update_contributor_rank(&mut r, &profile.handle, tok, fetcher);
             r
         } else {
-            let (r, name) = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
-            listed.insert(name.to_lowercase());
-            r
+            let answer = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
+            listed.insert(answer.current.to_lowercase());
+            answer.row
         };
         listed.extend(moved.get(&spec.repo.to_lowercase()).cloned());
         if row.repo_url.is_empty() && spec.forge == "github" && !spec.repo.is_empty() {
@@ -1053,17 +1083,35 @@ pub fn collect_contributions_batch(
         if !listed.insert(repo.clone()) {
             continue;
         }
+        if private.get(&repo) == Some(&true) {
+            continue;
+        }
         let prev = previous(spec);
         let row = if let Some(gql) = stats.get(&repo) {
             without_rank.insert(repo);
             build_row_from_graphql(spec, &profile.handle, gql, prev, now, fetcher)
         } else {
-            collect_upstream_contribution(spec, &profile.handle, prev, now, fetcher)
+            let answer = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
+            if answer.private {
+                continue;
+            }
+            answer.row
         };
         discovered_rows.push(row);
     }
+    // An earlier version published private names too, and a repository can become private. So a
+    // name that this run did not come across stays only when GitHub calls it public now.
+    let mut unconfirmed = 0;
     for spec in &discovered.kept {
         let repo = spec.repo.to_lowercase();
+        let confirmed = private.get(&repo).map(|private| !private).or_else(|| {
+            let url = format!("https://api.github.com/repos/{}", spec.repo);
+            is_public(&fetcher.get_json(&url, tok)?)
+        });
+        if confirmed != Some(true) {
+            unconfirmed += usize::from(confirmed.is_none());
+            continue;
+        }
         if !listed.insert(moved.get(&repo).cloned().unwrap_or(repo)) {
             continue;
         }
@@ -1071,6 +1119,12 @@ pub fn collect_contributions_batch(
         let mut row = row_from_spec(spec, prev);
         row.status = status_for(false, prev.map(|p| p.status));
         discovered_rows.push(row);
+    }
+    if unconfirmed > 0 {
+        // The log of a public workflow is public as well, so the names stay out of it.
+        eprintln!(
+            "[warn] {unconfirmed} published project(s) taken off: GitHub did not confirm that they are public"
+        );
     }
     discovered_rows
         .retain(|row| passes_discovery_threshold(row.merged_prs, row.reviewed_prs, discovery));
@@ -1691,14 +1745,19 @@ mod tests {
             published("acme/excluded"),
             published("octocat/own"),
         ];
-        let collect = |routes| {
+        let collect = |mut routes: Vec<(&'static str, Value)>| {
+            routes.push((
+                "https://api.github.com/repos/acme/",
+                json!({ "private": false }),
+            ));
             let fetcher = Replies::new(routes);
             let (rows, totals) =
                 collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
             assert!(rows.iter().all(|r| r.status == CollectorStatus::Cached));
             assert_eq!(totals.reviewed_prs, 4 * rows.len() as u64);
             let asked = fetcher.asked.into_inner().unwrap();
-            assert!(!asked.iter().any(|request| request.contains("/repos/")));
+            let looked_up = asked.iter().filter(|request| request.contains("/repos/"));
+            assert_eq!(looked_up.count(), rows.len());
             rows.into_iter().map(|r| r.repo).collect::<Vec<_>>()
         };
 
@@ -1736,6 +1795,86 @@ mod tests {
         ] {
             let kept = collect(search(unfinished.clone()));
             assert_eq!(kept, ["acme/merges", "acme/reviews"], "{unfinished}");
+        }
+    }
+
+    /// A GraphQL lookup that says of each repository in turn whether it is private.
+    fn visibility(private: &[Value]) -> Value {
+        let mut data = json!({});
+        for (i, flag) in private.iter().enumerate() {
+            data[format!("r{i}")] =
+                json!({ "isPrivate": flag, "stargazerCount": 31, "forkCount": 2 });
+            data[format!("m{i}")] = json!({ "issueCount": 5 });
+            data[format!("v{i}")] = json!({ "issueCount": 5 });
+        }
+        json!({ "data": data })
+    }
+
+    #[test]
+    fn a_published_name_stays_only_while_github_calls_it_public() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let before = [published("acme/private"), published("acme/public")];
+        let listed = |routes| {
+            let fetcher = Replies::new(routes);
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
+            rows.into_iter().map(|r| r.repo).collect::<Vec<_>>()
+        };
+        let nobody = Vec::<String>::new();
+        let (yes, no) = (json!(true), json!(false));
+
+        // No answer, and answers that do not mention the visibility, confirm nothing.
+        assert_eq!(listed(vec![]), nobody);
+        let silent = vec![("/repos/acme/", json!({ "stargazers_count": 31 }))];
+        assert_eq!(listed(silent), nobody);
+        let batch = |private: &[Value]| ("r0: repository", visibility(private));
+        assert_eq!(listed(vec![batch(&[Value::Null, Value::Null])]), nobody);
+
+        let rest = vec![
+            (
+                "/repos/acme/private",
+                json!({ "private": true, "stargazers_count": 31 }),
+            ),
+            ("/repos/acme/public", json!({ "private": false })),
+        ];
+        assert_eq!(listed(rest.clone()), ["acme/public"]);
+        assert_eq!(listed(vec![batch(&[yes, no.clone()])]), ["acme/public"]);
+        // A failed part of a lookup does not count, and the other lookup answers for it.
+        let mut failed = batch(&[no.clone(), no]);
+        failed.1["errors"] = json!([{ "message": "timeout", "path": ["r0"] }]);
+        assert_eq!(
+            listed([vec![failed], rest.clone()].concat()),
+            ["acme/public"]
+        );
+    }
+
+    #[test]
+    fn a_project_that_turned_private_since_it_was_found_is_not_listed() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let seen = json!({ "data": { "user": { "contributionsCollection": {
+            "pullRequestContributionsByRepository": [
+                { "repository": { "nameWithOwner": "acme/widgets", "isPrivate": false } },
+            ],
+            "pullRequestReviewContributionsByRepository": [],
+        }}}});
+        let rest = json!({ "private": true, "stargazers_count": 31, "total_count": 5 });
+        for answer in [
+            ("r0: repository", visibility(&[json!(true)])),
+            ("https://api.github.com/", rest),
+        ] {
+            let fetcher = Replies::new(vec![("contributionsCollection", seen.clone()), answer]);
+            let before = [published("acme/widgets")];
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
+            assert_eq!(rows, []);
         }
     }
 

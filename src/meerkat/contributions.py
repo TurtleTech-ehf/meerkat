@@ -30,7 +30,7 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
-from meerkat.files import atomic_write_text, inside, read_json_object
+from meerkat.files import atomic_write_text, drop_outdated_names, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.markup import Markup, html, latex, latex_url, link_target, one_line, typst
 from meerkat.svg import render_contributions_svg
@@ -402,6 +402,8 @@ class _Batch(NamedTuple):
     numbers: dict[str, dict[str, Any]]
     # The current names of the repositories that were renamed or transferred.
     moved: dict[str, str]
+    # Whether GitHub called a repository private. Without an answer a name is missing here.
+    private: dict[str, bool]
 
 
 def _batch_fetch_github_graphql(
@@ -414,7 +416,7 @@ def _batch_fetch_github_graphql(
 
     A repository has no numbers unless all of them arrived, so the REST lookup can answer for it.
     """
-    out = _Batch({}, {})
+    out = _Batch({}, {}, {})
     if not repos or not handle:
         return out
 
@@ -433,6 +435,7 @@ def _batch_fetch_github_graphql(
             parts.append(
                 f"  r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n"
                 "    nameWithOwner\n"
+                "    isPrivate\n"
                 "    url\n"
                 "    stargazerCount\n"
                 "    forkCount\n"
@@ -470,6 +473,8 @@ def _batch_fetch_github_graphql(
         for i, slug in valid:
             aliases = (f"r{i}", f"m{i}", f"v{i}")
             repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
+            if isinstance(repo.get("isPrivate"), bool) and aliases[0] not in failed:
+                out.private[slug.lower()] = repo["isPrivate"]
             current = str(repo.get("nameWithOwner") or "").lower()
             if is_github_slug(current) and current != slug.lower():
                 # A search finds nothing under a former name, unlike the lookup of a repository.
@@ -542,23 +547,40 @@ def _search_total(reply: dict[str, Any]) -> Any:
     return None if reply.get("incomplete_results") else reply.get("total_count")
 
 
+def _is_public(repo: dict[str, Any]) -> bool | None:
+    """Whether a reply about a repository says that everybody can read it.
+
+    A token may see private repositories, so an answer alone proves nothing.
+    """
+    private = repo.get("private")
+    return not private if isinstance(private, bool) else None
+
+
+class _Answer(NamedTuple):
+    """What the REST lookup says about one repository."""
+
+    # Whether all of its numbers arrived.
+    measured: bool
+    # The name its forge has for the repository now.
+    current: str
+    # Whether GitHub called it private.
+    private: bool = False
+
+
 def _read_github(
     row: dict[str, Any],
     handle: str,
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> tuple[bool, str]:
-    """Read the numbers of a repository through the REST API.
-
-    Returns whether all of them arrived, and the name GitHub has for the repository now.
-    """
+) -> _Answer:
+    """Read the numbers of a repository through the REST API."""
     current = row["repo"]
     if not is_github_slug(current):
         print(
             f"[warn] GitHub is not queried: {current!r} is not an owner/name repository",
             file=sys.stderr,
         )
-        return False, current
+        return _Answer(False, current)
 
     repo = _table(fetcher(f"https://api.github.com/repos/{current}", headers, 20))
     has_repo = _update(row, "stars", repo.get("stargazers_count"))
@@ -590,7 +612,7 @@ def _read_github(
     )
     has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
     measured = has_repo and has_merged and has_reviewed
-    return measured, current
+    return _Answer(measured, current, private=_is_public(repo) is False)
 
 
 def _collect_single_rest(
@@ -600,22 +622,22 @@ def _collect_single_rest(
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
-) -> tuple[dict[str, Any], str]:
-    """The row of a project, and the name its forge has for the repository now.
+) -> tuple[dict[str, Any], _Answer]:
+    """The row of a project, and what its forge says about the repository.
 
     The rows of other forges follow their packages.
     """
     row = _row_from_spec(spec, handle, prev)
     on_github = spec.forge == "github"
-    measured, current = (
-        _read_github(row, handle, headers, fetcher) if on_github else (False, spec.repo)
+    answer = (
+        _read_github(row, handle, headers, fetcher) if on_github else _Answer(False, spec.repo)
     )
     answered = _update_packages(row, spec, prev, now, fetcher)
-    row = _ok(row, now, measured if on_github else answered, prev)
+    row = _ok(row, now, answer.measured if on_github else answered, prev)
     if row["status"] == "error" and not on_github and not row["packages"]:
         # Another forge and no packages: nothing was asked, so nothing failed.
         row["status"] = "skipped"
-    return row, current
+    return row, answer
 
 
 def _row_from_graphql(
@@ -689,7 +711,7 @@ def collect_upstream_contributions(
     batch = (
         _batch_fetch_github_graphql(all_gh_repos, handle, headers, effective_poster)
         if effective_poster is not None
-        else _Batch({}, {})
+        else _Batch({}, {}, {})
     )
 
     # The former and current names of the projects below. A project under both has one row.
@@ -702,10 +724,10 @@ def collect_upstream_contributions(
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row, current = _collect_single_rest(
+            row, answer = _collect_single_rest(
                 spec, handle, headers, published(spec), now, fetcher
             )
-            listed |= {current.lower(), batch.moved.get(repo, repo)}
+            listed |= {answer.current.lower(), batch.moved.get(repo, repo)}
         if spec.forge == "github" and spec.track_rank:
             _update_contributor_rank(row, handle, headers, fetcher)
         curated_rows.append(row)
@@ -716,19 +738,44 @@ def collect_upstream_contributions(
         if repo in listed:
             continue
         listed.add(repo)
+        if batch.private.get(repo):
+            continue
         gql = batch.numbers.get(repo)
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row, _ = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+            row, answer = _collect_single_rest(
+                spec, handle, headers, published(spec), now, fetcher
+            )
+            if answer.private:
+                continue
         discovered_rows.append(row)
+    # An earlier version published private names too, and a repository can become private. So a
+    # name that this run did not come across stays only when GitHub calls it public now.
+    unconfirmed = 0
     for spec in kept:
+        private = batch.private.get(spec.repo.lower())
+        if private is None:
+            reply = _table(fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20))
+            public = _is_public(reply)
+        else:
+            public = not private
+        if not public:
+            unconfirmed += public is None
+            continue
         repo = batch.moved.get(spec.repo.lower(), spec.repo.lower())
         if repo in listed:
             continue
         listed.add(repo)
         row = _row_from_spec(spec, handle, published(spec))
         discovered_rows.append(_ok(row, now, False, published(spec)))
+    if unconfirmed:
+        # The log of a public workflow is public as well, so the names stay out of it.
+        print(
+            f"[warn] {unconfirmed} published project(s) taken off: "
+            "GitHub did not confirm that they are public",
+            file=sys.stderr,
+        )
 
     discovered_rows = [
         row
@@ -1073,8 +1120,6 @@ def write_cv_outputs(snapshot: dict[str, Any], root_dir: Path, cv_cfg: CvOutputs
 
 def contributions_from_rollup(rollup: dict[str, Any]) -> dict[str, Any]:
     """Extract a standalone ContributionsSnapshot dict from a PortfolioRollup dict."""
-    if not rollup.get("contributions"):
-        raise ValueError("rollup snapshot contains no upstream contributions")
     return {
         "schema_version": 2,
         "updated_utc": rollup.get("updated_utc", ""),
@@ -1120,7 +1165,10 @@ def run_contributions(
         "totals": totals,
     }
 
-    atomic_write_text(json_abs, json.dumps(snapshot, indent=2) + "\n")
+    document = json.dumps(snapshot, indent=2) + "\n"
+    atomic_write_text(json_abs, document)
+    if cfg.capnp_path is not None:
+        drop_outdated_names(cfg.root_dir / cfg.capnp_path, document)
 
     if cfg.svg_path is not None:
         atomic_write_text(cfg.root_dir / cfg.svg_path, render_contributions_svg(snapshot))

@@ -800,13 +800,16 @@ def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
         _published("octocat/own"),
     )
 
+    public = ("https://api.github.com/repos/acme/", {"private": False})
+
     def kept(*routes: tuple[str, Any]) -> list[str]:
-        replies = Replies(*routes)
+        replies = Replies(*routes, public)
         rows = _collect(replies, *before, specs=(), discovery=discovery)
         assert {_pick(row, "status", "reviewed_prs", "fetched_at") for row in rows} <= {
             ("cached", 4, BEFORE)
         }
-        assert not [request for request in replies.asked if "/repos/" in request]
+        looked_up = [request for request in replies.asked if "/repos/" in request]
+        assert looked_up == [f"https://api.github.com/repos/{row['repo']}" for row in rows]
         return [row["repo"] for row in rows]
 
     assert kept() == ["acme/merges", "acme/reviews"]
@@ -834,6 +837,111 @@ def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
         {"total_count": 0, "items": [], "incomplete_results": True},
     ):
         assert kept(search(unfinished)) == ["acme/merges", "acme/reviews"], unfinished
+
+
+def _batch(*private: Any) -> tuple[str, Any]:
+    """A GraphQL lookup that says of each repository in turn whether it is private."""
+    parts: dict[str, Any] = {}
+    for i, flag in enumerate(private):
+        parts[f"r{i}"] = {"isPrivate": flag, "stargazerCount": 31, "forkCount": 2}
+        parts[f"m{i}"] = parts[f"v{i}"] = {"issueCount": 5}
+    return "r0: repository", {"data": parts}
+
+
+def test_a_published_name_stays_only_while_github_calls_it_public() -> None:
+    discovery = DiscoveryConfig(enabled=True, since_year=2026)
+    before = (_published("acme/private"), _published("acme/public"))
+
+    def listed(*routes: tuple[str, Any]) -> list[str]:
+        rows = _collect(Replies(*routes), *before, specs=(), discovery=discovery)
+        return [row["repo"] for row in rows]
+
+    # No answer, and answers that do not mention the visibility, confirm nothing.
+    assert listed() == []
+    assert listed(("/repos/acme/", {"stargazers_count": 31})) == []
+    assert listed(_batch(None, None)) == []
+
+    rest = [
+        ("/repos/acme/private", {"private": True, "stargazers_count": 31}),
+        ("/repos/acme/public", {"private": False}),
+    ]
+    assert listed(*rest) == ["acme/public"]
+    assert listed(_batch(True, False)) == ["acme/public"]
+    # A failed part of a lookup does not count, and the other lookup answers for it.
+    failed = _batch(False, False)
+    failed[1]["errors"] = [{"message": "timeout", "path": ["r0"]}]
+    assert listed(failed, *rest) == ["acme/public"]
+
+
+@pytest.mark.parametrize("lookup", ["graphql", "rest"])
+def test_a_project_that_turned_private_since_it_was_found_is_not_listed(lookup: str) -> None:
+    seen = {"repository": {"nameWithOwner": "acme/widgets", "isPrivate": False}}
+    kinds = {
+        "pullRequestContributionsByRepository": [seen],
+        "pullRequestReviewContributionsByRepository": [],
+    }
+    answer = (
+        _batch(True)
+        if lookup == "graphql"
+        else (
+            "https://api.github.com/",
+            {"private": True, "stargazers_count": 31, "total_count": 5},
+        )
+    )
+    replies = Replies(
+        ("contributionsCollection", {"data": {"user": {"contributionsCollection": kinds}}}), answer
+    )
+    discovery = DiscoveryConfig(enabled=True, since_year=2026)
+    assert _collect(replies, _published("acme/widgets"), specs=(), discovery=discovery) == []
+
+
+@pytest.mark.parametrize("command", ["contributions", "rollup"])
+def test_a_withdrawn_name_leaves_every_file(tmp_path: Path, command: str) -> None:
+    outputs = {
+        "latex": "cv.tex",
+        "typst": "cv.typ",
+        "org": "cv.org",
+        "markdown": "cv.md",
+        "json_resume": "cv.json",
+        "html": "cv.html",
+        "prose": "cv.txt",
+    }
+    projects = '[[projects]]\nname = "Own"\nstats_json_url = "https://own.example/stats.json"\n'
+    chart = "contributions_svg" if command == "rollup" else "svg"
+    (tmp_path / "manifest.toml").write_text(
+        "schema_version = 2\n[rollup]\ntitle = 'Projects'\n"
+        '[contributor]\nhandle = "octocat"\n[discovery]\nauto_discover = true\nsince_year = 2026\n'
+        + (projects if command == "rollup" else "")
+        + f'[output]\nformat = "myst"\njson = "all.json"\npage = "all.md"\n{chart} = "all.svg"\n[cv]\n'
+        + "".join(f'{key} = "{name}"\n' for key, name in outputs.items()),
+        encoding="utf-8",
+    )
+    published = _published(
+        "acme/private-name",
+        name="private-name",
+        repo_url="https://github.com/acme/private-name",
+    )
+    document = {"updated_utc": BEFORE, "contributions": [published], "projects": []}
+    (tmp_path / "all.json").write_text(json.dumps(document), encoding="utf-8")
+    # What the Rust client wrote next to it: packed, without the zero bytes of the message.
+    packed = b"\x00\x02" + b"".join(
+        b"\xff" + part.ljust(8, b"x") + b"\x00"
+        for part in (b"https://", b"github.c", b"om/acme/", b"private-", b"name-old")
+    )
+    for name in (*outputs.values(), "all.md", "all.svg"):
+        (tmp_path / name).write_text("private-name", encoding="utf-8")
+    (tmp_path / "all.capnp.bin").write_bytes(packed)
+
+    if command == "rollup":
+        run_rollup(load_rollup_config(tmp_path / "manifest.toml"), fetcher=Replies(), now_utc=NOW)
+    else:
+        cfg = load_contributions_config(tmp_path / "manifest.toml")
+        run_contributions(cfg, fetcher=Replies(), now_utc=NOW)
+
+    written = {path.name for path in tmp_path.iterdir()} - {"manifest.toml"}
+    assert written == {*outputs.values(), "all.json", "all.md", "all.svg"}
+    for name in written:
+        assert "private-name" not in (tmp_path / name).read_text(encoding="utf-8"), name
 
 
 def test_an_interrupted_write_keeps_the_published_snapshot(

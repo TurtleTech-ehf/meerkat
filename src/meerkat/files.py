@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
 from typing import Any
+
+_GITHUB_REPOSITORY = re.compile(rb"https://github\.com/([a-z0-9._-]+/[a-z0-9._-]+)")
 
 
 def inside(root: Path, configured: Path) -> Path:
@@ -58,3 +61,47 @@ def atomic_write_text(path: Path, text: str) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _unpacked(data: bytes) -> bytes:
+    """Undo the packing of a Cap'n Proto message, which leaves out the zero bytes."""
+    out = bytearray()
+    pos = 0
+    while pos < len(data):
+        tag = data[pos]
+        pos += 1
+        for bit in range(8):
+            if tag >> bit & 1:
+                out += data[pos : pos + 1]
+                pos += 1
+            else:
+                out.append(0)
+        if tag in (0x00, 0xFF) and pos < len(data):
+            words = data[pos] * 8
+            pos += 1
+            if tag:
+                out += data[pos : pos + words]
+                pos += words
+            else:
+                out += bytes(words)
+    return bytes(out)
+
+
+def drop_outdated_names(capnp_path: Path, document: str) -> None:
+    """Remove a Cap'n Proto copy that names a repository the new JSON ``document`` does not.
+
+    Only the Rust client writes that copy, so it would publish the withdrawn name on.
+    """
+    try:
+        packed = capnp_path.read_bytes()
+    except FileNotFoundError:
+        return
+    published = set(_GITHUB_REPOSITORY.findall(document.lower().encode()))
+    if set(_GITHUB_REPOSITORY.findall(_unpacked(packed).lower())) <= published:
+        return
+    capnp_path.unlink()
+    print(
+        f"[warn] removed {capnp_path}: it names projects that are no longer published, "
+        "and only the Rust client can write it anew",
+        file=sys.stderr,
+    )
