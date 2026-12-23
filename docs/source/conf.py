@@ -13,7 +13,7 @@ from meerkat.sphinx_discoverability import ecosystem_nav_links
 project = "meerkat"
 copyright = '2026--present, <a href="https://turtletech.us">TurtleTech ehf.</a>'
 author = "TurtleTech ehf."
-release = "0.7.0"
+release = "0.7.1"
 
 extensions = ["meerkat.sphinx_discoverability"]
 if importlib.util.find_spec("myst_parser") is not None:

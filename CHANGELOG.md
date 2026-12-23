@@ -3,6 +3,44 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.7.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.0..v0.7.1) - 2026-12-23
+For workflows and scripts:
+
+- `fetch`, `rollup` and `contributions` end with exit code 3 when a source did not answer. All files are written, and the
+  last figures stay with their date. The action turns this into a warning and sets its output `complete` to `false`;
+  with `fail-on-incomplete: true` it fails. A script that calls the program under `set -e` has to allow the code 3.
+- A redirect is followed only within the same site or to a host that the manifest names. A project report that moved to
+  another domain needs the new address in `stats_json_url` or `docs_url`. Until then its last figures stay.
+- A source that never answered shows `n/a` instead of 0.
+
+A repository that is private, or that GitHub does not confirm as public, is taken off all pages by the first run of this
+version. The history of the published site still holds the older pages.
+
+A license that is not recognized is left out of the exported metadata. Before, it became MIT, and the LGPL became the GPL:
+export files that were made with an older version again.
+
+#### Security
+- (**http**) follow a redirect only to a host that is expected - ([2d36470](https://github.com/TurtleTech-ehf/meerkat/commit/2d364705bfb790457aefa721972715b757b27d5b)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**citations**) keep every text inside its literal or field - ([33e15a7](https://github.com/TurtleTech-ehf/meerkat/commit/33e15a75a48411f34117b64de5bf18038065adef)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**conda-forge**) count packages with a very long file list - ([8af6483](https://github.com/TurtleTech-ehf/meerkat/commit/8af6483638e067cc8b17177172eb97257884936f)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**config**) refuse an output path that names no file - ([20284ee](https://github.com/TurtleTech-ehf/meerkat/commit/20284eeef1cadbc1078694f13f4d8a0f192ff511)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) keep good numbers when a search comes back empty - ([beb6bc6](https://github.com/TurtleTech-ehf/meerkat/commit/beb6bc6d004fa246043eb734901dac2b84d0fc6e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**contributions**) take names off the page that are not known to be public - ([8d320cc](https://github.com/TurtleTech-ehf/meerkat/commit/8d320cc5ced038061d8b75c3b7816f0674fe8d47)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**cv**) keep the HTML component readable inside a dark page - ([8b2d126](https://github.com/TurtleTech-ehf/meerkat/commit/8b2d126c50363c8990bd7590762384bd4d5756fe)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**docs**) make notice titles, signatures and marked code lines readable - ([92dffe0](https://github.com/TurtleTech-ehf/meerkat/commit/92dffe049ea2d78db5755a5d70ea202bf53d9853)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**docs**) make the search hint, list numbers and heading links readable - ([e7202cf](https://github.com/TurtleTech-ehf/meerkat/commit/e7202cfa1de37880b13a00c9a1d089ae957e6056)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**http**) keep repository names out of the log - ([c701221](https://github.com/TurtleTech-ehf/meerkat/commit/c701221d5f5cac5376c934b3ad732f849b645f8a)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**metadata**) export a license only when it is known - ([a0deb76](https://github.com/TurtleTech-ehf/meerkat/commit/a0deb7668991d383caf0bd88b3d0362b185b3be5)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**pypi**) show the version of a project with very many files - ([a228a2c](https://github.com/TurtleTech-ehf/meerkat/commit/a228a2c2677acbf9e92010f2ae32b841da10e9ef)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**rollup**) keep the figures of projects with the same slug apart - ([00badb8](https://github.com/TurtleTech-ehf/meerkat/commit/00badb82d30002cf50f662d32cb71b01a2454a57)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**site**) make the filter hint and footer separators readable - ([a521e18](https://github.com/TurtleTech-ehf/meerkat/commit/a521e1850b327c5aba5895c4d49e1f0793b3ec72)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) put the head tags on pages of every theme - ([5a755b7](https://github.com/TurtleTech-ehf/meerkat/commit/5a755b71e89fd11c7e3f08b309ec951630b85b59)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**stats**) show and report a source that did not answer - ([bbf16c3](https://github.com/TurtleTech-ehf/meerkat/commit/bbf16c38680900b762af385d2d9ae1db1e66ace4)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- (**cv**) correct the render-cv commands - ([960be5f](https://github.com/TurtleTech-ehf/meerkat/commit/960be5f5e867e65e364bdb39e928a4389693f8d6)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.7.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.6.0..v0.7.0) - 2026-12-22
 Numbers that were measured once no longer drop to zero: a source, a repository or a project report that does not
 answer keeps its last figures and is marked `cached`.
