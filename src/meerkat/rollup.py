@@ -17,6 +17,7 @@ from meerkat.contributions import (
     contributions_from_rollup,
     write_cv_outputs,
 )
+from meerkat.coverage import Gaps
 from meerkat.files import atomic_write_text, drop_outdated_names, read_json_object
 from meerkat.http import JsonFetcher, fetch_json
 from meerkat.render import render_rollup_page
@@ -174,7 +175,9 @@ def run_rollup(
     fetcher: JsonFetcher = fetch_json,
     now_utc: str | None = None,
     local_map: dict[str, Any] | None = None,
+    gaps: Gaps | None = None,
 ) -> dict[str, Any]:
+    gaps = Gaps() if gaps is None else gaps
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
 
@@ -188,6 +191,8 @@ def run_rollup(
     rows = [
         _project_row(pref, fetcher, local_map, last_rows.get(pref.slug)) for pref in cfg.projects
     ]
+    for row in rows:
+        gaps.add(row["name"], row, stamp="updated_utc")
     rollup: dict[str, Any] = {
         "schema_version": 2,
         "updated_utc": now,
@@ -208,6 +213,7 @@ def run_rollup(
             fetcher=fetcher,
             previous=contribution_rows(previous),
             now_utc=now,
+            gaps=gaps,
         )
         rollup["contributor"] = {
             "handle": cfg.contributor.handle,

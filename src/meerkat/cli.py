@@ -20,9 +20,20 @@ from meerkat.config import (
     load_rollup_config,
 )
 from meerkat.contributions import contributions_from_rollup, render_cv, run_contributions
+from meerkat.coverage import INCOMPLETE, Gaps, snapshot_gaps
 from meerkat.fetch import run_fetch
 from meerkat.render import render_citing_page
 from meerkat.rollup import run_rollup
+
+
+def _exit_code(gaps: Gaps) -> int:
+    """Name what did not answer, and tell a script about it."""
+    if not gaps.found:
+        return 0
+    print("[warn] this run is incomplete, no answer for:", file=sys.stderr)
+    for line in gaps.lines():
+        print(f"[warn]   {line}", file=sys.stderr)
+    return INCOMPLETE
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
@@ -36,7 +47,8 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         f"Updated {cfg.name} ({stats['updated_utc']}): "
         f"downloads={tot['all_downloads']:,}, citations={tot['citations']:,}"
     )
-    return 0
+    polled = cfg.antics is not None and bool(cfg.antics.share_token)
+    return _exit_code(snapshot_gaps(stats, antics_polled=polled))
 
 
 def _cmd_rollup(args: argparse.Namespace) -> int:
@@ -47,14 +59,15 @@ def _cmd_rollup(args: argparse.Namespace) -> int:
     if getattr(args, "local_map", ""):
         raw = json.loads(Path(args.local_map).read_text(encoding="utf-8"))
         local_map = {str(k): Path(str(v)) for k, v in raw.items()}
-    rollup = run_rollup(cfg, local_map=local_map)
+    gaps = Gaps()
+    rollup = run_rollup(cfg, local_map=local_map, gaps=gaps)
     tot = rollup["totals"]
     print(
         f"Updated rollup '{cfg.scope}' ({rollup['updated_utc']}): "
         f"{tot['ok_count']}/{tot['project_count']} projects, "
         f"downloads={tot['all_downloads']:,}, citations={tot['citations']:,}"
     )
-    return 0
+    return _exit_code(gaps)
 
 
 def _cmd_codegen_cite(args: argparse.Namespace) -> int:
@@ -86,14 +99,15 @@ def _cmd_render_citing(args: argparse.Namespace) -> int:
 
 def _cmd_contributions(args: argparse.Namespace) -> int:
     cfg = load_contributions_config(Path(args.manifest))
-    snap = run_contributions(cfg)
+    gaps = Gaps()
+    snap = run_contributions(cfg, gaps=gaps)
     tot = snap["totals"]
     print(
         f"Updated contributions for @{cfg.contributor.handle} ({snap['updated_utc']}): "
         f"{tot['ok_count']}/{tot['project_count']} projects, "
         f"merged_prs={tot['merged_prs']:,}, reviewed_prs={tot['reviewed_prs']:,}"
     )
-    return 0
+    return _exit_code(gaps)
 
 
 def _cmd_render_cv(args: argparse.Namespace) -> int:

@@ -30,6 +30,7 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
+from meerkat.coverage import Gaps, add_contribution_gaps, day
 from meerkat.files import atomic_write_text, drop_outdated_names, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.markup import Markup, html, latex, latex_url, link_target, one_line, typst
@@ -260,6 +261,8 @@ class _Discovered(NamedTuple):
     repos: list[str]
     merged_complete: bool
     reviews_complete: bool
+    # A request had no complete answer. Without this an incomplete run went as far as it can.
+    failed: bool
 
 
 def _left_out(
@@ -312,6 +315,7 @@ def _discover_via_graphql(
         "pullRequestReviewContributionsByRepository": True,
     }
     any_year_ok = False
+    failed = False
 
     for year in range(start_year, end_year + 1):
         span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
@@ -321,11 +325,14 @@ def _discover_via_graphql(
             if not any_year_ok:
                 return None
             complete = dict.fromkeys(complete, False)
+            failed = True
             continue
         any_year_ok = True
+        failed |= not whole
 
         for key in complete:
             entries = kinds.get(key)
+            failed |= not isinstance(entries, list)
             if not whole or not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
                 complete[key] = False
             for entry in _tables(entries):
@@ -337,7 +344,7 @@ def _discover_via_graphql(
 
     if not any_year_ok:
         return None
-    return _Discovered([found[k] for k in sorted(found)], *complete.values())
+    return _Discovered([found[k] for k in sorted(found)], *complete.values(), failed)
 
 
 def _discover_via_rest(
@@ -349,6 +356,7 @@ def _discover_via_rest(
     counts: dict[str, int] = {}
     seen = 0
     merged_complete = False
+    failed = True
     q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle} is:public")
     for page in range(1, 4):
         data = _table(
@@ -359,10 +367,11 @@ def _discover_via_rest(
             )
         )
         items = data.get("items")
+        total = _count(_search_total(data))
+        failed = total is None or not isinstance(items, list)
         if not isinstance(items, list):
             break
         seen += len(items)
-        total = _count(_search_total(data))
         merged_complete = total is not None and seen >= total
         for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
@@ -374,7 +383,9 @@ def _discover_via_rest(
 
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     # This search covers authored pull requests only.
-    return _Discovered([slug for slug, _ in ranked], merged_complete, reviews_complete=False)
+    return _Discovered(
+        [slug for slug, _ in ranked], merged_complete, reviews_complete=False, failed=failed
+    )
 
 
 def _out_of_sight(
@@ -674,7 +685,10 @@ def collect_upstream_contributions(
     now_utc: str | None = None,
     discovery: DiscoveryConfig | None = None,
     poster: JsonPoster | None = None,
+    gaps: Gaps | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read the numbers of every project. ``gaps`` takes note of what did not answer."""
+    gaps = Gaps() if gaps is None else gaps
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = _github_headers()
     handle = contributor.handle
@@ -701,6 +715,8 @@ def collect_upstream_contributions(
             seen = _discover_via_graphql(handle, disc, left_out, now, headers, effective_poster)
         if seen is None:
             seen = _discover_via_rest(handle, left_out, headers, fetcher)
+        if seen.failed:
+            gaps.missing("the search for projects on GitHub")
         candidates = [*seen.repos, *_out_of_sight(seen, left_out, earlier)]
         discovered = _build_discovered_specs(candidates, specs)
         discovered, kept = discovered[: len(seen.repos)], discovered[len(seen.repos) :]
@@ -771,11 +787,7 @@ def collect_upstream_contributions(
         discovered_rows.append(_ok(row, now, False, published(spec)))
     if unconfirmed:
         # The log of a public workflow is public as well, so the names stay out of it.
-        print(
-            f"[warn] {unconfirmed} published project(s) taken off: "
-            "GitHub did not confirm that they are public",
-            file=sys.stderr,
-        )
+        gaps.missing(f"the visibility of {unconfirmed} published project(s), now taken off")
 
     discovered_rows = [
         row
@@ -792,6 +804,7 @@ def collect_upstream_contributions(
             _update_contributor_rank(row, handle, headers, fetcher)
 
     rows = sorted([*curated_rows, *discovered_rows], key=_by_activity)
+    add_contribution_gaps(gaps, rows)
 
     totals = {
         "project_count": len(rows),
@@ -853,6 +866,11 @@ def _html_link(text: str, url: str) -> str:
     return html(text) if target is None else f'<a href="{html(target)}">{html(text)}</a>'
 
 
+def _kept_from(c: dict[str, Any]) -> list[str]:
+    """The day of the numbers of a project that did not answer in the run of the snapshot."""
+    return [f"as of {day(c.get('fetched_at'))}"] if c.get("status") == "cached" else []
+
+
 def _reach_note(c: dict[str, Any]) -> str:
     bits: list[str] = []
     rank = int(c.get("contributor_rank", 0))
@@ -864,7 +882,7 @@ def _reach_note(c: dict[str, Any]) -> str:
             bits.append(f"{dl:,} {p['registry']} downloads ({p['name']})")
     if not bits and c.get("note"):
         bits.append(str(c["note"]))
-    return "; ".join(bits)
+    return "; ".join(bits + _kept_from(c))
 
 
 def render_cv(
@@ -883,16 +901,20 @@ def render_cv(
     title = str(snapshot.get("title", "Contributions to Other Projects"))
 
     if fmt == "prose":
+        def counts(c: dict[str, Any]) -> str:
+            bits = [f"{c['merged_prs']} merged PRs", f"{c['reviewed_prs']} reviews"]
+            return ", ".join(bits + _kept_from(c))
+
         maint = [
-            f"{c['name']}'s {c['area']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            f"{c['name']}'s {c['area']} ({counts(c)})"
             if c.get("area")
-            else f"{c['name']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            else f"{c['name']} ({counts(c)})"
             for c in rows
             if is_maintainer_role(str(c.get("role", "")))
             and "co-" not in str(c.get("role", "")).lower()
         ]
         comaint = [
-            f"{c['name']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            f"{c['name']} ({counts(c)})"
             for c in rows
             if "co-maintainer" in str(c.get("role", "")).lower()
         ]
@@ -907,7 +929,7 @@ def render_cv(
                 if int(c.get("ecosystem_downloads", 0)) >= 10_000:
                     reg = (c.get("packages") or [{}])[0].get("registry", "registry")
                     bits.append(f"{int(c['ecosystem_downloads']):,} {reg} downloads")
-                contrib.append(f"{c['name']} ({', '.join(bits)})")
+                contrib.append(f"{c['name']} ({', '.join(bits + _kept_from(c))})")
         clauses: list[str] = []
         if maint:
             clauses.append("Maintain " + ", ".join(maint))
@@ -1037,6 +1059,7 @@ def render_cv(
             ]
             if int(c.get("contributor_rank", 0)) > 0:
                 hl.append(f"#{int(c['contributor_rank'])} committer ({int(c.get('commits', 0)):,} commits)")
+            hl.extend(f"Numbers {kept}" for kept in _kept_from(c))
             for p in c.get("packages", []):
                 if int(p.get("downloads", 0)) > 0:
                     hl.append(f"{int(p['downloads']):,} {p['registry']} downloads ({p['name']})")
@@ -1136,6 +1159,7 @@ def run_contributions(
     fetcher: JsonFetcher = fetch_json,
     now_utc: str | None = None,
     poster: JsonPoster | None = None,
+    gaps: Gaps | None = None,
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
@@ -1148,6 +1172,7 @@ def run_contributions(
         now_utc=now,
         discovery=cfg.discovery,
         poster=poster,
+        gaps=gaps,
     )
     snapshot: dict[str, Any] = {
         "schema_version": 2,

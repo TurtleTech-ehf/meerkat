@@ -31,6 +31,7 @@ use crate::collectors::{
     github_token, is_github_slug, status_for, update, val_str,
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
+use crate::coverage::{Gap, Updated, contribution_gaps, gap};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
 use crate::http::{HttpFetcher, encode_component, encode_path};
@@ -739,6 +740,8 @@ struct Discovered {
     repos: Vec<String>,
     merged_complete: bool,
     reviews_complete: bool,
+    /// A request had no complete answer. Without this an incomplete run went as far as it can.
+    failed: bool,
 }
 
 fn discover_via_graphql(
@@ -779,6 +782,7 @@ fn discover_via_graphql(
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let (mut merged_complete, mut reviews_complete) = (true, true);
     let mut any_year_ok = false;
+    let mut failed = false;
 
     for year in start_year..=end_year {
         let body = json!({
@@ -800,11 +804,13 @@ fn discover_via_graphql(
                 return None;
             }
             (merged_complete, reviews_complete) = (false, false);
+            failed = true;
             continue;
         };
         any_year_ok = true;
         // A reply with an error may lack repositories.
         let whole = graphql_errors(&resp).is_empty();
+        failed |= !whole;
 
         for (field, complete) in [
             ("pullRequestContributionsByRepository", &mut merged_complete),
@@ -814,6 +820,7 @@ fn discover_via_graphql(
             ),
         ] {
             let entries = cc.get(field).and_then(|v| v.as_array());
+            failed |= entries.is_none();
             *complete &= whole && entries.is_some_and(|e| e.len() < REPOSITORIES_PER_YEAR);
             for entry in entries.into_iter().flatten() {
                 let Some(repo) = entry.get("repository") else {
@@ -837,6 +844,7 @@ fn discover_via_graphql(
         repos: found.into_values().collect(),
         merged_complete,
         reviews_complete,
+        failed,
     })
 }
 
@@ -849,16 +857,17 @@ fn discover_via_rest(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut seen = 0;
     let mut merged_complete = false;
+    let mut failed = true;
     let handle = encode_component(handle);
 
     for page in 1..=3usize {
         let url = format!(
             "https://api.github.com/search/issues?q=is:pr+is:merged+author:{handle}+-user:{handle}+is:public&sort=updated&order=desc&per_page=100&page={page}"
         );
-        let Some(data) = fetcher.get_json(&url, tok) else {
-            break;
-        };
+        let data = fetcher.get_json(&url, tok).unwrap_or_default();
+        failed = search_total(&data).is_none();
         let Some(items) = data.get("items").and_then(|v| v.as_array()) else {
+            failed = true;
             break;
         };
         seen += items.len() as u64;
@@ -886,6 +895,7 @@ fn discover_via_rest(
         merged_complete,
         // This search covers authored pull requests only.
         reviews_complete: false,
+        failed,
     }
 }
 
@@ -896,6 +906,7 @@ struct DiscoveredProjects {
     found: Vec<ContributionSpec>,
     /// Published before, and out of sight of this run.
     kept: Vec<ContributionSpec>,
+    failed: bool,
 }
 
 /// Discover external public repositories where `handle` has authored or reviewed PRs.
@@ -932,6 +943,7 @@ fn discover_projects(
         mut repos,
         merged_complete,
         reviews_complete,
+        failed,
     } = discover_via_graphql(handle, discovery, &left_out, now, tok, fetcher)
         .unwrap_or_else(|| discover_via_rest(handle, &left_out, tok, fetcher));
 
@@ -954,7 +966,11 @@ fn discover_projects(
     }
     let mut specs = build_discovered_specs(repos, curated_specs);
     let kept = specs.split_off(found);
-    DiscoveredProjects { found: specs, kept }
+    DiscoveredProjects {
+        found: specs,
+        kept,
+        failed,
+    }
 }
 
 /// Most merged pull requests first, then most reviews, most stars and the name.
@@ -998,6 +1014,25 @@ pub fn collect_contributions_batch(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> (Vec<UpstreamContribution>, ContributionsTotals) {
+    let batch = collect_batch(profile, specs, discovery, prev_items, now, fetcher);
+    (batch.rows, batch.totals)
+}
+
+/// The projects of one run, and what kept the list from being complete.
+pub(crate) struct ContributionsBatch {
+    pub(crate) rows: Vec<UpstreamContribution>,
+    pub(crate) totals: ContributionsTotals,
+    pub(crate) gaps: Vec<Gap>,
+}
+
+pub(crate) fn collect_batch(
+    profile: &ContributorProfile,
+    specs: &[ContributionSpec],
+    discovery: &DiscoveryConfig,
+    prev_items: &[UpstreamContribution],
+    now: &str,
+    fetcher: &dyn HttpFetcher,
+) -> ContributionsBatch {
     let token = github_token();
     let tok = token.as_deref();
 
@@ -1120,11 +1155,21 @@ pub fn collect_contributions_batch(
         row.status = status_for(false, prev.map(|p| p.status));
         discovered_rows.push(row);
     }
+    let mut gaps = Vec::new();
+    if discovered.failed {
+        gaps.extend(gap(
+            "the search for projects on GitHub".into(),
+            CollectorStatus::Error,
+            "",
+        ));
+    }
     if unconfirmed > 0 {
         // The log of a public workflow is public as well, so the names stay out of it.
-        eprintln!(
-            "[warn] {unconfirmed} published project(s) taken off: GitHub did not confirm that they are public"
-        );
+        gaps.extend(gap(
+            format!("the visibility of {unconfirmed} published project(s), now taken off"),
+            CollectorStatus::Error,
+            "",
+        ));
     }
     discovered_rows
         .retain(|row| passes_discovery_threshold(row.merged_prs, row.reviewed_prs, discovery));
@@ -1148,7 +1193,8 @@ pub fn collect_contributions_batch(
 
     sort_contributions(&mut rows);
     let totals = compute_contributions_totals(&rows);
-    (rows, totals)
+    gaps.extend(contribution_gaps(&rows));
+    ContributionsBatch { rows, totals, gaps }
 }
 
 fn load_previous_contributions(
@@ -1166,6 +1212,15 @@ pub fn run_contributions(
     fetcher: &dyn HttpFetcher,
     now_utc: Option<&str>,
 ) -> Result<ContributionsSnapshot> {
+    Ok(update_contributions(cfg, fetcher, now_utc)?.document)
+}
+
+/// Write the contribution files anew and name what did not answer for them.
+pub fn update_contributions(
+    cfg: &ContributionsConfig,
+    fetcher: &dyn HttpFetcher,
+    now_utc: Option<&str>,
+) -> Result<Updated<ContributionsSnapshot>> {
     let now = now_utc
         .map(str::to_string)
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -1174,7 +1229,11 @@ pub fn run_contributions(
     let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
     let prev = load_previous_contributions(&json_abs, capnp_abs.as_deref());
 
-    let (contributions, totals) = collect_contributions_batch(
+    let ContributionsBatch {
+        rows: contributions,
+        totals,
+        gaps,
+    } = collect_batch(
         &cfg.contributor,
         &cfg.contributions,
         &cfg.discovery,
@@ -1220,7 +1279,10 @@ pub fn run_contributions(
 
     write_cv_outputs(&snap, &cfg.cv, &cfg.root_dir)?;
 
-    Ok(snap)
+    Ok(Updated {
+        document: snap,
+        gaps,
+    })
 }
 
 #[cfg(test)]

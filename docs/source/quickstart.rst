@@ -49,6 +49,11 @@ Generate the report from the directory containing the configuration.
 Open the page under ``docs/orgmode/`` and check the totals against the JSON
 under ``docs/source/_static/``. To compare several projects, see :doc:`rollups`.
 
+When a source does not answer, its last figures stay on the page with the date
+they are from. A source that never answered shows ``n/a`` instead of a zero. The
+command names both, writes all files and ends with exit code 3, as ``rollup`` and
+``contributions`` do. Other errors end with exit code 1 or 2.
+
 To run the same command in GitHub Actions, add this step to a job that
 checks out the repository. It writes the files named under ``[output]`` and
 commits nothing, so the job has to commit or deploy them afterwards.
@@ -60,3 +65,7 @@ commits nothing, so the job has to commit or deploy them afterwards.
        config: meerkat.toml
      env:
        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+An incomplete run gives a warning there and sets the output ``complete`` to
+``false``, so that a later step can still commit the files. Set the input
+``fail-on-incomplete`` to ``true`` to make it an error.

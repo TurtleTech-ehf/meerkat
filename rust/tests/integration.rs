@@ -2137,3 +2137,174 @@ fn a_withdrawn_name_leaves_every_file() {
         }
     }
 }
+
+/// A project whose sources all fail in one way or another, except for npm.
+fn half_answered(format: &str) -> (TempDir, StatsSnapshot, String, String) {
+    let dir = TempDir::new().unwrap();
+    let manifest = format!(
+        "[project]\nname = 'demo'\nrepo = 'acme/demo'\n\
+         [registries]\ncrates = ['kept']\npypi = ['half']\nconda_forge = ['never']\nnpm = ['fresh']\n\
+         [scholarly]\ndois = ['10.1000/silent']\nzenodo_records = ['42']\n\
+         [codebase]\nenabled = false\ngit_health = false\n\
+         [output]\nformat = '{format}'\njson = 'stats.json'\nsvg = 'chart.svg'\npage = 'page.txt'\n"
+    );
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let kept = PackageMetrics {
+        name: "kept".into(),
+        downloads: 900,
+        recent_downloads: 40,
+        versions: 3,
+        fetched_at: "2020-01-02T03:04:05Z".into(),
+        ..Default::default()
+    };
+    let earlier = StatsSnapshot {
+        crates: BTreeMap::from([("kept".to_string(), kept)]),
+        ..Default::default()
+    };
+    fs::write(
+        dir.path().join("stats.json"),
+        serde_json::to_vec(&earlier).unwrap(),
+    )
+    .unwrap();
+    let fetcher = MockFetcher::new()
+        .with_json("registry.npmjs.org", json!({"version": "2.0.0"}))
+        .with_json("api.npmjs.org", json!({"downloads": 70}))
+        // The package is known, but the service that counts its downloads is away.
+        .with_json(
+            "pypi.org/pypi/half",
+            json!({"info": {"version": "0.3.0"}, "releases": {"0.3.0": []}}),
+        )
+        // The releases are known, but nothing else about the repository is.
+        .with_json(
+            "/repos/acme/demo/releases",
+            json!([{"tag_name": "v1", "assets": [{"download_count": 5}]}]),
+        );
+    let cfg = load_project_config(&dir.path().join("meerkat.toml")).unwrap();
+    let stats = run_fetch(&cfg, &fetcher, Some("2026-12-15T06:00:00Z")).unwrap();
+    let page = fs::read_to_string(dir.path().join("page.txt")).unwrap();
+    let chart = fs::read_to_string(dir.path().join("chart.svg")).unwrap();
+    (dir, stats, page, chart)
+}
+
+#[test]
+fn a_source_that_does_not_answer_is_no_zero() {
+    use CollectorStatus::{Cached, Error, Ok};
+    for (format, tag) in [("org", "=v1="), ("myst", "`v1`")] {
+        let (_dir, stats, page, chart) = half_answered(format);
+        assert_eq!(stats.crates["kept"].status, Cached);
+        assert_eq!(stats.crates["kept"].fetched_at, "2020-01-02T03:04:05Z");
+        assert_eq!(stats.pypi["half"].status, Error);
+        assert_eq!(stats.conda_forge["never"].status, Error);
+        assert_eq!(stats.npm["fresh"].status, Ok);
+        assert_eq!(stats.github.as_ref().unwrap().status, Error);
+        assert_eq!(stats.scholarly.works[0].status, Error);
+
+        for part in [
+            "| 900 (as of 2020-01-02) | 40 (90d), 3 versions |",
+            "| 70 (30d) |",
+            &format!("| {tag} | n/a | no answer so far |"),
+            "**n/a**",
+            "Not every source answered on 2026-12-15 UTC.",
+            "Kept from an earlier run: crates.io kept (2020-01-02).",
+            "Without complete figures so far, so the totals are too low: PyPI half, conda-forge never, ",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+        assert_eq!(page.matches("| n/a | no answer so far |").count(), 3);
+        for wrong in ["0 stars", "(Crossref)", "unique downloads"] {
+            assert!(!page.contains(wrong), "{wrong}\n{page}");
+        }
+        assert!(chart.contains(">900 (*)</text>") && chart.contains("(*) from an earlier run"));
+        assert_eq!(chart.matches(">n/a</text>").count(), 3);
+    }
+}
+
+/// Run the program without a way to any service.
+fn offline(dir: &TempDir, args: &[&str]) -> (Option<i32>, String) {
+    let unreachable = "http://127.0.0.1:1";
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_meerkat"))
+        .args(args)
+        .current_dir(dir.path())
+        .env("https_proxy", unreachable)
+        .env("HTTPS_PROXY", unreachable)
+        .env("ALL_PROXY", unreachable)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stderr).to_string();
+    (run.status.code(), said)
+}
+
+#[test]
+fn an_incomplete_run_ends_with_its_own_exit_code() {
+    let (dir, _, _, _) = half_answered("org");
+    let manifest = "[project]\nname = 'demo'\n[registries]\ncrates = ['kept']\n\
+                    [codebase]\nenabled = false\ngit_health = false\n\
+                    [output]\njson = 'stats.json'\n";
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let (code, said) = offline(&dir, &["fetch"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("crates.io kept (kept from 2020-01-02)"),
+        "{said}"
+    );
+
+    let nothing_to_ask = "[project]\nname = 'demo'\n[output]\njson = 'stats.json'\n";
+    fs::write(dir.path().join("meerkat.toml"), nothing_to_ask).unwrap();
+    assert_eq!(offline(&dir, &["fetch"]).0, Some(0));
+
+    let kept = json!({
+        "name": "kept", "slug": "kept", "repo": "acme/kept", "merged_prs": 9,
+        "fetched_at": "2020-01-02T03:04:05Z",
+    });
+    fs::write(
+        dir.path().join("all.json"),
+        json!({ "contributions": [kept] }).to_string(),
+    )
+    .unwrap();
+    let projects =
+        "[[contributions]]\nrepo = 'acme/kept'\n[[contributions]]\nrepo = 'acme/ghost'\n";
+    let outputs =
+        "[output]\nformat = 'myst'\njson = 'all.json'\npage = 'all.md'\nsvg = 'all.svg'\n";
+    fs::write(
+        dir.path().join("contributions.toml"),
+        format!("[contributor]\nhandle = 'octocat'\n{projects}{outputs}"),
+    )
+    .unwrap();
+    let (code, said) = offline(&dir, &["contributions"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("kept (kept from 2020-01-02)") && said.contains("ghost (no figures"));
+    let page = fs::read_to_string(dir.path().join("all.md")).unwrap();
+    assert!(page.contains("as of 2020-01-02 |"), "{page}");
+    assert!(page.contains("Without figures so far, and not listed: ghost."));
+    let snapshot: ContributionsSnapshot =
+        serde_json::from_slice(&fs::read(dir.path().join("all.json")).unwrap()).unwrap();
+    for format in [
+        CvFormat::Latex,
+        CvFormat::Typst,
+        CvFormat::Org,
+        CvFormat::Markdown,
+        CvFormat::JsonResume,
+        CvFormat::Html,
+        CvFormat::Prose,
+    ] {
+        let text = render_cv(&snapshot, format, &CvRenderOptions::default());
+        assert!(text.contains("as of 2020-01-02"), "{format:?}: {text}");
+        assert!(!text.contains("ghost"), "{format:?}: {text}");
+    }
+    let chart = render_contributions_svg(&snapshot);
+    assert!(chart.contains("as of 2020-01-02") && !chart.contains(">ghost<"));
+
+    fs::write(
+        dir.path().join("rollup.toml"),
+        "[rollup]\ntitle = 'All'\n[[projects]]\nname = 'Demo'\n\
+         stats_json_url = 'https://demo.example/stats.json'\n[output]\njson = 'rollup.json'\n",
+    )
+    .unwrap();
+    let (code, said) = offline(&dir, &["rollup", "--manifest", "rollup.toml"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("Demo (no figures so far)"), "{said}");
+}

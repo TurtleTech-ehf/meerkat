@@ -19,11 +19,12 @@ use std::path::{Path, PathBuf};
 
 use crate::config::CvOutputsConfig;
 use crate::contributions::{by_activity, compute_contributions_totals};
+use crate::coverage::day;
 use crate::fetch::atomic_write;
 use crate::markup::{Markup, html, latex, latex_url, link_target, one_line, typst};
 use crate::model::{
-    ContributionsSnapshot, ContributionsTotals, ContributorProfile, PortfolioRollup,
-    UpstreamContribution, saturating_sum,
+    CollectorStatus, ContributionsSnapshot, ContributionsTotals, ContributorProfile,
+    PortfolioRollup, UpstreamContribution, saturating_sum,
 };
 use crate::paths::inside;
 use crate::svg::format_commas;
@@ -94,6 +95,8 @@ impl<'a> Selection<'a> {
         let mut rows: Vec<&UpstreamContribution> = snap
             .contributions
             .iter()
+            // Without an answer there are no numbers yet, and zeros would be wrong
+            .filter(|c| c.status != CollectorStatus::Error)
             .filter(|c| c.merged_prs >= opts.min_merged_prs)
             .collect();
         rows.sort_by(|a, b| by_activity(a, b));
@@ -157,6 +160,11 @@ fn table_row(page: Markup, c: &UpstreamContribution) -> String {
     )
 }
 
+/// The day of the numbers of a project that did not answer in the run of the snapshot.
+fn kept_from(c: &UpstreamContribution) -> Option<String> {
+    (c.status == CollectorStatus::Cached).then(|| format!("as of {}", day(&c.fetched_at)))
+}
+
 fn format_reach_notes(c: &UpstreamContribution) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(rank) = c.rank_label() {
@@ -175,6 +183,7 @@ fn format_reach_notes(c: &UpstreamContribution) -> String {
     if !c.note.is_empty() {
         parts.push(c.note.clone());
     }
+    parts.extend(kept_from(c));
     parts.join("; ")
 }
 
@@ -215,6 +224,7 @@ fn format_project_clause(c: &UpstreamContribution) -> String {
             top_pkg.registry
         ));
     }
+    details.extend(kept_from(c));
     let clause = if details.is_empty() {
         target
     } else {
@@ -605,6 +615,7 @@ pub fn render_cv_json_resume(snap: &ContributionsSnapshot, opts: &CvRenderOption
                     ));
                 }
             }
+            highlights.extend(kept_from(c).map(|day| format!("Numbers {day}")));
             highlights.extend(c.highlights.iter().cloned());
 
             let mut keywords = vec!["open-source".to_string(), c.role.clone()];

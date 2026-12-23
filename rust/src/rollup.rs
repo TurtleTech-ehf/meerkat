@@ -10,7 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{RollupConfig, RollupProjectRef};
-use crate::contributions::collect_contributions_batch;
+use crate::contributions::{ContributionsBatch, collect_batch};
+use crate::coverage::{Updated, project_gaps};
 use crate::cv::{contributions_from_rollup, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
 use crate::http::HttpFetcher;
@@ -200,6 +201,16 @@ pub fn run_rollup(
     now_utc: Option<&str>,
     local_map: Option<&HashMap<String, PathBuf>>,
 ) -> Result<PortfolioRollup> {
+    Ok(update_rollup(cfg, fetcher, now_utc, local_map)?.document)
+}
+
+/// Write the portfolio files anew and name what did not answer for them.
+pub fn update_rollup(
+    cfg: &RollupConfig,
+    fetcher: &dyn HttpFetcher,
+    now_utc: Option<&str>,
+    local_map: Option<&HashMap<String, PathBuf>>,
+) -> Result<Updated<PortfolioRollup>> {
     let now = now_utc
         .map(str::to_string)
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -230,11 +241,12 @@ pub fn run_rollup(
         })
         .collect();
     let totals = rollup_totals(&rows);
+    let mut missing = project_gaps(&rows);
 
     let (contributor, contributions, contributions_totals) = if let Some(ref prof) = cfg.contributor
     {
         if !cfg.contributions.is_empty() || cfg.discovery.enabled {
-            let (items, ctot) = collect_contributions_batch(
+            let ContributionsBatch { rows, totals, gaps } = collect_batch(
                 prof,
                 &cfg.contributions,
                 &cfg.discovery,
@@ -242,7 +254,8 @@ pub fn run_rollup(
                 &now,
                 fetcher,
             );
-            (Some(prof.clone()), items, Some(ctot))
+            missing.extend(gaps);
+            (Some(prof.clone()), rows, Some(totals))
         } else {
             (Some(prof.clone()), Vec::new(), None)
         }
@@ -292,5 +305,8 @@ pub fn run_rollup(
         atomic_write(&page_abs, render_rollup_page(cfg, &rollup).as_bytes())?;
     }
 
-    Ok(rollup)
+    Ok(Updated {
+        document: rollup,
+        gaps: missing,
+    })
 }

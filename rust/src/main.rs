@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use meerkat::cite_codegen::{
     check_citations, generate_cpp_header, generate_python_module, generate_rust_module,
@@ -14,13 +15,14 @@ use meerkat::codebase::{collect_git_health, scan_codebase};
 use meerkat::config::{
     load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
 };
-use meerkat::contributions::run_contributions;
+use meerkat::contributions::update_contributions;
+use meerkat::coverage::Updated;
 use meerkat::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
-use meerkat::fetch::run_fetch;
+use meerkat::fetch::update_stats;
 use meerkat::http::UreqFetcher;
 use meerkat::model::{ContributionsSnapshot, PortfolioRollup, StatsSnapshot};
 use meerkat::render::render_citing_page;
-use meerkat::rollup::run_rollup;
+use meerkat::rollup::update_rollup;
 use meerkat::standards::{
     SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
     export_rocrate_jsonld, format_biblatex_software, sha256_hex,
@@ -249,7 +251,22 @@ fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+/// The files are written, but a source did not answer for them.
+const INCOMPLETE: u8 = 3;
+
+/// Name what did not answer, and tell a script about it.
+fn exit_code<T>(updated: &Updated<T>) -> ExitCode {
+    if updated.gaps.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("[warn] this run is incomplete, no answer for:");
+    for gap in &updated.gaps {
+        eprintln!("[warn]   {gap}");
+    }
+    ExitCode::from(INCOMPLETE)
+}
+
+fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     let fetcher = UreqFetcher::default();
 
@@ -262,7 +279,8 @@ fn main() -> Result<()> {
                 config = PathBuf::from("adoption-stats.toml");
             }
             let cfg = load_project_config(&config)?;
-            let stats = run_fetch(&cfg, &fetcher, None)?;
+            let updated = update_stats(&cfg, &fetcher, None)?;
+            let stats = &updated.document;
             let sloc = stats
                 .codebase
                 .as_ref()
@@ -275,6 +293,7 @@ fn main() -> Result<()> {
                 format_commas(stats.totals.all_downloads),
                 format_commas(stats.totals.citations),
             );
+            return Ok(exit_code(&updated));
         }
         Commands::Rollup {
             manifest,
@@ -293,7 +312,8 @@ fn main() -> Result<()> {
                 }
                 None => None,
             };
-            let rollup = run_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
+            let updated = update_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
+            let rollup = &updated.document;
             let upstream_part = rollup
                 .contributions_totals
                 .as_ref()
@@ -315,10 +335,12 @@ fn main() -> Result<()> {
                 format_commas(rollup.totals.all_downloads),
                 format_commas(rollup.totals.citations),
             );
+            return Ok(exit_code(&updated));
         }
         Commands::Contributions { manifest } => {
             let cfg = load_contributions_config(&manifest)?;
-            let snap = run_contributions(&cfg, &fetcher, None)?;
+            let updated = update_contributions(&cfg, &fetcher, None)?;
+            let snap = &updated.document;
             println!(
                 "Updated upstream contributions for @{} ({}): {}/{} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
                 snap.contributor.handle,
@@ -329,6 +351,7 @@ fn main() -> Result<()> {
                 format_commas(snap.totals.reviewed_prs),
                 snap.totals.maintainer_count,
             );
+            return Ok(exit_code(&updated));
         }
         Commands::RenderCv {
             input,
@@ -909,5 +932,5 @@ fn main() -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

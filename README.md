@@ -72,6 +72,8 @@ Add this step to a job in `.github/workflows/update_stats.yml`. It writes the fi
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The action turns that into a warning and sets its output `complete` to `false`, so that a later step can still commit the files. Set `fail-on-incomplete: true` to make it an error.
+
 ## Method-Aware Runtime Citations (`citations.toml`)
 
 ```bash

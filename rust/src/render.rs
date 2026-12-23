@@ -3,12 +3,13 @@
 //! `tokei` codebase + Git health sections).
 
 use crate::config::{ContributionsConfig, ProjectConfig, RollupConfig};
+use crate::coverage::{day, shown, snapshot_gaps};
 use crate::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
 use crate::markup::{Markup, html, link_target, one_line, rst_code, rst_text, yaml_string};
 use crate::model::{
     AnticsMetrics, CitationManifest, CodebaseMetrics, CollectorStatus, ContributionsSnapshot,
-    FairnessReport, GitHealthMetrics, PortfolioRollup, ScholarlyMetrics, StatsSnapshot,
-    SustainabilityMetrics,
+    FairnessReport, GitHealthMetrics, GitHubMetrics, PackageMetrics, PortfolioRollup,
+    ScholarlyMetrics, StatsSnapshot, SustainabilityMetrics,
 };
 use crate::svg::{format_commas, kept_note};
 
@@ -36,6 +37,63 @@ impl ChannelRow {
     }
 }
 
+const NO_ANSWER: &str = "no answer so far";
+
+fn package_count(info: &PackageMetrics, count: String) -> String {
+    shown(info.status, &info.fetched_at, count)
+}
+
+fn package_notes(info: &PackageMetrics, notes: String) -> String {
+    if info.status == CollectorStatus::Error {
+        NO_ANSWER.into()
+    } else {
+        notes
+    }
+}
+
+/// Stars and forks of the project for the summary. `bar` separates the two.
+fn community(gh: &GitHubMetrics, bar: &str) -> String {
+    let counts = format!(
+        "{} stars {bar} {} forks",
+        format_commas(gh.stars),
+        format_commas(gh.forks)
+    );
+    shown(gh.status, &gh.fetched_at, counts)
+}
+
+/// What the totals of a page lack, when a source did not answer.
+fn gap_note(page: Markup, cfg: &ProjectConfig, stats: &StatsSnapshot) -> Vec<String> {
+    let gaps = snapshot_gaps(cfg, stats);
+    if gaps.is_empty() {
+        return Vec::new();
+    }
+    let list = |kept: bool| -> Vec<String> {
+        gaps.iter()
+            .filter(|gap| gap.kept_from.is_some() == kept)
+            .map(|gap| match &gap.kept_from {
+                Some(day) => format!("{} ({})", page.text(&gap.source), page.text(day)),
+                None => page.text(&gap.source),
+            })
+            .collect()
+    };
+    let mut note = format!(
+        "Not every source answered on {} UTC.",
+        page.text(day(&stats.updated_utc))
+    );
+    for (names, meaning) in [
+        (list(true), "Kept from an earlier run"),
+        (
+            list(false),
+            "Without complete figures so far, so the totals are too low",
+        ),
+    ] {
+        if !names.is_empty() {
+            note.push_str(&format!(" {meaning}: {}.", names.join(", ")));
+        }
+    }
+    vec![note, String::new()]
+}
+
 fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
     let mut rows = Vec::new();
     for (name, info) in &stats.crates {
@@ -59,8 +117,8 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             },
             artifact: name.clone(),
             latest: info.latest_version.clone(),
-            downloads: format_commas(info.downloads),
-            notes,
+            downloads: package_count(info, format_commas(info.downloads)),
+            notes: package_notes(info, notes),
         });
     }
     for (name, info) in &stats.pypi {
@@ -84,8 +142,8 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             },
             artifact: name.clone(),
             latest: info.latest_version.clone(),
-            downloads: format_commas(info.downloads),
-            notes,
+            downloads: package_count(info, format_commas(info.downloads)),
+            notes: package_notes(info, notes),
         });
     }
     for (name, info) in &stats.conda_forge {
@@ -110,8 +168,8 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             },
             artifact: name.clone(),
             latest: info.latest_version.clone(),
-            downloads: format_commas(info.downloads),
-            notes,
+            downloads: package_count(info, format_commas(info.downloads)),
+            notes: package_notes(info, notes),
         });
     }
     for (name, info) in &stats.npm {
@@ -124,7 +182,7 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             },
             artifact: name.clone(),
             latest: info.latest_version.clone(),
-            downloads: format!("{} (30d)", format_commas(info.last_month)),
+            downloads: package_count(info, format!("{} (30d)", format_commas(info.last_month))),
             notes: "npm registry".into(),
         });
     }
@@ -138,7 +196,7 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             },
             artifact: name.clone(),
             latest: info.latest_version.clone(),
-            downloads: format!("{} (30d)", format_commas(info.last_month)),
+            downloads: package_count(info, format!("{} (30d)", format_commas(info.last_month))),
             notes: "CRAN logs".into(),
         });
     }
@@ -148,8 +206,16 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
             url: format!("{}/releases", gh.url),
             artifact: "Release assets & installers".into(),
             latest: gh.latest_tag.clone(),
-            downloads: format_commas(gh.release_downloads),
-            notes: format!("{} tagged releases", gh.release_count),
+            downloads: shown(
+                gh.status,
+                &gh.fetched_at,
+                format_commas(gh.release_downloads),
+            ),
+            notes: if gh.status == CollectorStatus::Error {
+                NO_ANSWER.into()
+            } else {
+                format!("{} tagged releases", gh.release_count)
+            },
         });
     }
     for eco in &stats.ecosystems {
@@ -168,22 +234,31 @@ fn channel_rows(stats: &StatsSnapshot, page: Markup) -> Vec<ChannelRow> {
 /// Table rows of the publications and archives.
 fn scholarly_rows(scholarly: &ScholarlyMetrics, page: Markup) -> Vec<String> {
     let works = scholarly.works.iter().map(|w| {
+        let counts = format!(
+            "{} (Crossref) / {} (OpenAlex)",
+            format_commas(w.crossref_citations),
+            format_commas(w.openalex_citations)
+        );
         format!(
-            "| {} | {} | {} (Crossref) / {} (OpenAlex) | {} |",
+            "| {} | {} | {} | {} |",
             page.cell(&w.label),
             page.doi(&format!("doi:{}", w.doi), &w.doi),
-            format_commas(w.crossref_citations),
-            format_commas(w.openalex_citations),
+            shown(w.status, &w.fetched_at, counts),
             page.cell(&w.kind)
         )
     });
     let archives = scholarly.zenodo.iter().map(|z| {
-        let views = format!("{} unique views {}", format_commas(z.unique_views), z.note);
+        let views = if z.status == CollectorStatus::Error {
+            z.note.clone()
+        } else {
+            format!("{} unique views {}", format_commas(z.unique_views), z.note)
+        };
+        let downloads = format!("{} unique downloads", format_commas(z.unique_downloads));
         format!(
-            "| {} | {} | {} unique downloads | {} |",
+            "| {} | {} | {} | {} |",
             page.cell(&z.label),
             page.doi(&format!("doi:{}", z.doi), &z.doi),
-            format_commas(z.unique_downloads),
+            shown(z.status, &z.fetched_at, downloads),
             page.cell(&views)
         )
     });
@@ -470,6 +545,16 @@ fn widget_lines(antics: &AnticsMetrics) -> Option<Vec<String>> {
     ])
 }
 
+/// The period of the traffic numbers, with their day when a later run did not renew them.
+fn antics_period(page: Markup, antics: &AnticsMetrics) -> String {
+    let period = page.text(&antics.period);
+    if antics.status == CollectorStatus::Cached {
+        format!("{period}, as of {}", page.text(day(&antics.fetched_at)))
+    } else {
+        period
+    }
+}
+
 fn render_antics_org(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
     let page = Markup::Org;
     let domain = if !antics.domain.is_empty() {
@@ -498,7 +583,7 @@ fn render_antics_org(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
             String::new(),
             format!(
                 "| Metric ({} snapshot) | Count |",
-                page.text(&antics.period)
+                antics_period(page, antics)
             ),
             "|---+---|".into(),
             format!("| Visitor-days | {} |", format_commas(antics.visitor_days)),
@@ -553,7 +638,7 @@ fn render_antics_md(cfg: &ProjectConfig, antics: &AnticsMetrics) -> String {
             String::new(),
             format!(
                 "| Metric ({} snapshot) | Count |",
-                page.text(&antics.period)
+                antics_period(page, antics)
             ),
             "|---|---:|".into(),
             format!("| Visitor-days | {} |", format_commas(antics.visitor_days)),
@@ -652,11 +737,7 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
                 "   .. grid-item-card:: GitHub Community".into(),
                 "      :text-align: center".into(),
                 String::new(),
-                format!(
-                    "      **{} stars | {} forks**",
-                    format_commas(gh.stars),
-                    format_commas(gh.forks)
-                ),
+                format!("      **{}**", community(gh, "|")),
                 String::new(),
                 format!(
                     "      {} releases ({})",
@@ -691,11 +772,7 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         if let Some(ref gh) = stats.github {
             lines.extend([
                 "   * - **GitHub Community**".into(),
-                format!(
-                    "     - **{} stars | {} forks**",
-                    format_commas(gh.stars),
-                    format_commas(gh.forks)
-                ),
+                format!("     - **{}**", community(gh, "|")),
                 format!(
                     "     - {} releases ({})",
                     gh.release_count,
@@ -738,6 +815,9 @@ fn render_project_org(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         String::new(),
         "* Package Registries & Releases".into(),
         String::new(),
+    ]);
+    lines.extend(gap_note(page, cfg, stats));
+    lines.extend([
         "| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |".into(),
         "|---------+--------------------+--------+-----------------+----------------|".into(),
     ]);
@@ -852,9 +932,8 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         ]);
         if let Some(ref gh) = stats.github {
             lines.push(format!(
-                "| **GitHub Community** | **{} stars \\| {} forks** | {} releases ({}) |",
-                format_commas(gh.stars),
-                format_commas(gh.forks),
+                "| **GitHub Community** | **{}** | {} releases ({}) |",
+                community(gh, "\\|"),
                 gh.release_count,
                 page.text(&gh.latest_tag)
             ));
@@ -897,9 +976,9 @@ fn render_project_md(cfg: &ProjectConfig, stats: &StatsSnapshot) -> String {
         }
     }
 
+    lines.extend(["## Package Registries & Releases".into(), String::new()]);
+    lines.extend(gap_note(page, cfg, stats));
     lines.extend([
-        "## Package Registries & Releases".into(),
-        String::new(),
         "| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |".into(),
         "|---|---|---|---:|---|".into(),
     ]);
@@ -1144,6 +1223,7 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
             include_header: true,
             ..Default::default()
         };
+        lines.extend(unmeasured_note(page, &csnap));
         let block = if org {
             render_cv(&csnap, CvFormat::Org, &opts)
         } else {
@@ -1154,6 +1234,24 @@ pub fn render_rollup_page(cfg: &RollupConfig, rollup: &PortfolioRollup) -> Strin
     }
 
     lines.join("\n")
+}
+
+/// The projects that no table shows, because GitHub never answered for them.
+fn unmeasured_note(page: Markup, snap: &ContributionsSnapshot) -> Vec<String> {
+    let names: Vec<String> = snap
+        .contributions
+        .iter()
+        .filter(|row| row.status == CollectorStatus::Error)
+        .map(|row| page.text(&row.name))
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let note = format!(
+        "Without figures so far, and not listed: {}.",
+        names.join(", ")
+    );
+    vec![note, String::new()]
 }
 
 pub fn render_contributions_page(
@@ -1194,6 +1292,8 @@ pub fn render_contributions_page(
         include_header: false,
         ..Default::default()
     };
+    let page = if org { Markup::Org } else { Markup::Markdown };
+    lines.extend(unmeasured_note(page, snap));
     let body = if org {
         render_cv(snap, CvFormat::Org, &opts)
     } else {
