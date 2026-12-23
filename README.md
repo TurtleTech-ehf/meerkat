@@ -92,9 +92,11 @@ Track contributions to external projects you maintain or contribute to (merged P
 
 ```bash
 GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
-meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex
-meerkat render-cv --in dist/contributions.json --format prose
+meerkat render-cv --in examples/dist/contributions.json --format latex --out cv_oss.tex
+meerkat render-cv --in examples/dist/contributions.json --format prose
 ```
+
+Paths in a manifest are relative to the manifest, so its files are in `examples/dist/`. The Rust client also reads the Cap'n Proto copy `examples/dist/contributions.capnp.bin`.
 
 Live example: [research.rgoswami.me/software/stats/#upstream-contributions](https://research.rgoswami.me/software/stats/#upstream-contributions) · Guide: [meerkat.turtletech.us/docs/contributions.html](https://meerkat.turtletech.us/docs/contributions.html).
 

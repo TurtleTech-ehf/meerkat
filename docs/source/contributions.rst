@@ -93,18 +93,20 @@ Fetch live upstream metrics and emit all configured outputs (set
 
    GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
 
-Render any CV / resume artifact on demand from a saved ``contributions.json``,
-``contributions.capnp.bin``, or ``rollup.json`` snapshot:
+Paths in a manifest are relative to the manifest, so its files are in
+``examples/dist/``. Render any CV / resume artifact on demand from a saved
+``contributions.json`` or ``rollup.json`` snapshot. The Rust client also reads
+``contributions.capnp.bin``:
 
 .. code-block:: bash
 
-   meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex
-   meerkat render-cv --in dist/contributions.json --format typst --out cv_oss.typ
-   meerkat render-cv --in dist/contributions.json --format org --out cv_oss.org
-   meerkat render-cv --in dist/contributions.json --format markdown --out cv_oss.md
-   meerkat render-cv --in dist/contributions.json --format json-resume --out resume.json
-   meerkat render-cv --in dist/contributions.json --format html --out cv_oss.html
-   meerkat render-cv --in dist/contributions.json --format prose --max-items 6 --min-prs 5
+   meerkat render-cv --in examples/dist/contributions.json --format latex --out cv_oss.tex
+   meerkat render-cv --in examples/dist/contributions.json --format typst --out cv_oss.typ
+   meerkat render-cv --in examples/dist/contributions.json --format org --out cv_oss.org
+   meerkat render-cv --in examples/dist/contributions.json --format markdown --out cv_oss.md
+   meerkat render-cv --in examples/dist/contributions.json --format json-resume --out resume.json
+   meerkat render-cv --in examples/dist/contributions.json --format html --out cv_oss.html
+   meerkat render-cv --in examples/dist/contributions.json --format prose --max-items 6 --min-prs 5
 
 Embedding in ``rollup.toml``
 ----------------------------

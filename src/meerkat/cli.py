@@ -113,7 +113,14 @@ def _cmd_contributions(args: argparse.Namespace) -> int:
 def _cmd_render_cv(args: argparse.Namespace) -> int:
     import json
 
-    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(Path(args.input).read_bytes())
+    except ValueError as exc:
+        raise ConfigError(
+            f"{args.input} is not JSON. Use the .json copy of a Cap'n Proto snapshot"
+        ) from exc
+    if not isinstance(raw, dict) or not raw.keys() & {"contributions", "rollup"}:
+        raise ConfigError(f"{args.input} is neither a contributions nor a rollup snapshot")
     snap = raw if "contributions" in raw and "totals" in raw and "rollup" not in raw else contributions_from_rollup(raw)
     rendered = render_cv(
         snap,
@@ -211,6 +218,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ConfigError, RuntimeError, ValueError) as exc:
+    except (ConfigError, OSError, RuntimeError, ValueError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
