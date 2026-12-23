@@ -75,9 +75,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      # A test counts the commits of this repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -88,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          commit="${GITHUB_SHA}"
+          commit="$(git rev-parse HEAD)"
           rustc_ver="$(rustc --version)"
           cargo test --locked
           cargo build --release --locked --bin meerkat
