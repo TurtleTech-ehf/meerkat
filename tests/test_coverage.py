@@ -116,6 +116,17 @@ def test_a_source_that_does_not_answer_is_no_zero(
     assert "npm fresh" not in said
 
 
+def test_the_log_names_no_repository_that_may_be_private(
+    web: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert web == {}
+    assert client.fetch_json("https://api.github.com/repos/acme/secret-name") is None
+    assert client.fetch_json("https://demo.example/stats.json") is None
+    said = capsys.readouterr().err
+    assert "https://api.github.com/" in said and "secret-name" not in said
+    assert "https://demo.example/stats.json" in said
+
+
 def test_a_run_with_every_answer_succeeds(tmp_path: Path, web: dict[str, Any]) -> None:
     manifest = tmp_path / "meerkat.toml"
     manifest.write_text(

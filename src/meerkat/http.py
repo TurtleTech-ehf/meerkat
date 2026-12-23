@@ -67,6 +67,15 @@ def _redact_userinfo(url: str) -> str:
     return re.sub(r"//[^/?#]*@", "//***@", url)
 
 
+def _for_log(url: str) -> str:
+    """``url`` as a log may show it.
+
+    A lookup on GitHub can name a private repository, and the log of a public workflow is public.
+    """
+    parts = urllib.parse.urlsplit(url)
+    return "https://api.github.com/..." if parts.hostname == "api.github.com" else url
+
+
 def _is_loopback(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname in _LOOPBACK_HOSTS
 
@@ -233,7 +242,7 @@ def _get(
             if attempt < max_retries and not isinstance(exc, (RecursionError, ValueError)):
                 time.sleep(0.25 * (2**attempt))
                 continue
-            print(f"[warn] failed to fetch {url}: {exc}", file=sys.stderr)
+            print(f"[warn] failed to fetch {_for_log(url)}: {exc}", file=sys.stderr)
             return None
     return None
 
@@ -313,6 +322,6 @@ def post_json(
             if attempt < max_retries and not isinstance(exc, (RecursionError, ValueError)):
                 time.sleep(0.25 * (2**attempt))
                 continue
-            print(f"[warn] failed to post {url}: {exc}", file=sys.stderr)
+            print(f"[warn] failed to post {_for_log(url)}: {exc}", file=sys.stderr)
             return None
     return None
