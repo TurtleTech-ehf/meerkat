@@ -40,6 +40,8 @@
       --bg: #0d1611;
     }
   }
+  :global(::placeholder) { color: var(--text-muted); opacity: 1; }
+  :global(footer.product-footer .sep) { opacity: 1; }
   @media (prefers-reduced-motion: reduce) {
     :global(html) { scroll-behavior: auto; }
   }
