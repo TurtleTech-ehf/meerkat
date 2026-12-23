@@ -3,6 +3,20 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.7.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.1..v0.7.2) - 2026-12-23
+A report leaves out a figure that could not be measured, or shows `n/a`. Older versions showed 0 or a wrong number.
+
+- `actions/checkout` fetches only the last commit. Set `fetch-depth: 0` in that step to get the figures about commits,
+  authors and tags, the bus factor and the new contributors.
+- The age of the dependencies counts all of them, and the versions come from the index of crates.io. When the index does not
+  answer, the last total stays with its date and the command ends with exit code 3.
+
+#### Bug Fixes
+- (**codebase**) leave out the history of a shallow clone - ([804bd96](https://github.com/TurtleTech-ehf/meerkat/commit/804bd9645d0431cc89418ac882a5c46bdaf061ad)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**http**) name the version of the package in every request - ([ddbdcd1](https://github.com/TurtleTech-ehf/meerkat/commit/ddbdcd10c3bdeadf757734a2ae7d8972fbbd3e2f)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sustainability**) show only figures that were measured - ([8b9380f](https://github.com/TurtleTech-ehf/meerkat/commit/8b9380fc6cee1502a50a20849bc449e99f6d1b5e)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.7.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.0..v0.7.1) - 2026-12-23
 For workflows and scripts:
 
