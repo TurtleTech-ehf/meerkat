@@ -2398,3 +2398,74 @@ fn projects_with_the_same_slug_keep_their_own_figures() {
         [("error", 0), ("ok", 7)]
     );
 }
+
+#[test]
+fn exported_metadata_names_only_a_license_that_is_known() {
+    let export = |license: Option<&str>, extra: &[&str]| {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("meerkat.toml"),
+            "[project]\nname = 'Widgets'\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("Cargo.lock"), "version = 4\n").unwrap();
+        if let Some(text) = license {
+            fs::write(dir.path().join("LICENSE"), text).unwrap();
+        }
+        let metadata = [
+            "export-metadata",
+            "--config",
+            "meerkat.toml",
+            "--cff",
+            "CITATION.cff",
+            "--codemeta",
+            "codemeta.json",
+            "--biblatex",
+            "software.bib",
+        ];
+        let (code, said) = offline(&dir, &[&metadata, extra].concat());
+        assert_eq!(code, Some(0), "{said}");
+        let sbom = ["export-sbom", "--name", "widgets", "--out", "sbom.json"];
+        let (code, said) = offline(&dir, &[&sbom, extra].concat());
+        assert_eq!(code, Some(0), "{said}");
+        ["CITATION.cff", "codemeta.json", "software.bib", "sbom.json"]
+            .map(|name| fs::read_to_string(dir.path().join(name)).unwrap())
+    };
+
+    let agpl = "GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n";
+    let [cff, codemeta, bib, sbom] = export(Some(agpl), &[]);
+    assert!(cff.contains("license: \"AGPL-3.0\""), "{cff}");
+    assert!(codemeta.contains("\"license\": \"https://spdx.org/licenses/AGPL-3.0\""));
+    assert!(bib.contains("license      = {AGPL-3.0}"), "{bib}");
+    assert!(sbom.contains("\"id\": \"AGPL-3.0\""), "{sbom}");
+    for text in [&cff, &codemeta, &bib] {
+        // There is no tag to take a version from, and the one of this program is not it
+        let mut fields = text.lines().map(|line| line.trim_start_matches([' ', '"']));
+        assert!(!fields.any(|field| field.starts_with("version")), "{text}");
+        assert!(!text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    }
+
+    for license in [None, Some("You may use this on Tuesdays.\n")] {
+        for text in export(license, &[]) {
+            assert!(!text.contains("license"), "{license:?}: {text}");
+        }
+    }
+    for text in export(None, &["--license", "MPL-2.0"]) {
+        assert!(text.contains("MPL-2.0") && !text.contains("MIT"), "{text}");
+    }
+
+    let snapshot = |license: &str| {
+        let mut snap = sample_snapshot();
+        snap.git_health = Some(GitHealthMetrics {
+            license: license.into(),
+            ..Default::default()
+        });
+        let dataset = meerkat::standards::export_rocrate_jsonld(&snap, None);
+        dataset["@graph"][1]["license"].clone()
+    };
+    assert_eq!(snapshot("Custom"), Value::Null);
+    assert_eq!(
+        snapshot("GPL-2.0"),
+        json!("https://spdx.org/licenses/GPL-2.0")
+    );
+}

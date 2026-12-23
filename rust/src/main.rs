@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use meerkat::cite_codegen::{
     check_citations, generate_cpp_header, generate_python_module, generate_rust_module,
 };
-use meerkat::codebase::{collect_git_health, scan_codebase};
+use meerkat::codebase::{collect_git_health, detect_license, scan_codebase};
 use meerkat::config::{
     load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
 };
@@ -231,8 +231,9 @@ enum Commands {
         version: Option<String>,
         #[arg(long, default_value = "TurtleTech-ehf/meerkat")]
         repo: String,
-        #[arg(long, default_value = "MIT")]
-        license: String,
+        /// SPDX identifier (default: that of the license file next to the lockfile, if it is known)
+        #[arg(long)]
+        license: Option<String>,
         #[arg(long)]
         target: Option<String>,
         #[arg(long)]
@@ -831,8 +832,22 @@ fn main() -> Result<ExitCode> {
             if let Some(ref r) = repo {
                 proj_cfg.repo = r.clone();
             }
-            let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
-            let mut gh = collect_git_health(Path::new("."));
+            let project_dir = config
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let mut gh = collect_git_health(project_dir).or_else(|| {
+                Some(meerkat::model::GitHealthMetrics {
+                    license: detect_license(project_dir),
+                    ..Default::default()
+                })
+            });
+            // The version of the project, not that of this program
+            let tag = gh.as_ref().map(|g| g.latest_tag.as_str()).unwrap_or("");
+            let tag = tag.strip_prefix('v').unwrap_or(tag);
+            let tagged = tag.starts_with(|c: char| c.is_ascii_digit());
+            let ver = version.unwrap_or_else(|| tag.chars().filter(|_| tagged).collect());
+            let ver = ver.as_str();
             if let Some(ref lic) = license {
                 if let Some(ref mut g) = gh {
                     g.license = lic.clone();
@@ -912,6 +927,10 @@ fn main() -> Result<ExitCode> {
                 None => (None, None),
             };
             let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+            let license = license.unwrap_or_else(|| {
+                let dir = lockfile.parent().filter(|dir| !dir.as_os_str().is_empty());
+                detect_license(dir.unwrap_or(Path::new(".")))
+            });
             let sbom = export_cyclonedx_sbom(&SbomInput {
                 app_name: &name,
                 version: ver,
