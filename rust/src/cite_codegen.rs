@@ -1,5 +1,6 @@
 //! Zero-dependency runtime citation codegen (C++20, Rust, Python) and validator.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
@@ -34,27 +35,53 @@ fn pascal_case(key: &str) -> String {
         .collect()
 }
 
-fn c_escape(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "")
+/// Marks that turn the direction of the text around them. In source code they can make a line
+/// read differently from what the compiler sees, so they are written as escapes.
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn py_repr(text: &str) -> String {
-    let mut out = String::from("\"");
-    for ch in text.chars() {
-        match ch {
+/// The characters of `text` for a string literal. `other` writes a control character or a
+/// direction mark. NUL ends a string in C, and no reference contains one.
+fn escaped(text: &str, other: impl Fn(char) -> String) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\0' | '\r' => {}
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
-            '\r' => {}
             '\t' => out.push_str("\\t"),
+            c if c.is_control() || is_direction_mark(c) => out.push_str(&other(c)),
             c => out.push(c),
         }
     }
-    out.push('"');
     out
+}
+
+/// `text` inside a string literal of C++.
+fn cpp_escape(text: &str) -> String {
+    // C++ allows no universal name for a control character, and an octal escape ends after three
+    // digits. The bytes are those of UTF-8, as everywhere else in the literal.
+    let octal = |c: char| {
+        let mut bytes = [0; 4];
+        let bytes = c.encode_utf8(&mut bytes).bytes();
+        bytes.map(|byte| format!("\\{byte:03o}")).collect()
+    };
+    // Two question marks can start a trigraph.
+    escaped(text, octal).replace("??", "?\\?")
+}
+
+/// `text` inside a string literal of Rust.
+fn rust_escape(text: &str) -> String {
+    escaped(text, |c| format!("\\u{{{:x}}}", u32::from(c)))
+}
+
+fn py_repr(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        escaped(text, |c| format!("\\u{:04x}", u32::from(c)))
+    )
 }
 
 /// Whether `name` can stand as a name in C++ and Rust source.
@@ -65,6 +92,8 @@ fn is_identifier(name: &str) -> bool {
 
 /// The members of the generated `CiteKey` enum, one per entry.
 fn cite_key_names(cfg: &CitationManifest) -> Result<Vec<String>> {
+    // The C++ enum ends with `Count`, and Rust keeps `Self` for itself.
+    let mut taken: HashSet<String> = ["Count", "Self"].map(String::from).into();
     cfg.entries
         .iter()
         .map(|entry| {
@@ -72,17 +101,120 @@ fn cite_key_names(cfg: &CitationManifest) -> Result<Vec<String>> {
             if !is_identifier(&name) {
                 bail!("citation key {:?} does not make an enum name", entry.key);
             }
+            if !taken.insert(name.clone()) {
+                bail!(
+                    "citation key {:?} makes the enum name {name}, which is taken",
+                    entry.key
+                );
+            }
             Ok(name)
         })
         .collect()
 }
+
+/// Words of C++ that can be no namespace.
+const CPP_KEYWORDS: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "char16_t",
+    "char32_t",
+    "char8_t",
+    "class",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "compl",
+    "concept",
+    "const",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "continue",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "while",
+    "xor",
+    "xor_eq",
+];
 
 fn cpp_namespace(cfg: &CitationManifest, requested: Option<&str>) -> Result<String> {
     let namespace = requested
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("{}_cite", cfg.slug.replace('-', "_")));
-    if !namespace.split("::").all(is_identifier) {
+    let usable = |part: &str| is_identifier(part) && !CPP_KEYWORDS.contains(&part);
+    if !namespace.split("::").all(usable) {
         bail!("C++ namespace {namespace:?} must be identifiers joined by '::'");
     }
     Ok(namespace)
@@ -113,11 +245,11 @@ pub fn generate_cpp_header(cfg: &CitationManifest, namespace: Option<&str>) -> R
         enum_lines.push(format!("    {name} = {idx},"));
         entry_lines.push(format!(
             "    CitationEntry{{\n        \"{}\",\n        \"{}\",\n        \"{}\",\n        \"{}\",\n        \"{}\",\n        {},\n        {},\n    }},",
-            c_escape(&e.key),
-            c_escape(&e.label),
-            c_escape(&e.doi),
-            c_escape(&e.citation),
-            c_escape(&e.bibtex),
+            cpp_escape(&e.key),
+            cpp_escape(&e.label),
+            cpp_escape(&e.doi),
+            cpp_escape(&e.citation),
+            cpp_escape(&e.bibtex),
             if e.own { "true" } else { "false" },
             if e.always { "true" } else { "false" },
         ));
@@ -316,10 +448,10 @@ inline void emit_citations(
 "#,
         enum_body = enum_lines.join("\n"),
         entry_body = entry_lines.join("\n"),
-        software = c_escape(&cfg.software),
-        env_disable = c_escape(&cfg.env_disable),
-        bibtex_filename = c_escape(&cfg.bibtex_filename),
-        banner_header = c_escape(&cfg.banner_header),
+        software = cpp_escape(&cfg.software),
+        env_disable = cpp_escape(&cfg.env_disable),
+        bibtex_filename = cpp_escape(&cfg.bibtex_filename),
+        banner_header = cpp_escape(&cfg.banner_header),
     ))
 }
 
@@ -339,11 +471,11 @@ pub fn generate_rust_module(cfg: &CitationManifest) -> Result<String> {
         enum_lines.push(format!("    {name} = {idx},"));
         entry_lines.push(format!(
             "    CitationEntry {{\n        key: \"{}\",\n        label: \"{}\",\n        doi: \"{}\",\n        citation: \"{}\",\n        bibtex: \"{}\",\n        own: {},\n        always: {},\n    }},",
-            c_escape(&e.key),
-            c_escape(&e.label),
-            c_escape(&e.doi),
-            c_escape(&e.citation),
-            c_escape(&e.bibtex),
+            rust_escape(&e.key),
+            rust_escape(&e.label),
+            rust_escape(&e.doi),
+            rust_escape(&e.citation),
+            rust_escape(&e.bibtex),
             if e.own { "true" } else { "false" },
             if e.always { "true" } else { "false" },
         ));
@@ -485,10 +617,10 @@ pub fn emit_citations(out_dir: Option<&Path>, cli_no_cite: bool) {{
 "#,
         enum_body = enum_lines.join("\n"),
         entry_body = entry_lines.join("\n"),
-        software = c_escape(&cfg.software),
-        env_disable = c_escape(&cfg.env_disable),
-        bibtex_filename = c_escape(&cfg.bibtex_filename),
-        banner_header = c_escape(&cfg.banner_header),
+        software = rust_escape(&cfg.software),
+        env_disable = rust_escape(&cfg.env_disable),
+        bibtex_filename = rust_escape(&cfg.bibtex_filename),
+        banner_header = rust_escape(&cfg.banner_header),
     ))
 }
 
@@ -791,6 +923,46 @@ mod tests {
             assert!(generate_rust_module(&cfg).is_err(), "{key}");
             // A Python key is only ever a string.
             assert!(generate_python_module(&cfg).is_ok(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_text_stays_inside_its_literal() {
+        let text = "a??/\" \u{1}7\u{85}\0\u{202e}}; // \\\r\n\t\u{7f}ö";
+        assert_eq!(
+            cpp_escape(text),
+            r#"a?\?/\" \0017\302\205\342\200\256}; // \\\n\t\177ö"#
+        );
+        assert_eq!(
+            rust_escape(text),
+            r#"a??/\" \u{1}7\u{85}\u{202e}}; // \\\n\t\u{7f}ö"#
+        );
+        assert_eq!(
+            py_repr(text),
+            r#""a??/\" \u00017\u0085\u202e}; // \\\n\t\u007fö""#
+        );
+    }
+
+    #[test]
+    fn generated_names_do_not_clash() {
+        for key in ["count", "self"] {
+            let cfg = manifest(key, "demo.bib");
+            assert!(generate_cpp_header(&cfg, None).is_err(), "{key}");
+            assert!(generate_rust_module(&cfg).is_err(), "{key}");
+        }
+        let mut cfg = manifest("base_paper", "demo.bib");
+        let twin = CitationEntry {
+            key: "BASE_PAPER".into(),
+            ..cfg.entries[0].clone()
+        };
+        cfg.entries.push(twin);
+        assert!(generate_cpp_header(&cfg, None).is_err());
+        let cfg = manifest("base_paper", "demo.bib");
+        for namespace in ["class", "eon::new"] {
+            assert!(
+                generate_cpp_header(&cfg, Some(namespace)).is_err(),
+                "{namespace}"
+            );
         }
     }
 

@@ -26,6 +26,7 @@ _LATEX = str.maketrans(
         "\\": r"\textbackslash{}",
         "~": r"\textasciitilde{}",
         "^": r"\textasciicircum{}",
+        "[": "{[}",
         **{char: f"\\{char}" for char in "&%$#_{}"},
     }
 )
@@ -139,7 +140,10 @@ def html(text: str) -> str:
 
 def latex(text: str) -> str:
     """``text`` inside a LaTeX document."""
-    return one_line(text).translate(_LATEX)
+    escaped = one_line(text).translate(_LATEX)
+    # The end of a table row looks for an argument or a star behind it, also when that is the
+    # first character of the next row.
+    return f"{{*}}{escaped[1:]}" if escaped.startswith("*") else escaped
 
 
 def latex_url(url: str) -> str | None:

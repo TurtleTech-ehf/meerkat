@@ -2469,3 +2469,36 @@ fn exported_metadata_names_only_a_license_that_is_known() {
         json!("https://spdx.org/licenses/GPL-2.0")
     );
 }
+
+#[test]
+fn exported_metadata_keeps_every_value_in_its_field() {
+    let dir = TempDir::new().unwrap();
+    let manifest = r#"
+[project]
+name = "R&D {tool\n- type: x"
+slug = "a,b c"
+[output]
+author = "50% \"Lab\"\\"
+"#;
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let args = ["export-metadata", "--cff", "a.cff", "--biblatex", "a.bib"];
+    let config = ["--config", "meerkat.toml", "--version", "1_0"];
+    let (code, said) = offline(&dir, &[&args[..], &config[..]].concat());
+    assert_eq!(code, Some(0), "{said}");
+
+    let bib = fs::read_to_string(dir.path().join("a.bib")).unwrap();
+    assert!(bib.starts_with("@software{a_b_c20"), "{bib}");
+    for field in [
+        r"title        = {R\&D \{tool - type: x},",
+        r#"author       = {{50\% "Lab"\textbackslash{}}},"#,
+        r"version      = {1\_0},",
+    ] {
+        assert!(bib.contains(field), "{field}\n{bib}");
+    }
+    let cff = fs::read_to_string(dir.path().join("a.cff")).unwrap();
+    assert!(
+        cff.contains(r#"title: "R&D {tool\n- type: x""#),
+        "every value stays on one line: {cff}"
+    );
+    assert!(!cff.lines().any(|line| line.starts_with("- type")));
+}
