@@ -267,7 +267,7 @@ def run_rollup(
             specs=cfg.contributions,
             discovery=cfg.discovery,
             fetcher=fetcher,
-            previous=contribution_rows(previous),
+            previous=contribution_rows(previous, cfg.contributor.handle),
             now_utc=now,
             gaps=gaps,
         )

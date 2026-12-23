@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{RollupConfig, RollupProjectRef};
-use crate::contributions::{ContributionsBatch, collect_batch};
+use crate::contributions::{ContributionsBatch, collect_batch, rows_of};
 use crate::coverage::{Updated, project_gaps};
 use crate::cv::{contributions_from_rollup, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
@@ -298,11 +298,12 @@ pub fn update_rollup(
     let (contributor, contributions, contributions_totals) = if let Some(ref prof) = cfg.contributor
     {
         if !cfg.contributions.is_empty() || cfg.discovery.enabled {
+            let published = rows_of(prof, previous.contributor.as_ref(), previous.contributions);
             let ContributionsBatch { rows, totals, gaps } = collect_batch(
                 prof,
                 &cfg.contributions,
                 &cfg.discovery,
-                &previous.contributions,
+                &published,
                 &now,
                 fetcher,
             );

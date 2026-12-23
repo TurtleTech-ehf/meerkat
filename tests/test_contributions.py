@@ -562,6 +562,46 @@ def test_a_graphql_reply_counts_only_when_every_part_arrived() -> None:
         assert numbers(reply) == ("error", 0, 0, 0), reply
 
 
+def test_a_search_that_lost_every_match_does_not_replace_the_numbers() -> None:
+    def batch(merged: int) -> tuple[str, Any]:
+        parts = {
+            "r0": {"stargazerCount": 31, "forkCount": 2},
+            "m0": {"issueCount": merged},
+            "v0": {"issueCount": 0},
+        }
+        return "r0: repository", {"data": parts}
+
+    def rest(merged: int) -> list[tuple[str, Any]]:
+        return [
+            ("is%3Amerged", {"total_count": merged}),
+            ("reviewed-by", {"total_count": 0}),
+            ("/repos/acme/widgets", {"stargazers_count": 31}),
+        ]
+
+    def numbers(earlier: list[dict[str, Any]], *routes: tuple[str, Any]) -> tuple[Any, ...]:
+        (row,) = _collect(Replies(*routes), *earlier)
+        return _pick(row, "status", "merged_prs", "reviewed_prs")
+
+    before = [_published("acme/widgets")]
+    assert numbers(before, batch(0)) == ("cached", 9, 4)
+    assert numbers(before, *rest(0)) == ("cached", 9, 4)
+    assert numbers(before, batch(0), *rest(0)) == ("cached", 9, 4)
+    # The other lookup still finds them, and a count that only went down is one
+    assert numbers(before, batch(0), *rest(8)) == ("ok", 8, 0)
+    assert numbers(before, batch(3)) == ("ok", 3, 0)
+    # Without any numbers before, zero is an answer
+    assert numbers([], batch(0)) == ("ok", 0, 0)
+
+
+def test_the_numbers_of_one_person_are_not_kept_for_another() -> None:
+    document = {
+        "contributor": {"handle": "OctoCat"},
+        "contributions": [_published("acme/widgets")],
+    }
+    assert list(contribution_rows(document, "octocat")) == ["acme/widgets"]
+    assert contribution_rows(document, "hubot") == {}
+
+
 def test_a_renamed_repository_is_counted_under_its_current_name() -> None:
     found_nothing = {
         "r0": {"nameWithOwner": "gadgets/widgets", "stargazerCount": 31, "forkCount": 2},
@@ -836,18 +876,25 @@ def test_a_project_stays_published_until_a_run_can_look_for_it() -> None:
         }
         return "contributionsCollection", {"data": {"user": {"contributionsCollection": kinds}}}
 
-    assert kept(graphql([], [])) == []
-    assert kept(graphql([{}] * REPOSITORIES_PER_YEAR, [])) == ["acme/merges"]
-    assert kept(graphql([], None)) == ["acme/reviews"]
-    route, reply = graphql([], [])
+    # Some other project, so that the reply is not an empty one
+    other = [{"repository": {"isPrivate": True}}]
+    assert kept(graphql(other, other)) == []
+    assert kept(graphql([{}] * REPOSITORIES_PER_YEAR, other)) == ["acme/merges"]
+    assert kept(graphql(other, None)) == ["acme/reviews"]
+    # Without any contribution at all the reply says nothing about the published projects
+    assert kept(graphql([], [])) == ["acme/merges", "acme/reviews"]
+    assert kept(graphql([], other)) == ["acme/merges"]
+    assert kept(graphql(other, [])) == ["acme/reviews"]
+    route, reply = graphql(other, other)
     reply["errors"] = [{"message": "resource limits exceeded"}]
     assert kept((route, reply)) == ["acme/merges", "acme/reviews"]
 
     def search(reply: dict[str, Any]) -> tuple[str, Any]:
         return "-user%3Aoctocat", reply
 
-    assert kept(search({"total_count": 0, "items": []})) == ["acme/reviews"]
+    assert kept(search({"total_count": 1, "items": [{}]})) == ["acme/reviews"]
     for unfinished in (
+        {"total_count": 0, "items": []},
         {"total_count": 400, "items": []},
         {"total_count": 0, "items": [], "incomplete_results": True},
     ):

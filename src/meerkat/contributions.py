@@ -316,6 +316,7 @@ def _discover_via_graphql(
     }
     any_year_ok = False
     failed = False
+    seen: set[str] = set()
 
     for year in range(start_year, end_year + 1):
         span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
@@ -335,6 +336,8 @@ def _discover_via_graphql(
             failed |= not isinstance(entries, list)
             if not whole or not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
                 complete[key] = False
+            if entries:
+                seen.add(key)
             for entry in _tables(entries):
                 repo = _table(entry.get("repository"))
                 slug = str(repo.get("nameWithOwner") or "")
@@ -344,6 +347,9 @@ def _discover_via_graphql(
 
     if not any_year_ok:
         return None
+    # Contributions of a kind do not disappear all at once. When no year has any, the reply is
+    # empty rather than complete, and says nothing about the projects that are published.
+    complete = {key: done and key in seen for key, done in complete.items()}
     return _Discovered([found[k] for k in sorted(found)], *complete.values(), failed)
 
 
@@ -372,7 +378,7 @@ def _discover_via_rest(
         if not isinstance(items, list):
             break
         seen += len(items)
-        merged_complete = total is not None and seen >= total
+        merged_complete = bool(total) and seen >= total
         for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
             slug = repo_api.removeprefix("https://api.github.com/repos/")
@@ -567,6 +573,15 @@ def _is_public(repo: dict[str, Any]) -> bool | None:
     return not private if isinstance(private, bool) else None
 
 
+def _lost_everything(fresh: dict[str, Any], before: dict[str, Any]) -> bool:
+    """Whether a search found nothing at all where there was something.
+
+    It may just have no index at the moment, so its numbers do not count.
+    """
+    keys = ("merged_prs", "reviewed_prs")
+    return any(_count(before.get(key)) for key in keys) and not any(fresh[key] for key in keys)
+
+
 class _Answer(NamedTuple):
     """What the REST lookup says about one repository."""
 
@@ -586,6 +601,7 @@ def _read_github(
 ) -> _Answer:
     """Read the numbers of a repository through the REST API."""
     current = row["repo"]
+    before = {key: row[key] for key in ("merged_prs", "reviewed_prs")}
     if not is_github_slug(current):
         print(
             f"[warn] GitHub is not queried: {current!r} is not an owner/name repository",
@@ -623,6 +639,10 @@ def _read_github(
     )
     has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
     measured = has_repo and has_merged and has_reviewed
+    if _lost_everything(row, before):
+        # Nobody is left to ask after the searches here.
+        row |= before
+        measured = False
     return _Answer(measured, current, private=_is_public(repo) is False)
 
 
@@ -674,8 +694,16 @@ def _row_key(forge: str, name: str) -> str:
     return name.lower() if forge == "github" else f"{forge}:{name.lower()}"
 
 
-def contribution_rows(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """The rows of a published snapshot or rollup, by repository or, without one, by slug."""
+def contribution_rows(
+    document: dict[str, Any] | None, handle: str = ""
+) -> dict[str, dict[str, Any]]:
+    """The rows of a published snapshot or rollup, by repository or, without one, by slug.
+
+    There are none when it was published for another person than ``handle``.
+    """
+    published = str(_table(_table(document).get("contributor")).get("handle") or "")
+    if handle and published and published.lower() != handle.lower():
+        return {}
     return {
         _row_key(
             str(row.get("forge") or "github"), str(row.get("repo") or row.get("slug") or "")
@@ -741,13 +769,18 @@ def collect_upstream_contributions(
         else _Batch({}, {}, {})
     )
 
+    def trusted(spec: ContributionSpec) -> dict[str, Any] | None:
+        """The numbers of the lookup. The REST lookup gives a second answer without them."""
+        gql = batch.numbers.get(spec.repo.lower())
+        return None if gql is None or _lost_everything(gql, published(spec)) else gql
+
     # The former and current names of the projects below. A project under both has one row.
     listed = set(curated_repos)
 
     curated_rows: list[dict[str, Any]] = []
     for spec in specs:
         repo = spec.repo.lower()
-        gql = batch.numbers.get(repo) if spec.forge == "github" else None
+        gql = trusted(spec) if spec.forge == "github" else None
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
@@ -767,7 +800,7 @@ def collect_upstream_contributions(
         listed.add(repo)
         if batch.private.get(repo):
             continue
-        gql = batch.numbers.get(repo)
+        gql = trusted(spec)
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
@@ -1179,7 +1212,7 @@ def run_contributions(
         contributor=cfg.contributor,
         specs=cfg.contributions,
         fetcher=fetcher,
-        previous=contribution_rows(read_json_object(json_abs)),
+        previous=contribution_rows(read_json_object(json_abs), cfg.contributor.handle),
         now_utc=now,
         discovery=cfg.discovery,
         poster=poster,
