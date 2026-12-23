@@ -195,6 +195,7 @@ class ContributionsConfig:
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     cv: CvOutputsConfig | None = None
     root_dir: Path = Path(".")
+    capnp_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,7 @@ class RollupConfig:
     contributions: tuple[ContributionSpec, ...] = ()
     contributions_svg_path: Path | None = None
     cv: CvOutputsConfig | None = None
+    capnp_path: Path | None = None
 
 
 def _require_schema_v1(raw: dict[str, Any], path: Path) -> None:
@@ -645,6 +647,16 @@ def _parse_discovery(raw: dict[str, Any], path: Path) -> DiscoveryConfig:
     )
 
 
+def _capnp_path(out: dict[str, Any], json_path: Path) -> Path | None:
+    """Where the Rust client keeps its copy of the document."""
+    configured = out.get("capnp")
+    if configured is False:
+        return None
+    if isinstance(configured, str) and configured.strip():
+        return Path(configured.strip())
+    return json_path.with_suffix(".capnp.bin")
+
+
 def load_contributions_config(path: Path) -> ContributionsConfig:
     if not path.exists():
         raise ConfigError(f"contributions manifest not found: {path}")
@@ -685,7 +697,8 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
         contributor=contributor,
         contributions=contributions,
         format=fmt,
-        json_path=Path(str(out.get("json", "contributions.json"))),
+        json_path=(json_path := Path(str(out.get("json", "contributions.json")))),
+        capnp_path=_capnp_path(out, json_path),
         svg_path=Path(svg_raw) if svg_raw else None,
         page_path=Path(page_raw) if page_raw else None,
         discovery=discovery,
@@ -693,7 +706,9 @@ def load_contributions_config(path: Path) -> ContributionsConfig:
         root_dir=root_dir,
     )
     cv_paths = [output for _, output in cfg.cv.targets()] if cfg.cv else []
-    _check_outputs(path, root_dir, cfg.json_path, cfg.svg_path, cfg.page_path, *cv_paths)
+    _check_outputs(
+        path, root_dir, cfg.json_path, cfg.capnp_path, cfg.svg_path, cfg.page_path, *cv_paths
+    )
     return cfg
 
 
@@ -760,7 +775,8 @@ def load_rollup_config(path: Path) -> RollupConfig:
         scope=scope,
         description=description,
         format=fmt,
-        json_path=Path(str(out.get("json", "data/adoption_rollup.json"))),
+        json_path=(json_path := Path(str(out.get("json", "data/adoption_rollup.json")))),
+        capnp_path=_capnp_path(out, json_path),
         svg_path=Path(svg_raw) if svg_raw else None,
         page_path=Path(str(out.get("page", "content/software/stats.md"))),
         projects=tuple(projects),
@@ -776,6 +792,7 @@ def load_rollup_config(path: Path) -> RollupConfig:
         path,
         root_dir,
         cfg.json_path,
+        cfg.capnp_path,
         cfg.svg_path,
         cfg.contributions_svg_path,
         cfg.page_path,

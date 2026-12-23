@@ -7,11 +7,31 @@
 use serde_json::{Value, json};
 
 use crate::config::ProjectConfig;
+use crate::markup::{latex, yaml_string};
 use crate::model::{CitationManifest, CodebaseMetrics, GitHealthMetrics, StatsSnapshot};
 
-fn yaml_quote(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+/// The name of a BibLaTeX entry: it ends at a comma, and TeX reads the other marks.
+fn entry_key(slug: &str) -> String {
+    slug.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// The license to export. One that is not known is left out, because a wrong one gives rights
+/// that the authors never gave.
+fn known_license(license: &str) -> Option<&str> {
+    let license = license.trim();
+    (!matches!(license, "" | "Custom" | "NOASSERTION" | "NONE")).then_some(license)
+}
+
+/// The address of an SPDX license, or the text of a license expression as it is.
+fn license_url(license: &str) -> String {
+    let one_id = |c: char| c.is_ascii_alphanumeric() || "-.+".contains(c);
+    if license.chars().all(one_id) {
+        format!("https://spdx.org/licenses/{license}")
+    } else {
+        license.to_string()
+    }
 }
 
 /// Generate a valid CITATION.cff (cff-version 1.2.0) from `meerkat.toml`,
@@ -27,10 +47,6 @@ pub fn export_citation_cff(
     } else {
         String::new()
     };
-    let license = git_health
-        .map(|g| g.license.as_str())
-        .filter(|s| !s.is_empty() && *s != "Custom")
-        .unwrap_or("MIT");
     let author = if !cfg.output.author.is_empty() {
         cfg.output.author.as_str()
     } else {
@@ -41,24 +57,30 @@ pub fn export_citation_cff(
         "cff-version: 1.2.0".to_string(),
         format!(
             "message: {}",
-            yaml_quote(&format!(
+            yaml_string(&format!(
                 "If you use {}, please cite it using the metadata from this file.",
                 cfg.name
             ))
         ),
         "type: software".to_string(),
-        format!("title: {}", yaml_quote(&cfg.name)),
-        format!("version: {}", yaml_quote(version)),
-        format!("license: {}", yaml_quote(license)),
-        "authors:".to_string(),
-        format!("  - name: {}", yaml_quote(author)),
+        format!("title: {}", yaml_string(&cfg.name)),
     ];
+    if !version.is_empty() {
+        lines.push(format!("version: {}", yaml_string(version)));
+    }
+    if let Some(license) = git_health.and_then(|g| known_license(&g.license)) {
+        lines.push(format!("license: {}", yaml_string(license)));
+    }
+    lines.extend([
+        "authors:".to_string(),
+        format!("  - name: {}", yaml_string(author)),
+    ]);
 
     if !repo_url.is_empty() {
-        lines.push(format!("repository-code: {}", yaml_quote(&repo_url)));
+        lines.push(format!("repository-code: {}", yaml_string(&repo_url)));
     }
     if !cfg.docs_url.is_empty() {
-        lines.push(format!("url: {}", yaml_quote(&cfg.docs_url)));
+        lines.push(format!("url: {}", yaml_string(&cfg.docs_url)));
     }
 
     let mut identifiers: Vec<(String, String, String)> = Vec::new();
@@ -80,9 +102,9 @@ pub fn export_citation_cff(
         lines.push("identifiers:".into());
         for (kind, val, desc) in identifiers {
             lines.push(format!("  - type: {kind}"));
-            lines.push(format!("    value: {}", yaml_quote(&val)));
+            lines.push(format!("    value: {}", yaml_string(&val)));
             if !desc.is_empty() {
-                lines.push(format!("    description: {}", yaml_quote(&desc)));
+                lines.push(format!("    description: {}", yaml_string(&desc)));
             }
         }
     }
@@ -96,13 +118,13 @@ pub fn export_citation_cff(
     {
         lines.push("preferred-citation:".into());
         lines.push("  type: article".into());
-        lines.push(format!("  title: {}", yaml_quote(&base.label)));
+        lines.push(format!("  title: {}", yaml_string(&base.label)));
         lines.push("  authors:".into());
-        lines.push(format!("    - name: {}", yaml_quote(author)));
+        lines.push(format!("    - name: {}", yaml_string(author)));
         if !base.doi.is_empty() {
-            lines.push(format!("  doi: {}", yaml_quote(&base.doi)));
+            lines.push(format!("  doi: {}", yaml_string(&base.doi)));
         }
-        lines.push(format!("  notes: {}", yaml_quote(&base.citation)));
+        lines.push(format!("  notes: {}", yaml_string(&base.citation)));
     }
 
     lines.join("\n") + "\n"
@@ -121,11 +143,6 @@ pub fn export_codemeta_json(
     } else {
         String::new()
     };
-    let license_spdx = git_health
-        .map(|g| g.license.as_str())
-        .filter(|s| !s.is_empty() && *s != "Custom")
-        .unwrap_or("MIT");
-
     let langs: Vec<String> = codebase
         .map(|cb| {
             cb.languages
@@ -170,10 +187,14 @@ pub fn export_codemeta_json(
         "@context": "https://w3id.org/codemeta/3.0",
         "@type": "SoftwareSourceCode",
         "name": cfg.name,
-        "version": version,
-        "license": format!("https://spdx.org/licenses/{license_spdx}"),
     });
 
+    if !version.is_empty() {
+        obj["version"] = json!(version);
+    }
+    if let Some(license) = git_health.and_then(|g| known_license(&g.license)) {
+        obj["license"] = json!(license_url(license));
+    }
     if !repo_url.is_empty() {
         obj["codeRepository"] = json!(repo_url);
         obj["issueTracker"] = json!(format!("{repo_url}/issues"));
@@ -205,7 +226,7 @@ pub fn format_biblatex_software(
     version: &str,
     year: &str,
 ) -> String {
-    let key = format!("{}{}", cfg.slug.replace('-', "_"), year);
+    let key = format!("{}{year}", entry_key(&cfg.slug));
     let author = if !cfg.output.author.is_empty() {
         cfg.output.author.as_str()
     } else {
@@ -219,11 +240,13 @@ pub fn format_biblatex_software(
 
     let mut lines = vec![
         format!("@software{{{key},"),
-        format!("  title        = {{{}}},", cfg.name),
-        format!("  author       = {{{{{author}}}}},"),
-        format!("  version      = {{{version}}},"),
+        format!("  title        = {{{}}},", latex(&cfg.name)),
+        format!("  author       = {{{{{}}}}},", latex(author)),
         format!("  year         = {{{year}}},"),
     ];
+    if !version.is_empty() {
+        lines.insert(3, format!("  version      = {{{}}},", latex(version)));
+    }
     if !repo_url.is_empty() {
         lines.push(format!("  repository   = {{{repo_url}}},"));
     }
@@ -237,8 +260,8 @@ pub fn format_biblatex_software(
         if !gh.swhid.is_empty() {
             lines.push(format!("  swhid        = {{{}}},", gh.swhid));
         }
-        if !gh.license.is_empty() && gh.license != "Custom" {
-            lines.push(format!("  license      = {{{}}},", gh.license));
+        if let Some(license) = known_license(&gh.license) {
+            lines.push(format!("  license      = {{{}}},", latex(license)));
         }
     }
     lines.push("}".into());
@@ -253,13 +276,6 @@ pub fn export_rocrate_jsonld(snap: &StatsSnapshot, citations: Option<&CitationMa
     } else {
         String::new()
     };
-    let license = snap
-        .git_health
-        .as_ref()
-        .map(|g| g.license.as_str())
-        .filter(|s| !s.is_empty() && *s != "Custom")
-        .unwrap_or("MIT");
-
     let mut has_part = vec![
         json!({ "@id": "stats.capnp.bin" }),
         json!({ "@id": "stats.json" }),
@@ -308,7 +324,6 @@ pub fn export_rocrate_jsonld(snap: &StatsSnapshot, citations: Option<&CitationMa
         "@type": ["Dataset", "SoftwareSourceCode"],
         "name": snap.project.name,
         "datePublished": snap.updated_utc,
-        "license": format!("https://spdx.org/licenses/{license}"),
         "hasPart": has_part,
         "interactionStatistic": [
             {
@@ -325,6 +340,10 @@ pub fn export_rocrate_jsonld(snap: &StatsSnapshot, citations: Option<&CitationMa
     });
     if !repo_url.is_empty() {
         root_dataset["codeRepository"] = json!(repo_url);
+    }
+    let license = snap.git_health.as_ref().map(|g| g.license.as_str());
+    if let Some(license) = license.and_then(known_license) {
+        root_dataset["license"] = json!(license_url(license));
     }
     if let Some(ref gh) = snap.git_health
         && !gh.swhid.is_empty()
@@ -537,8 +556,10 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
         "name": input.app_name,
         "version": input.version,
         "purl": me_purl,
-        "licenses": [{ "license": { "id": input.license } }],
     });
+    if let Some(license) = known_license(input.license) {
+        main_comp["licenses"] = json!([{ "license": { "id": license } }]);
+    }
     if let Some(sha) = input.binary_sha256 {
         main_comp["hashes"] = json!([{ "alg": "SHA-256", "content": sha }]);
     }

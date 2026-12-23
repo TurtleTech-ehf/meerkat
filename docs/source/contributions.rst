@@ -93,18 +93,20 @@ Fetch live upstream metrics and emit all configured outputs (set
 
    GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
 
-Render any CV / resume artifact on demand from a saved ``contributions.json``,
-``contributions.capnp.bin``, or ``rollup.json`` snapshot:
+Paths in a manifest are relative to the manifest, so its files are in
+``examples/dist/``. Render any CV / resume artifact on demand from a saved
+``contributions.json`` or ``rollup.json`` snapshot. The Rust client also reads
+``contributions.capnp.bin``:
 
 .. code-block:: bash
 
-   meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex
-   meerkat render-cv --in dist/contributions.json --format typst --out cv_oss.typ
-   meerkat render-cv --in dist/contributions.json --format org --out cv_oss.org
-   meerkat render-cv --in dist/contributions.json --format markdown --out cv_oss.md
-   meerkat render-cv --in dist/contributions.json --format json-resume --out resume.json
-   meerkat render-cv --in dist/contributions.json --format html --out cv_oss.html
-   meerkat render-cv --in dist/contributions.json --format prose --max-items 6 --min-prs 5
+   meerkat render-cv --in examples/dist/contributions.json --format latex --out cv_oss.tex
+   meerkat render-cv --in examples/dist/contributions.json --format typst --out cv_oss.typ
+   meerkat render-cv --in examples/dist/contributions.json --format org --out cv_oss.org
+   meerkat render-cv --in examples/dist/contributions.json --format markdown --out cv_oss.md
+   meerkat render-cv --in examples/dist/contributions.json --format json-resume --out resume.json
+   meerkat render-cv --in examples/dist/contributions.json --format html --out cv_oss.html
+   meerkat render-cv --in examples/dist/contributions.json --format prose --max-items 6 --min-prs 5
 
 Embedding in ``rollup.toml``
 ----------------------------
@@ -151,7 +153,9 @@ GraphQL pipeline:
 A project that an earlier run published stays on the page with
 ``status = "cached"`` when a run could not look for it: a year that failed, a
 search that GitHub cut short, or a run without a token, which finds merged pull
-requests only. List it under ``exclude_repos`` to take it off the page.
+requests only. Its name has to be public at that moment: every run asks GitHub
+again, and without a clear answer the project leaves the page, the snapshots, the
+charts and the CV files. List it under ``exclude_repos`` to take it off for good.
 
 Use ``[cv] max_items = 15`` to keep generated LaTeX/Typst/Markdown CV snippets
 crisp while retaining the full verified project, PR, and review totals in the

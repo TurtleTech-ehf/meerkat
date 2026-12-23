@@ -124,3 +124,8 @@ def test_other_formats_escape_their_own_syntax() -> None:
     )
     assert latex_url("javascript:alert(1)") is None
     assert typst('a"\n#b\\') == r'a\" #b\\'
+
+
+def test_a_latex_row_starts_with_its_own_text() -> None:
+    assert latex("[a] *b*") == "{[}a] *b*"
+    assert latex("*a") == "{*}a"

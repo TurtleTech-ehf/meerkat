@@ -30,7 +30,8 @@ from meerkat.config import (
     CvOutputsConfig,
     DiscoveryConfig,
 )
-from meerkat.files import atomic_write_text, inside, read_json_object
+from meerkat.coverage import Gaps, add_contribution_gaps, day
+from meerkat.files import atomic_write_text, drop_outdated_names, inside, read_json_object
 from meerkat.http import JsonFetcher, JsonPoster, fetch_json, post_json
 from meerkat.markup import Markup, html, latex, latex_url, link_target, one_line, typst
 from meerkat.svg import render_contributions_svg
@@ -260,6 +261,8 @@ class _Discovered(NamedTuple):
     repos: list[str]
     merged_complete: bool
     reviews_complete: bool
+    # A request had no complete answer. Without this an incomplete run went as far as it can.
+    failed: bool
 
 
 def _left_out(
@@ -312,6 +315,8 @@ def _discover_via_graphql(
         "pullRequestReviewContributionsByRepository": True,
     }
     any_year_ok = False
+    failed = False
+    seen: set[str] = set()
 
     for year in range(start_year, end_year + 1):
         span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
@@ -321,13 +326,18 @@ def _discover_via_graphql(
             if not any_year_ok:
                 return None
             complete = dict.fromkeys(complete, False)
+            failed = True
             continue
         any_year_ok = True
+        failed |= not whole
 
         for key in complete:
             entries = kinds.get(key)
+            failed |= not isinstance(entries, list)
             if not whole or not isinstance(entries, list) or len(entries) >= REPOSITORIES_PER_YEAR:
                 complete[key] = False
+            if entries:
+                seen.add(key)
             for entry in _tables(entries):
                 repo = _table(entry.get("repository"))
                 slug = str(repo.get("nameWithOwner") or "")
@@ -337,7 +347,10 @@ def _discover_via_graphql(
 
     if not any_year_ok:
         return None
-    return _Discovered([found[k] for k in sorted(found)], *complete.values())
+    # Contributions of a kind do not disappear all at once. When no year has any, the reply is
+    # empty rather than complete, and says nothing about the projects that are published.
+    complete = {key: done and key in seen for key, done in complete.items()}
+    return _Discovered([found[k] for k in sorted(found)], *complete.values(), failed)
 
 
 def _discover_via_rest(
@@ -349,6 +362,7 @@ def _discover_via_rest(
     counts: dict[str, int] = {}
     seen = 0
     merged_complete = False
+    failed = True
     q = quote_plus(f"is:pr is:merged author:{handle} -user:{handle} is:public")
     for page in range(1, 4):
         data = _table(
@@ -359,11 +373,12 @@ def _discover_via_rest(
             )
         )
         items = data.get("items")
+        total = _count(_search_total(data))
+        failed = total is None or not isinstance(items, list)
         if not isinstance(items, list):
             break
         seen += len(items)
-        total = _count(_search_total(data))
-        merged_complete = total is not None and seen >= total
+        merged_complete = bool(total) and seen >= total
         for item in _tables(items):
             repo_api = str(item.get("repository_url") or "")
             slug = repo_api.removeprefix("https://api.github.com/repos/")
@@ -374,7 +389,9 @@ def _discover_via_rest(
 
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     # This search covers authored pull requests only.
-    return _Discovered([slug for slug, _ in ranked], merged_complete, reviews_complete=False)
+    return _Discovered(
+        [slug for slug, _ in ranked], merged_complete, reviews_complete=False, failed=failed
+    )
 
 
 def _out_of_sight(
@@ -402,6 +419,8 @@ class _Batch(NamedTuple):
     numbers: dict[str, dict[str, Any]]
     # The current names of the repositories that were renamed or transferred.
     moved: dict[str, str]
+    # Whether GitHub called a repository private. Without an answer a name is missing here.
+    private: dict[str, bool]
 
 
 def _batch_fetch_github_graphql(
@@ -414,7 +433,7 @@ def _batch_fetch_github_graphql(
 
     A repository has no numbers unless all of them arrived, so the REST lookup can answer for it.
     """
-    out = _Batch({}, {})
+    out = _Batch({}, {}, {})
     if not repos or not handle:
         return out
 
@@ -433,6 +452,7 @@ def _batch_fetch_github_graphql(
             parts.append(
                 f"  r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n"
                 "    nameWithOwner\n"
+                "    isPrivate\n"
                 "    url\n"
                 "    stargazerCount\n"
                 "    forkCount\n"
@@ -470,6 +490,8 @@ def _batch_fetch_github_graphql(
         for i, slug in valid:
             aliases = (f"r{i}", f"m{i}", f"v{i}")
             repo, merged, reviewed = (_table(data.get(alias)) for alias in aliases)
+            if isinstance(repo.get("isPrivate"), bool) and aliases[0] not in failed:
+                out.private[slug.lower()] = repo["isPrivate"]
             current = str(repo.get("nameWithOwner") or "").lower()
             if is_github_slug(current) and current != slug.lower():
                 # A search finds nothing under a former name, unlike the lookup of a repository.
@@ -542,23 +564,50 @@ def _search_total(reply: dict[str, Any]) -> Any:
     return None if reply.get("incomplete_results") else reply.get("total_count")
 
 
+def _is_public(repo: dict[str, Any]) -> bool | None:
+    """Whether a reply about a repository says that everybody can read it.
+
+    A token may see private repositories, so an answer alone proves nothing.
+    """
+    private = repo.get("private")
+    return not private if isinstance(private, bool) else None
+
+
+def _lost_everything(fresh: dict[str, Any], before: dict[str, Any]) -> bool:
+    """Whether a search found nothing at all where there was something.
+
+    It may just have no index at the moment, so its numbers do not count.
+    """
+    keys = ("merged_prs", "reviewed_prs")
+    return any(_count(before.get(key)) for key in keys) and not any(fresh[key] for key in keys)
+
+
+class _Answer(NamedTuple):
+    """What the REST lookup says about one repository."""
+
+    # Whether all of its numbers arrived.
+    measured: bool
+    # The name its forge has for the repository now.
+    current: str
+    # Whether GitHub called it private.
+    private: bool = False
+
+
 def _read_github(
     row: dict[str, Any],
     handle: str,
     headers: dict[str, str],
     fetcher: JsonFetcher,
-) -> tuple[bool, str]:
-    """Read the numbers of a repository through the REST API.
-
-    Returns whether all of them arrived, and the name GitHub has for the repository now.
-    """
+) -> _Answer:
+    """Read the numbers of a repository through the REST API."""
     current = row["repo"]
+    before = {key: row[key] for key in ("merged_prs", "reviewed_prs")}
     if not is_github_slug(current):
         print(
             f"[warn] GitHub is not queried: {current!r} is not an owner/name repository",
             file=sys.stderr,
         )
-        return False, current
+        return _Answer(False, current)
 
     repo = _table(fetcher(f"https://api.github.com/repos/{current}", headers, 20))
     has_repo = _update(row, "stars", repo.get("stargazers_count"))
@@ -590,7 +639,11 @@ def _read_github(
     )
     has_reviewed = _update(row, "reviewed_prs", _search_total(reviewed))
     measured = has_repo and has_merged and has_reviewed
-    return measured, current
+    if _lost_everything(row, before):
+        # Nobody is left to ask after the searches here.
+        row |= before
+        measured = False
+    return _Answer(measured, current, private=_is_public(repo) is False)
 
 
 def _collect_single_rest(
@@ -600,22 +653,22 @@ def _collect_single_rest(
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher,
-) -> tuple[dict[str, Any], str]:
-    """The row of a project, and the name its forge has for the repository now.
+) -> tuple[dict[str, Any], _Answer]:
+    """The row of a project, and what its forge says about the repository.
 
     The rows of other forges follow their packages.
     """
     row = _row_from_spec(spec, handle, prev)
     on_github = spec.forge == "github"
-    measured, current = (
-        _read_github(row, handle, headers, fetcher) if on_github else (False, spec.repo)
+    answer = (
+        _read_github(row, handle, headers, fetcher) if on_github else _Answer(False, spec.repo)
     )
     answered = _update_packages(row, spec, prev, now, fetcher)
-    row = _ok(row, now, measured if on_github else answered, prev)
+    row = _ok(row, now, answer.measured if on_github else answered, prev)
     if row["status"] == "error" and not on_github and not row["packages"]:
         # Another forge and no packages: nothing was asked, so nothing failed.
         row["status"] = "skipped"
-    return row, current
+    return row, answer
 
 
 def _row_from_graphql(
@@ -636,10 +689,25 @@ def _row_from_graphql(
     return _ok(row, now, True, prev)
 
 
-def contribution_rows(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """The rows of a published snapshot or rollup, by repository or, without one, by slug."""
+def _row_key(forge: str, name: str) -> str:
+    """Two forges can have a repository of the same name."""
+    return name.lower() if forge == "github" else f"{forge}:{name.lower()}"
+
+
+def contribution_rows(
+    document: dict[str, Any] | None, handle: str = ""
+) -> dict[str, dict[str, Any]]:
+    """The rows of a published snapshot or rollup, by repository or, without one, by slug.
+
+    There are none when it was published for another person than ``handle``.
+    """
+    published = str(_table(_table(document).get("contributor")).get("handle") or "")
+    if handle and published and published.lower() != handle.lower():
+        return {}
     return {
-        str(row.get("repo") or row.get("slug") or "").lower(): row
+        _row_key(
+            str(row.get("forge") or "github"), str(row.get("repo") or row.get("slug") or "")
+        ): row
         for row in _tables(_table(document).get("contributions"))
     }
 
@@ -652,7 +720,10 @@ def collect_upstream_contributions(
     now_utc: str | None = None,
     discovery: DiscoveryConfig | None = None,
     poster: JsonPoster | None = None,
+    gaps: Gaps | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read the numbers of every project. ``gaps`` takes note of what did not answer."""
+    gaps = Gaps() if gaps is None else gaps
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     headers = _github_headers()
     handle = contributor.handle
@@ -662,14 +733,18 @@ def collect_upstream_contributions(
     def published(spec: ContributionSpec) -> dict[str, Any]:
         # A slug decides only for a row without a repository. Two repositories under one slug are
         # two projects, and one must not inherit the numbers of the other.
-        by_slug = earlier.get(spec.slug.lower(), {})
-        return earlier.get(spec.repo.lower()) or ({} if by_slug.get("repo") else by_slug)
+        if spec.repo and (row := earlier.get(_row_key(spec.forge, spec.repo))):
+            return row
+        by_slug = earlier.get(_row_key(spec.forge, spec.slug), {})
+        address = by_slug.get("repo_url")
+        same_place = not spec.url or not address or address == spec.url
+        return by_slug if same_place and not by_slug.get("repo") else {}
 
     effective_poster: JsonPoster | None = poster
     if effective_poster is None and fetcher is fetch_json and "Authorization" in headers:
         effective_poster = post_json
 
-    curated_repos = {s.repo.lower() for s in specs if s.repo}
+    curated_repos = {s.repo.lower() for s in specs if s.repo and s.forge == "github"}
     discovered: list[ContributionSpec] = []
     kept: list[ContributionSpec] = []
     if disc.enabled and handle:
@@ -679,6 +754,8 @@ def collect_upstream_contributions(
             seen = _discover_via_graphql(handle, disc, left_out, now, headers, effective_poster)
         if seen is None:
             seen = _discover_via_rest(handle, left_out, headers, fetcher)
+        if seen.failed:
+            gaps.missing("the search for projects on GitHub")
         candidates = [*seen.repos, *_out_of_sight(seen, left_out, earlier)]
         discovered = _build_discovered_specs(candidates, specs)
         discovered, kept = discovered[: len(seen.repos)], discovered[len(seen.repos) :]
@@ -689,8 +766,13 @@ def collect_upstream_contributions(
     batch = (
         _batch_fetch_github_graphql(all_gh_repos, handle, headers, effective_poster)
         if effective_poster is not None
-        else _Batch({}, {})
+        else _Batch({}, {}, {})
     )
+
+    def trusted(spec: ContributionSpec) -> dict[str, Any] | None:
+        """The numbers of the lookup. The REST lookup gives a second answer without them."""
+        gql = batch.numbers.get(spec.repo.lower())
+        return None if gql is None or _lost_everything(gql, published(spec)) else gql
 
     # The former and current names of the projects below. A project under both has one row.
     listed = set(curated_repos)
@@ -698,14 +780,14 @@ def collect_upstream_contributions(
     curated_rows: list[dict[str, Any]] = []
     for spec in specs:
         repo = spec.repo.lower()
-        gql = batch.numbers.get(repo) if spec.forge == "github" else None
+        gql = trusted(spec) if spec.forge == "github" else None
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row, current = _collect_single_rest(
+            row, answer = _collect_single_rest(
                 spec, handle, headers, published(spec), now, fetcher
             )
-            listed |= {current.lower(), batch.moved.get(repo, repo)}
+            listed |= {answer.current.lower(), batch.moved.get(repo, repo)}
         if spec.forge == "github" and spec.track_rank:
             _update_contributor_rank(row, handle, headers, fetcher)
         curated_rows.append(row)
@@ -716,19 +798,40 @@ def collect_upstream_contributions(
         if repo in listed:
             continue
         listed.add(repo)
-        gql = batch.numbers.get(repo)
+        if batch.private.get(repo):
+            continue
+        gql = trusted(spec)
         if gql is not None:
             row = _row_from_graphql(spec, handle, gql, published(spec), now, fetcher)
         else:
-            row, _ = _collect_single_rest(spec, handle, headers, published(spec), now, fetcher)
+            row, answer = _collect_single_rest(
+                spec, handle, headers, published(spec), now, fetcher
+            )
+            if answer.private:
+                continue
         discovered_rows.append(row)
+    # An earlier version published private names too, and a repository can become private. So a
+    # name that this run did not come across stays only when GitHub calls it public now.
+    unconfirmed = 0
     for spec in kept:
+        private = batch.private.get(spec.repo.lower())
+        if private is None:
+            reply = _table(fetcher(f"https://api.github.com/repos/{spec.repo}", headers, 20))
+            public = _is_public(reply)
+        else:
+            public = not private
+        if not public:
+            unconfirmed += public is None
+            continue
         repo = batch.moved.get(spec.repo.lower(), spec.repo.lower())
         if repo in listed:
             continue
         listed.add(repo)
         row = _row_from_spec(spec, handle, published(spec))
         discovered_rows.append(_ok(row, now, False, published(spec)))
+    if unconfirmed:
+        # The log of a public workflow is public as well, so the names stay out of it.
+        gaps.missing(f"the visibility of {unconfirmed} published project(s), now taken off")
 
     discovered_rows = [
         row
@@ -745,6 +848,7 @@ def collect_upstream_contributions(
             _update_contributor_rank(row, handle, headers, fetcher)
 
     rows = sorted([*curated_rows, *discovered_rows], key=_by_activity)
+    add_contribution_gaps(gaps, rows)
 
     totals = {
         "project_count": len(rows),
@@ -806,6 +910,11 @@ def _html_link(text: str, url: str) -> str:
     return html(text) if target is None else f'<a href="{html(target)}">{html(text)}</a>'
 
 
+def _kept_from(c: dict[str, Any]) -> list[str]:
+    """The day of the numbers of a project that did not answer in the run of the snapshot."""
+    return [f"as of {day(c.get('fetched_at'))}"] if c.get("status") == "cached" else []
+
+
 def _reach_note(c: dict[str, Any]) -> str:
     bits: list[str] = []
     rank = int(c.get("contributor_rank", 0))
@@ -817,7 +926,7 @@ def _reach_note(c: dict[str, Any]) -> str:
             bits.append(f"{dl:,} {p['registry']} downloads ({p['name']})")
     if not bits and c.get("note"):
         bits.append(str(c["note"]))
-    return "; ".join(bits)
+    return "; ".join(bits + _kept_from(c))
 
 
 def render_cv(
@@ -836,16 +945,20 @@ def render_cv(
     title = str(snapshot.get("title", "Contributions to Other Projects"))
 
     if fmt == "prose":
+        def counts(c: dict[str, Any]) -> str:
+            bits = [f"{c['merged_prs']} merged PRs", f"{c['reviewed_prs']} reviews"]
+            return ", ".join(bits + _kept_from(c))
+
         maint = [
-            f"{c['name']}'s {c['area']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            f"{c['name']}'s {c['area']} ({counts(c)})"
             if c.get("area")
-            else f"{c['name']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            else f"{c['name']} ({counts(c)})"
             for c in rows
             if is_maintainer_role(str(c.get("role", "")))
             and "co-" not in str(c.get("role", "")).lower()
         ]
         comaint = [
-            f"{c['name']} ({c['merged_prs']} merged PRs, {c['reviewed_prs']} reviews)"
+            f"{c['name']} ({counts(c)})"
             for c in rows
             if "co-maintainer" in str(c.get("role", "")).lower()
         ]
@@ -860,7 +973,7 @@ def render_cv(
                 if int(c.get("ecosystem_downloads", 0)) >= 10_000:
                     reg = (c.get("packages") or [{}])[0].get("registry", "registry")
                     bits.append(f"{int(c['ecosystem_downloads']):,} {reg} downloads")
-                contrib.append(f"{c['name']} ({', '.join(bits)})")
+                contrib.append(f"{c['name']} ({', '.join(bits + _kept_from(c))})")
         clauses: list[str] = []
         if maint:
             clauses.append("Maintain " + ", ".join(maint))
@@ -990,6 +1103,7 @@ def render_cv(
             ]
             if int(c.get("contributor_rank", 0)) > 0:
                 hl.append(f"#{int(c['contributor_rank'])} committer ({int(c.get('commits', 0)):,} commits)")
+            hl.extend(f"Numbers {kept}" for kept in _kept_from(c))
             for p in c.get("packages", []):
                 if int(p.get("downloads", 0)) > 0:
                     hl.append(f"{int(p['downloads']):,} {p['registry']} downloads ({p['name']})")
@@ -1073,8 +1187,6 @@ def write_cv_outputs(snapshot: dict[str, Any], root_dir: Path, cv_cfg: CvOutputs
 
 def contributions_from_rollup(rollup: dict[str, Any]) -> dict[str, Any]:
     """Extract a standalone ContributionsSnapshot dict from a PortfolioRollup dict."""
-    if not rollup.get("contributions"):
-        raise ValueError("rollup snapshot contains no upstream contributions")
     return {
         "schema_version": 2,
         "updated_utc": rollup.get("updated_utc", ""),
@@ -1091,6 +1203,7 @@ def run_contributions(
     fetcher: JsonFetcher = fetch_json,
     now_utc: str | None = None,
     poster: JsonPoster | None = None,
+    gaps: Gaps | None = None,
 ) -> dict[str, Any]:
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
@@ -1099,10 +1212,11 @@ def run_contributions(
         contributor=cfg.contributor,
         specs=cfg.contributions,
         fetcher=fetcher,
-        previous=contribution_rows(read_json_object(json_abs)),
+        previous=contribution_rows(read_json_object(json_abs), cfg.contributor.handle),
         now_utc=now,
         discovery=cfg.discovery,
         poster=poster,
+        gaps=gaps,
     )
     snapshot: dict[str, Any] = {
         "schema_version": 2,
@@ -1120,7 +1234,10 @@ def run_contributions(
         "totals": totals,
     }
 
-    atomic_write_text(json_abs, json.dumps(snapshot, indent=2) + "\n")
+    document = json.dumps(snapshot, indent=2) + "\n"
+    atomic_write_text(json_abs, document)
+    if cfg.capnp_path is not None:
+        drop_outdated_names(cfg.root_dir / cfg.capnp_path, document)
 
     if cfg.svg_path is not None:
         atomic_write_text(cfg.root_dir / cfg.svg_path, render_contributions_svg(snapshot))

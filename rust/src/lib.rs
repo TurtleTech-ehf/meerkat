@@ -12,6 +12,7 @@ pub mod codebase;
 pub mod collectors;
 pub mod config;
 pub mod contributions;
+pub mod coverage;
 pub mod cv;
 pub mod fetch;
 pub mod http;

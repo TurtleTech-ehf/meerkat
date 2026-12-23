@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 import urllib.request
 from email.message import Message
@@ -10,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from meerkat import http as client
+from meerkat.collectors import collect_conda_forge, collect_pypi
 from meerkat.http import _PolicyRedirectHandler, fetch_json, post_json, validate_remote_url
 
 
@@ -166,6 +169,39 @@ def test_a_public_host_cannot_redirect_to_a_loopback_service() -> None:
     assert moved.headers == {}
 
 
+def test_a_redirect_stays_on_its_site_or_goes_where_the_manifest_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(client, "_REDIRECT_HOSTS", set())
+    handler = _PolicyRedirectHandler()
+
+    def follows(start: str, target: str) -> bool:
+        request = urllib.request.Request(start)
+        try:
+            handler.redirect_request(request, io.BytesIO(), 302, "Found", Message(), target)
+        except ValueError:
+            return False
+        return True
+
+    docs = "https://acme.github.io/widgets/stats.json"
+    assert follows(docs, "https://acme.github.io/widgets/latest/stats.json")
+    assert follows("https://example.org/a", "https://www.example.org/a")
+    assert follows("https://www.example.org/a", "https://Example.org/a")
+    for start, target in (
+        (docs, "https://widgets.example/stats.json"),
+        ("https://example.org/a", "https://badexample.org/a"),
+        ("https://example.org/a", "https://169.254.169.254/latest"),
+        ("https://api.example.org/a", "https://cdn.example.org/a"),
+        ("http://127.0.0.1:8080/a", "https://example.org/a"),
+    ):
+        assert not follows(start, target), (start, target)
+
+    client.allow_redirects_to(["https://Widgets.example/docs", "", "not a url"])
+    assert follows(docs, "https://widgets.example/stats.json")
+    assert not follows(docs, "https://other.example/stats.json")
+    assert not follows(docs, "http://widgets.example/stats.json")
+
+
 def test_a_redirect_is_followed_without_reading_its_body() -> None:
     with Probe() as gate:
         endless = {"Location": "/stats.json", "Content-Length": str(1 << 40)}
@@ -187,3 +223,61 @@ def test_a_bad_reply_is_a_miss_and_not_a_crash(reply: tuple[int, dict[str, str],
         gate.routes["/bad"] = reply
         assert fetch_json(gate.url("/bad"), timeout=2, max_retries=1) is None
         assert post_json(gate.url("/bad"), {}, timeout=2, max_retries=1) is None
+
+
+def test_a_conda_package_with_a_very_long_file_list_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list of ``gdal`` is longer than a response that is held as a whole may be."""
+    padding = "ä" * (1 << 19)
+    files = [
+        {"ndownloads": 2, "attrs": {"subdir": subdir}, "description": padding}
+        for subdir in ("linux-64", "osx-64") * 9
+    ]
+    package = {
+        "latest_version": "3.13.4",
+        "versions": ["3.13.3", "3.13.4"],
+        "ndownloads": 40,
+        "files": [*files, {"attrs": None}, None],
+        "watchers": 1,
+    }
+    body = json.dumps(package, ensure_ascii=False).encode()
+    assert len(body) > client.MAX_RESPONSE_BYTES
+    bodies = [body]
+    monkeypatch.setattr(client, "_open", lambda _req, _timeout: io.BytesIO(bodies.pop(0)))
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+
+    row = collect_conda_forge("gdal", {}, "now")
+    assert (row["status"], row["downloads"], row["versions"]) == ("ok", 36, 2)
+    assert (row["latest_version"], row["platforms"]) == ("3.13.4", ["linux-64", "osx-64"])
+
+    # A list that breaks off is asked for again, and is no measurement when it stays that way.
+    bodies = [body[:-20], body]
+    assert collect_conda_forge("gdal", {}, "now")["downloads"] == 36
+    bodies = [body[:-20]] * 3
+    assert collect_conda_forge("gdal", {}, "now")["status"] == "error"
+    for broken in (b"[]", b'{"files": [1 2]}', b'{"files": [}', b'{"files" 1}'):
+        bodies = [broken] * 3
+        assert collect_conda_forge("gdal", {}, "now")["status"] == "error", broken
+
+
+def test_a_pypi_project_with_very_many_files_shows_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = [{"filename": "x" * (1 << 20)}]
+    releases = {f"4.{minor}.0": files for minor in range(17)}
+    project = {"info": {"version": "4.16.0"}, "releases": releases, "urls": files}
+    body = json.dumps(project).encode()
+    assert len(body) > client.MAX_RESPONSE_BYTES
+    answers = {
+        "https://pypi.org/pypi/ddtrace/json": body,
+        "https://pypi.org/pypi/empty/json": b'{"info": {"version": "1"}, "releases": {}}',
+    }
+
+    def opened(request: urllib.request.Request, _timeout: int) -> io.BytesIO:
+        return io.BytesIO(answers.get(request.full_url, b"{}"))
+
+    monkeypatch.setattr(client, "_open", opened)
+    row = collect_pypi("ddtrace", {}, "now")
+    assert (row["latest_version"], row["releases"]) == ("4.16.0", 17)
+    assert collect_pypi("empty", {}, "now")["releases"] == 0

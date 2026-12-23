@@ -3,9 +3,11 @@
 //! - Scoped portfolio rollup chart
 //! - `tokei` language composition stacked bar + SLOC chart
 
+use crate::coverage::day;
 use crate::markup::html;
 use crate::model::{
     CodebaseMetrics, CollectorStatus, ContributionsSnapshot, PortfolioRollup, StatsSnapshot,
+    UpstreamContribution,
 };
 
 pub fn format_commas(n: u64) -> String {
@@ -21,14 +23,42 @@ pub fn format_commas(n: u64) -> String {
     out
 }
 
+/// One bar of a chart.
+struct Bar {
+    label: String,
+    value: u64,
+    color: &'static str,
+    status: CollectorStatus,
+}
+
+impl Bar {
+    fn of(label: String, value: u64, color: &'static str, status: CollectorStatus) -> Self {
+        Self {
+            label,
+            value,
+            color,
+            status,
+        }
+    }
+
+    /// A count that nobody gave is no zero, and one of an earlier run is marked.
+    fn count(&self) -> String {
+        match self.status {
+            CollectorStatus::Error => "n/a".into(),
+            CollectorStatus::Cached => format!("{} (*)", format_commas(self.value)),
+            _ => format_commas(self.value),
+        }
+    }
+}
+
 fn bar_chart_svg(
     title: &str,
     subtitle: &str,
     footer: &str,
     aria_label: &str,
-    rows: &[(String, u64, &str)],
+    rows: &[Bar],
 ) -> String {
-    let max_val = rows.iter().map(|(_, v, _)| *v).max().unwrap_or(1).max(1);
+    let max_val = rows.iter().map(|row| row.value).max().unwrap_or(1).max(1);
     let width = 760usize;
     let bar_x = 215usize;
     let bar_max_w = 435.0f64;
@@ -54,10 +84,11 @@ fn bar_chart_svg(
         format!(r#"  <text class="sub" x="24" y="50">{}</text>"#, html(subtitle)),
     ];
 
-    for (idx, (label, val, color)) in rows.iter().enumerate() {
+    for (idx, row) in rows.iter().enumerate() {
+        let (label, color) = (&row.label, row.color);
         let y = top + idx * row_h;
-        let w = if *val > 0 {
-            ((*val as f64 / max_val as f64) * bar_max_w * 1000.0).round() / 1000.0
+        let w = if row.value > 0 {
+            ((row.value as f64 / max_val as f64) * bar_max_w * 1000.0).round() / 1000.0
         } else {
             0.0
         };
@@ -79,7 +110,7 @@ fn bar_chart_svg(
             r#"  <text class="val" x="{}" text-anchor="end" y="{}">{}</text>"#,
             width - 24,
             y + 22,
-            format_commas(*val)
+            row.count()
         ));
     }
 
@@ -94,35 +125,60 @@ fn bar_chart_svg(
 
 pub fn render_project_svg(stats: &StatsSnapshot) -> String {
     let proj_name = &stats.project.name;
-    let mut rows: Vec<(String, u64, &str)> = Vec::new();
+    let mut rows: Vec<Bar> = Vec::new();
     let mut sources: Vec<&str> = Vec::new();
 
     for (pkg, info) in &stats.pypi {
-        rows.push((format!("PyPI: {pkg}"), info.downloads, "#0ea5e9"));
+        rows.push(Bar::of(
+            format!("PyPI: {pkg}"),
+            info.downloads,
+            "#0ea5e9",
+            info.status,
+        ));
         if !sources.contains(&"pypistats.org (non-mirror)") {
             sources.push("pypistats.org (non-mirror)");
         }
     }
     for (pkg, info) in &stats.conda_forge {
-        rows.push((format!("conda-forge: {pkg}"), info.downloads, "#14b8a6"));
+        rows.push(Bar::of(
+            format!("conda-forge: {pkg}"),
+            info.downloads,
+            "#14b8a6",
+            info.status,
+        ));
         if !sources.contains(&"Anaconda/conda-forge") {
             sources.push("Anaconda/conda-forge");
         }
     }
     for (pkg, info) in &stats.crates {
-        rows.push((format!("crates.io: {pkg}"), info.downloads, "#6366f1"));
+        rows.push(Bar::of(
+            format!("crates.io: {pkg}"),
+            info.downloads,
+            "#6366f1",
+            info.status,
+        ));
         if !sources.contains(&"crates.io") {
             sources.push("crates.io");
         }
     }
     for (pkg, info) in &stats.npm {
-        rows.push((format!("npm (30d): {pkg}"), info.last_month, "#8b5cf6"));
+        rows.push(Bar::of(
+            format!("npm (30d): {pkg}"),
+            info.last_month,
+            "#8b5cf6",
+            info.status,
+        ));
         if !sources.contains(&"npm") {
             sources.push("npm");
         }
     }
     for (pkg, info) in &stats.cran {
-        rows.push((format!("CRAN (30d): {pkg}"), info.last_month, "#ec4899"));
+        rows.push(Bar::of(
+            format!("CRAN (30d): {pkg}"),
+            info.last_month,
+            "#ec4899",
+            info.status,
+        ));
         if !sources.contains(&"cranlogs") {
             sources.push("cranlogs");
         }
@@ -130,19 +186,25 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
     if let Some(ref gh) = stats.github
         && gh.release_downloads > 0
     {
-        rows.push(("GitHub Releases".into(), gh.release_downloads, "#10b981"));
+        rows.push(Bar::of(
+            "GitHub Releases".into(),
+            gh.release_downloads,
+            "#10b981",
+            gh.status,
+        ));
         sources.push("GitHub Releases API");
     }
     if stats.scholarly.zenodo_downloads > 0 {
-        rows.push((
+        rows.push(Bar::of(
             "Zenodo Archive".into(),
             stats.scholarly.zenodo_downloads,
             "#f59e0b",
+            stats.scholarly.status,
         ));
         sources.push("Zenodo API");
     }
 
-    rows.sort_by_key(|a| std::cmp::Reverse(a.1));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.value));
     let updated = stats.updated_utc.get(..10).unwrap_or(&stats.updated_utc);
     let total_dl = stats.totals.all_downloads;
     let footer = if sources.is_empty() {
@@ -151,10 +213,17 @@ pub fn render_project_svg(stats: &StatsSnapshot) -> String {
         format!("Sources: {} | Zero runtime telemetry.", sources.join(", "))
     };
 
+    let kept = rows.iter().any(|row| row.status == CollectorStatus::Cached);
+    let kept_note = if kept {
+        " | (*) from an earlier run"
+    } else {
+        ""
+    };
+
     bar_chart_svg(
         &format!("{proj_name} Cumulative Downloads by Channel"),
         &format!(
-            "Updated {updated} UTC | Total tracked downloads: {}",
+            "Updated {updated} UTC | Total tracked downloads: {}{kept_note}",
             format_commas(total_dl)
         ),
         &footer,
@@ -183,13 +252,13 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
         .iter()
         .filter(|p| p.status == CollectorStatus::Ok)
         .count();
-    let mut rows: Vec<(String, u64, &str)> = rollup
+    let mut rows: Vec<Bar> = rollup
         .projects
         .iter()
         .filter(|p| p.has_figures())
-        .map(|p| (p.name.clone(), p.all_downloads, "#5eead4"))
+        .map(|p| Bar::of(p.name.clone(), p.all_downloads, "#5eead4", p.status))
         .collect();
-    rows.sort_by_key(|a| std::cmp::Reverse(a.1));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.value));
 
     let updated = rollup.updated_utc.get(..10).unwrap_or(&rollup.updated_utc);
     let total_dl = rollup.totals.all_downloads;
@@ -198,6 +267,11 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
         rollup.projects.len(),
         kept_note(rollup)
     );
+    let legend = if kept_note(rollup).is_empty() {
+        ""
+    } else {
+        " (*) from an earlier report."
+    };
     let summary = if rows.is_empty() {
         "No reports available".to_string()
     } else {
@@ -205,13 +279,15 @@ pub fn render_rollup_svg(rollup: &PortfolioRollup) -> String {
     };
     let details: Vec<String> = rows
         .iter()
-        .map(|(n, v, _)| format!("{n} {}", format_commas(*v)))
+        .map(|row| format!("{} {}", row.label, format_commas(row.value)))
         .collect();
 
     bar_chart_svg(
         title,
         &format!("{summary}   /   {coverage}   /   {updated} UTC"),
-        "Downloads by project. Each bar is relative to the largest reported count.",
+        &format!(
+            "Downloads by project. Each bar is relative to the largest reported count.{legend}"
+        ),
         &format!("{title}. {summary}. {coverage}. {}", details.join(", ")),
         &rows,
     )
@@ -445,8 +521,14 @@ pub fn render_field_radar_svg(proj_name: &str, fields: &[crate::model::CitationF
 /// Caps visual rows to the top 15 projects while reporting full verified totals.
 pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
     const MAX_SVG_ROWS: usize = 15;
-    let total_projects = snap.contributions.len();
-    let rows = &snap.contributions[..total_projects.min(MAX_SVG_ROWS)];
+    // Without an answer there are no numbers yet, and zeros would be wrong
+    let measured: Vec<&UpstreamContribution> = snap
+        .contributions
+        .iter()
+        .filter(|c| c.status != CollectorStatus::Error)
+        .collect();
+    let total_projects = measured.len();
+    let rows = &measured[..total_projects.min(MAX_SVG_ROWS)];
     let max_val = rows
         .iter()
         .map(|c| c.merged_prs.max(c.reviewed_prs))
@@ -528,6 +610,9 @@ pub fn render_contributions_svg(snap: &ContributionsSnapshot) -> String {
         let mut sub_tag = c.display_role();
         if let Some(rk) = c.rank_label() {
             sub_tag.push_str(&format!(" · {rk}"));
+        }
+        if c.status == CollectorStatus::Cached {
+            sub_tag.push_str(&format!(" · as of {}", day(&c.fetched_at)));
         }
         lines.push(format!(
             r#"  <text class="role" x="24" y="{}">{}</text>"#,

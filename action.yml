@@ -17,6 +17,15 @@ inputs:
     description: "Python version (>=3.11)"
     required: false
     default: "3.12"
+  fail-on-incomplete:
+    description: "Fail when a source did not answer. The files are written in any case, with the last figures and their date"
+    required: false
+    default: "false"
+
+outputs:
+  complete:
+    description: "'true' when every source answered, 'false' when figures of an earlier run were kept or are missing"
+    value: ${{ steps.run.outputs.complete }}
 
 runs:
   using: "composite"
@@ -26,11 +35,13 @@ runs:
         python-version: ${{ inputs.python-version }}
 
     - name: Run Meerkat
+      id: run
       shell: bash
       env:
         PYTHONPATH: ${{ github.action_path }}/src
         MEERKAT_MODE: ${{ inputs.mode }}
         MEERKAT_CONFIG: ${{ inputs.config }}
+        MEERKAT_FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
       run: |
         set -euo pipefail
         case "$MEERKAT_MODE" in
@@ -41,4 +52,15 @@ runs:
             exit 1
             ;;
         esac
-        python3 -m meerkat "$MEERKAT_MODE" "$option" "$MEERKAT_CONFIG"
+        status=0
+        python3 -m meerkat "$MEERKAT_MODE" "$option" "$MEERKAT_CONFIG" || status=$?
+        case "$status" in
+          0) echo "complete=true" >> "$GITHUB_OUTPUT" ;;
+          3)
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::meerkat: a source did not answer, see the log for its name"
+            [ "$MEERKAT_FAIL_ON_INCOMPLETE" = true ] && exit 3
+            ;;
+          *) exit "$status" ;;
+        esac
+        exit 0

@@ -72,6 +72,8 @@ Add this step to a job in `.github/workflows/update_stats.yml`. It writes the fi
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The action turns that into a warning and sets its output `complete` to `false`, so that a later step can still commit the files. Set `fail-on-incomplete: true` to make it an error.
+
 ## Method-Aware Runtime Citations (`citations.toml`)
 
 ```bash
@@ -90,9 +92,11 @@ Track contributions to external projects you maintain or contribute to (merged P
 
 ```bash
 GITHUB_TOKEN=$(gh auth token) meerkat contributions --manifest examples/contributions.toml
-meerkat render-cv --in dist/contributions.capnp.bin --format latex --out cv_oss.tex
-meerkat render-cv --in dist/contributions.json --format prose
+meerkat render-cv --in examples/dist/contributions.json --format latex --out cv_oss.tex
+meerkat render-cv --in examples/dist/contributions.json --format prose
 ```
+
+Paths in a manifest are relative to the manifest, so its files are in `examples/dist/`. The Rust client also reads the Cap'n Proto copy `examples/dist/contributions.capnp.bin`.
 
 Live example: [research.rgoswami.me/software/stats/#upstream-contributions](https://research.rgoswami.me/software/stats/#upstream-contributions) · Guide: [meerkat.turtletech.us/docs/contributions.html](https://meerkat.turtletech.us/docs/contributions.html).
 
@@ -105,7 +109,7 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 
 ## Sphinx discoverability
 
-`meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, so any theme can use it. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git.
+`meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, and puts them into the page itself for a theme that does not print that, such as Shibuya. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git.
 
 ```python
 extensions = ["meerkat.sphinx_discoverability"]

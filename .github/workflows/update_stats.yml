@@ -37,10 +37,17 @@ jobs:
       - name: Build the Rust client
         run: cargo build --release --locked --bin meerkat
 
+      # Exit code 3: the files are written, but a source did not answer. Its last figures are kept
+      # and dated, so they are committed, and the last step reports the gap.
       - name: Fetch public adoption metrics
+        id: fetch
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: target/release/meerkat fetch --config meerkat.toml
+        run: |
+          status=0
+          target/release/meerkat fetch --config meerkat.toml || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
 
       - name: Commit the refreshed snapshot
         env:
@@ -60,3 +67,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(stats): refresh public adoption metrics"
           git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF}"
+
+      - name: Report an incomplete run
+        if: steps.fetch.outputs.status == '3'
+        run: |
+          echo "::error::A source did not answer. See the log of the fetch step for its name."
+          exit 1

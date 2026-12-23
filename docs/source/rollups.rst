@@ -12,6 +12,16 @@ Meerkat fetches each project's live ``stats.json``, extracts every ``own = true`
 DOI, deduplicates by normalized lowercase DOI across the entire portfolio, and
 renders a combined JSON snapshot, horizontal bar SVG, and Hugo/Org/MyST page.
 
+Two projects may have the same slug. A project is recognised from run to run by
+the address of its report, and by the host, owner and name in ``repo_url`` when
+that address changed. ``--local-map`` lists a local report under
+``github.com/owner/name``, or under the slug when no other project has it.
+
+A redirect of a report is followed within the same site, for example from
+``example.org`` to ``www.example.org``, and to the hosts that the manifest names
+in ``stats_json_url``, ``stats_capnp_url`` and ``docs_url``. For a page that moved
+from ``github.io`` to a domain of its own, set ``docs_url`` or the new address.
+
 The chart ranks projects by downloads. A project with a measured zero keeps
 its row. When a report is missing, empty, or unreadable, the project keeps the
 figures of its last report and the page names the date of that report. A

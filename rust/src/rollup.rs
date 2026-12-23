@@ -10,7 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{RollupConfig, RollupProjectRef};
-use crate::contributions::collect_contributions_batch;
+use crate::contributions::{ContributionsBatch, collect_batch, rows_of};
+use crate::coverage::{Updated, project_gaps};
 use crate::cv::{contributions_from_rollup, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
 use crate::http::HttpFetcher;
@@ -41,10 +42,65 @@ fn report_from_capnp(bytes: &[u8]) -> Option<StatsSnapshot> {
         .filter(|report| !report.project.slug.is_empty() && !report.updated_utc.is_empty())
 }
 
+/// Host, owner and name of the repository behind an address, all in lowercase.
+fn repository(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let address = url.split_once("://")?.1;
+    let address = address.split(['?', '#']).next()?;
+    let mut parts = address.split('/').filter(|part| !part.is_empty());
+    let host = parts.next()?.trim_start_matches("www.").to_string();
+    // Other forges nest groups, and put their own pages behind a dash.
+    let depth = if host == "github.com" { 2 } else { usize::MAX };
+    let path: Vec<&str> = parts.take(depth).take_while(|&part| part != "-").collect();
+    if path.len() < 2 {
+        return None;
+    }
+    let path = path.join("/");
+    Some(format!("{host}/{}", path.trim_end_matches(".git")))
+}
+
+/// The row an earlier run published for a project.
+///
+/// Slugs are short names that two projects can share, so they decide nothing here. The address of
+/// the report does, or the repository when it holds this project alone.
+fn last_row<'a>(
+    pref: &RollupProjectRef,
+    projects: &[RollupProjectRef],
+    rows: &'a [RollupProject],
+) -> Option<&'a RollupProject> {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.stats_json_url == pref.stats_json_url)
+    {
+        return Some(row);
+    }
+    let repo = repository(&pref.repo_url)?;
+    let same = |url: &str| repository(url).as_deref() == Some(repo.as_str());
+    let mut candidates = rows.iter().filter(|row| same(&row.repo_url));
+    let row = candidates.next()?;
+    let shared = candidates.next().is_some()
+        || projects.iter().filter(|p| same(&p.repo_url)).count() > 1
+        || projects
+            .iter()
+            .any(|p| p.stats_json_url == row.stats_json_url);
+    (!shared).then_some(row)
+}
+
+/// The local report of a project: by its repository, or by its slug when no other project has it.
+fn local_report<'a>(
+    pref: &RollupProjectRef,
+    projects: &[RollupProjectRef],
+    local_map: &'a HashMap<String, PathBuf>,
+) -> Option<&'a PathBuf> {
+    let by_repository = repository(&pref.repo_url).and_then(|repo| local_map.get(&repo));
+    let same_slug = projects.iter().filter(|p| p.slug == pref.slug).count();
+    by_repository.or_else(|| local_map.get(&pref.slug).filter(|_| same_slug == 1))
+}
+
 fn fetch_project_snapshot(
     pref: &RollupProjectRef,
     fetcher: &dyn HttpFetcher,
-    local_map: Option<&HashMap<String, PathBuf>>,
+    local: Option<&PathBuf>,
 ) -> Option<StatsSnapshot> {
     // Prefer Cap'n Proto packed binary when configured, falling back to JSON
     if !pref.stats_capnp_url.is_empty()
@@ -58,7 +114,7 @@ fn fetch_project_snapshot(
     {
         return Some(report);
     }
-    let bytes = fs::read(local_map?.get(&pref.slug)?).ok()?;
+    let bytes = fs::read(local?).ok()?;
     report_from_capnp(&bytes).or_else(|| report_from_json(serde_json::from_slice(&bytes).ok()?))
 }
 
@@ -200,6 +256,16 @@ pub fn run_rollup(
     now_utc: Option<&str>,
     local_map: Option<&HashMap<String, PathBuf>>,
 ) -> Result<PortfolioRollup> {
+    Ok(update_rollup(cfg, fetcher, now_utc, local_map)?.document)
+}
+
+/// Write the portfolio files anew and name what did not answer for them.
+pub fn update_rollup(
+    cfg: &RollupConfig,
+    fetcher: &dyn HttpFetcher,
+    now_utc: Option<&str>,
+    local_map: Option<&HashMap<String, PathBuf>>,
+) -> Result<Updated<PortfolioRollup>> {
     let now = now_utc
         .map(str::to_string)
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -215,34 +281,34 @@ pub fn run_rollup(
         |rollup| rollup.updated_utc.as_str(),
     );
     let previous = previous.unwrap_or_default();
-    let last_rows: HashMap<&str, &RollupProject> = previous
-        .projects
-        .iter()
-        .map(|row| (row.slug.as_str(), row))
-        .collect();
 
     let rows: Vec<RollupProject> = cfg
         .projects
         .par_iter()
         .map(|pref| {
-            let report = fetch_project_snapshot(pref, fetcher, local_map);
-            project_row(pref, report, last_rows.get(pref.slug.as_str()).copied())
+            let local = local_map.and_then(|map| local_report(pref, &cfg.projects, map));
+            let report = fetch_project_snapshot(pref, fetcher, local);
+            let last = last_row(pref, &cfg.projects, &previous.projects);
+            project_row(pref, report, last)
         })
         .collect();
     let totals = rollup_totals(&rows);
+    let mut missing = project_gaps(&rows);
 
     let (contributor, contributions, contributions_totals) = if let Some(ref prof) = cfg.contributor
     {
         if !cfg.contributions.is_empty() || cfg.discovery.enabled {
-            let (items, ctot) = collect_contributions_batch(
+            let published = rows_of(prof, previous.contributor.as_ref(), previous.contributions);
+            let ContributionsBatch { rows, totals, gaps } = collect_batch(
                 prof,
                 &cfg.contributions,
                 &cfg.discovery,
-                &previous.contributions,
+                &published,
                 &now,
                 fetcher,
             );
-            (Some(prof.clone()), items, Some(ctot))
+            missing.extend(gaps);
+            (Some(prof.clone()), rows, Some(totals))
         } else {
             (Some(prof.clone()), Vec::new(), None)
         }
@@ -279,19 +345,48 @@ pub fn run_rollup(
         atomic_write(&svg_abs, render_rollup_svg(&rollup).as_bytes())?;
     }
 
-    if !rollup.contributions.is_empty() {
-        let csnap = contributions_from_rollup(&rollup);
-        if let Some(ref csvg_rel) = cfg.contributions_svg_path {
-            let csvg_abs = cfg.root_dir.join(csvg_rel);
-            atomic_write(&csvg_abs, render_contributions_svg(&csnap).as_bytes())?;
-        }
-        write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
+    // Without any project left these files are written too, or they would keep the old names
+    let csnap = contributions_from_rollup(&rollup);
+    if let Some(ref csvg_rel) = cfg.contributions_svg_path {
+        let csvg_abs = cfg.root_dir.join(csvg_rel);
+        atomic_write(&csvg_abs, render_contributions_svg(&csnap).as_bytes())?;
     }
+    write_cv_outputs(&csnap, &cfg.cv, &cfg.root_dir)?;
 
     if cfg.format != "json" {
         let page_abs = cfg.root_dir.join(&cfg.page_path);
         atomic_write(&page_abs, render_rollup_page(cfg, &rollup).as_bytes())?;
     }
 
-    Ok(rollup)
+    Ok(Updated {
+        document: rollup,
+        gaps: missing,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_is_known_by_host_owner_and_name() {
+        for url in [
+            "https://github.com/Acme/Widgets",
+            "https://www.github.com/acme/widgets.git",
+            "http://github.com/acme/widgets/tree/main?tab=readme#top",
+        ] {
+            assert_eq!(
+                repository(url).as_deref(),
+                Some("github.com/acme/widgets"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            repository("https://gitlab.com/acme/tools/widgets/-/issues").as_deref(),
+            Some("gitlab.com/acme/tools/widgets")
+        );
+        for url in ["", "acme/widgets", "https://github.com/acme", "https://"] {
+            assert_eq!(repository(url), None, "{url}");
+        }
+    }
 }

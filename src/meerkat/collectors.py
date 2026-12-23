@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from meerkat.config import AnticsConfig, DoiSpec, ZenodoSpec
-from meerkat.http import JsonFetcher, fetch_json, is_path_segment, validate_remote_url
+from meerkat.http import (
+    JsonFetcher,
+    fetch_folded_json,
+    fetch_json,
+    is_path_segment,
+    validate_remote_url,
+)
 
 
 def _ok(data: dict[str, Any], now: str, ok: bool, prev: dict[str, Any]) -> dict[str, Any]:
@@ -19,6 +25,14 @@ def _ok(data: dict[str, Any], now: str, ok: bool, prev: dict[str, Any]) -> dict[
     out["status"] = "ok" if ok else ("cached" if kept else "error")
     out["fetched_at"] = now if ok else (prev.get("fetched_at") or now)
     return out
+
+
+def _counted(prev: dict[str, Any]) -> dict[str, Any]:
+    """An earlier package row, when it has a count to keep.
+
+    Older versions also called a row measured when only the name of the package was known.
+    """
+    return prev if _count(prev.get("downloads")) or _count(prev.get("last_month")) else {}
 
 
 def _count(value: Any) -> int | None:
@@ -65,14 +79,14 @@ def collect_crate(
     out["name"] = name
     out["url"] = f"https://crates.io/crates/{name}"
     crate = data.get("crate")
-    ok = isinstance(crate, dict)
-    if ok:
+    ok = False
+    if isinstance(crate, dict):
         out["latest_version"] = (
             crate.get("max_stable_version")
             or crate.get("newest_version")
             or out.get("latest_version", "n/a")
         )
-        _update(out, "downloads", crate.get("downloads"))
+        ok = _update(out, "downloads", crate.get("downloads"))
         _update(out, "recent_downloads", crate.get("recent_downloads"))
         if isinstance(data.get("versions"), list):
             out["versions"] = len(data["versions"])
@@ -80,7 +94,12 @@ def collect_crate(
     out.setdefault("latest_version", "n/a")
     for key in ("downloads", "recent_downloads", "versions"):
         out.setdefault(key, 0)
-    return _ok(out, now, ok, prev)
+    return _ok(out, now, ok, _counted(prev))
+
+
+def _release_names(releases: Iterator[Any]) -> dict[str, None]:
+    """The releases without their files, of which a package can have many thousands."""
+    return {name: None for name, _files in releases}
 
 
 def collect_pypi(
@@ -89,7 +108,12 @@ def collect_pypi(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    meta = _table(fetcher(f"https://pypi.org/pypi/{pkg}/json", None, 20))
+    url = f"https://pypi.org/pypi/{pkg}/json"
+    meta = _table(
+        fetch_folded_json(url, "releases", _release_names)
+        if fetcher is fetch_json
+        else fetcher(url, None, 20)
+    )
     recent = _table(fetcher(f"https://pypistats.org/api/packages/{pkg}/recent", None, 20))
     overall = _table(
         fetcher(f"https://pypistats.org/api/packages/{pkg}/overall?mirrors=false", None, 20)
@@ -98,14 +122,16 @@ def collect_pypi(
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://pypi.org/project/{pkg}/"
-    any_ok = False
     if isinstance(meta.get("info"), dict):
-        any_ok = True
         out["latest_version"] = meta["info"].get("version") or out.get("latest_version", "n/a")
         if isinstance(meta.get("releases"), dict):
             out["releases"] = len(meta["releases"])
-    for key in ("last_day", "last_week", "last_month"):
-        any_ok |= _update(out, key, _table(recent.get("data")).get(key))
+    months = _table(recent.get("data"))
+    for key in ("last_day", "last_week"):
+        _update(out, key, months.get(key))
+    # The page shows both counts, and neither may be a zero that nobody measured
+    has_recent = _update(out, "last_month", months.get("last_month"))
+    has_total = False
     if isinstance(overall.get("data"), list):
         daily = [
             _count(row.get("downloads"))
@@ -114,13 +140,24 @@ def collect_pypi(
         ]
         measured = [downloads for downloads in daily if downloads is not None]
         if measured:
-            any_ok = True
+            has_total = True
             out["downloads"] = sum(measured)
 
     out.setdefault("latest_version", "n/a")
     for key in ("releases", "downloads", "last_month", "last_week", "last_day"):
         out.setdefault(key, 0)
-    return _ok(out, now, any_ok, prev)
+    return _ok(out, now, has_recent and has_total, _counted(prev))
+
+
+def _file_counts(files: Iterator[Any]) -> list[dict[str, Any]]:
+    """What the collector needs of each file. A popular package lists many thousands of them."""
+    return [
+        {
+            "ndownloads": _table(file).get("ndownloads"),
+            "attrs": {"subdir": _table(_table(file).get("attrs")).get("subdir")},
+        }
+        for file in files
+    ]
 
 
 def collect_conda_forge(
@@ -129,11 +166,16 @@ def collect_conda_forge(
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    data = _table(fetcher(f"https://api.anaconda.org/package/conda-forge/{pkg}", None, 20))
+    url = f"https://api.anaconda.org/package/conda-forge/{pkg}"
+    data = _table(
+        fetch_folded_json(url, "files", _file_counts)
+        if fetcher is fetch_json
+        else fetcher(url, None, 20)
+    )
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://anaconda.org/conda-forge/{pkg}"
-    ok = "files" in data or "latest_version" in data
+    ok = isinstance(data.get("files"), list) or _count(data.get("ndownloads")) is not None
     if ok:
         listed = isinstance(data.get("files"), list)
         files = [f for f in data["files"] if isinstance(f, dict)] if listed else []
@@ -153,7 +195,7 @@ def collect_conda_forge(
     out.setdefault("platforms", [])
     for key in ("downloads", "versions"):
         out.setdefault(key, 0)
-    return _ok(out, now, ok, prev)
+    return _ok(out, now, ok, _counted(prev))
 
 
 def collect_npm(
@@ -167,18 +209,16 @@ def collect_npm(
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://www.npmjs.com/package/{pkg}"
-    any_ok = False
     if meta.get("version"):
-        any_ok = True
         out["latest_version"] = str(meta["version"])
-    if _update(out, "last_month", dl.get("downloads")):
-        any_ok = True
+    ok = _update(out, "last_month", dl.get("downloads"))
+    if ok:
         out["downloads"] = max(int(out.get("downloads", 0)), out["last_month"])
 
     out.setdefault("latest_version", "n/a")
     for key in ("last_month", "downloads"):
         out.setdefault(key, 0)
-    return _ok(out, now, any_ok, prev)
+    return _ok(out, now, ok, _counted(prev))
 
 
 def collect_cran(
@@ -199,15 +239,23 @@ def collect_cran(
     out.setdefault("latest_version", "n/a")
     for key in ("last_month", "downloads"):
         out.setdefault(key, 0)
-    return _ok(out, now, ok, prev)
+    return _ok(out, now, ok, _counted(prev))
 
 
 # GitHub lists 100 releases per page, newest first. A run reads at most this many pages.
 _RELEASE_PAGES = 10
 
 
-def _read_releases(fetch: Callable[[str], Any | None]) -> tuple[list[Any], bool] | None:
-    """The releases of a repository, newest first, and whether the list was read to its end.
+class _Releases(NamedTuple):
+    rows: list[Any]
+    # Whether the list was read to its end. A run stops at the limit of pages.
+    complete: bool
+    # Whether every page that was asked for arrived.
+    answered: bool = True
+
+
+def _read_releases(fetch: Callable[[str], Any | None]) -> _Releases | None:
+    """The releases of a repository, newest first.
 
     ``None`` when not even the first page arrived.
     """
@@ -215,11 +263,11 @@ def _read_releases(fetch: Callable[[str], Any | None]) -> tuple[list[Any], bool]
     for page in range(1, _RELEASE_PAGES + 1):
         rows = fetch(f"/releases?per_page=100&page={page}")
         if not isinstance(rows, list):
-            return (releases, False) if releases else None
+            return _Releases(releases, False, answered=False) if releases else None
         releases.extend(rows)
         if len(rows) < 100:
-            return releases, True
-    return releases, False
+            return _Releases(releases, True)
+    return _Releases(releases, False)
 
 
 def collect_github(
@@ -252,15 +300,13 @@ def collect_github(
     out = dict(prev)
     out["repo"] = repo
     out["url"] = f"https://github.com/{repo}"
-    any_ok = False
-    if _update(out, "stars", meta.get("stargazers_count")):
-        any_ok = True
+    has_repo = _update(out, "stars", meta.get("stargazers_count"))
+    if has_repo:
         _update(out, "forks", meta.get("forks_count"))
         _update(out, "watchers", meta.get("subscribers_count"))
         _update(out, "open_issues", meta.get("open_issues_count"))
     if listed is not None:
-        any_ok = True
-        releases, complete = listed
+        releases, complete, _ = listed
         downloads = sum(
             _count(asset.get("download_count")) or 0
             for rel in releases
@@ -273,7 +319,6 @@ def collect_github(
         out["latest_tag"] = (_table(releases[0]).get("tag_name") if releases else None) or "n/a"
         out["release_downloads"] = max(downloads, _count(last.get("release_downloads")) or 0)
     if isinstance(contributors, list):
-        any_ok = True
         out["contributors"] = len(contributors)
 
     for key in (
@@ -287,7 +332,9 @@ def collect_github(
     ):
         out.setdefault(key, 0)
     out.setdefault("latest_tag", "n/a")
-    return _ok(out, now, any_ok, prev)
+    # GitHub lists no contributors for a very large repository, so they do not decide this.
+    measured = has_repo and listed is not None and listed.answered
+    return _ok(out, now, measured, prev)
 
 
 def collect_scholarly(
@@ -350,7 +397,7 @@ def collect_scholarly(
         }
         s = _table(zdata.get("stats"))
         z_ok = _update(zrow, "unique_downloads", s.get("unique_downloads", s.get("downloads")))
-        z_ok |= _update(zrow, "unique_views", s.get("unique_views", s.get("views")))
+        z_ok &= _update(zrow, "unique_views", s.get("unique_views", s.get("views")))
         zenodo_rows.append(_ok(zrow, now, z_ok, pz))
 
     statuses = {row["status"] for row in [*works, *zenodo_rows]}

@@ -6,21 +6,23 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use meerkat::cite_codegen::{
     check_citations, generate_cpp_header, generate_python_module, generate_rust_module,
 };
-use meerkat::codebase::{collect_git_health, scan_codebase};
+use meerkat::codebase::{collect_git_health, detect_license, scan_codebase};
 use meerkat::config::{
     load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
 };
-use meerkat::contributions::run_contributions;
+use meerkat::contributions::update_contributions;
+use meerkat::coverage::Updated;
 use meerkat::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
-use meerkat::fetch::run_fetch;
+use meerkat::fetch::update_stats;
 use meerkat::http::UreqFetcher;
 use meerkat::model::{ContributionsSnapshot, PortfolioRollup, StatsSnapshot};
 use meerkat::render::render_citing_page;
-use meerkat::rollup::run_rollup;
+use meerkat::rollup::update_rollup;
 use meerkat::standards::{
     SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
     export_rocrate_jsonld, format_biblatex_software, sha256_hex,
@@ -101,6 +103,8 @@ enum Commands {
     Rollup {
         #[arg(long)]
         manifest: PathBuf,
+        /// JSON file with the local report of a project under its repository
+        /// (`github.com/owner/name`), or under its slug when no other project has that slug.
         #[arg(long)]
         local_map: Option<PathBuf>,
     },
@@ -227,8 +231,9 @@ enum Commands {
         version: Option<String>,
         #[arg(long, default_value = "TurtleTech-ehf/meerkat")]
         repo: String,
-        #[arg(long, default_value = "MIT")]
-        license: String,
+        /// SPDX identifier (default: that of the license file next to the lockfile, if it is known)
+        #[arg(long)]
+        license: Option<String>,
         #[arg(long)]
         target: Option<String>,
         #[arg(long)]
@@ -249,7 +254,22 @@ fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+/// The files are written, but a source did not answer for them.
+const INCOMPLETE: u8 = 3;
+
+/// Name what did not answer, and tell a script about it.
+fn exit_code<T>(updated: &Updated<T>) -> ExitCode {
+    if updated.gaps.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("[warn] this run is incomplete, no answer for:");
+    for gap in &updated.gaps {
+        eprintln!("[warn]   {gap}");
+    }
+    ExitCode::from(INCOMPLETE)
+}
+
+fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     let fetcher = UreqFetcher::default();
 
@@ -262,7 +282,8 @@ fn main() -> Result<()> {
                 config = PathBuf::from("adoption-stats.toml");
             }
             let cfg = load_project_config(&config)?;
-            let stats = run_fetch(&cfg, &fetcher, None)?;
+            let updated = update_stats(&cfg, &fetcher, None)?;
+            let stats = &updated.document;
             let sloc = stats
                 .codebase
                 .as_ref()
@@ -275,6 +296,7 @@ fn main() -> Result<()> {
                 format_commas(stats.totals.all_downloads),
                 format_commas(stats.totals.citations),
             );
+            return Ok(exit_code(&updated));
         }
         Commands::Rollup {
             manifest,
@@ -293,7 +315,17 @@ fn main() -> Result<()> {
                 }
                 None => None,
             };
-            let rollup = run_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
+            // A report can move with its site, whose address the manifest names
+            let named = cfg.projects.iter().flat_map(|project| {
+                [
+                    &project.stats_json_url,
+                    &project.stats_capnp_url,
+                    &project.docs_url,
+                ]
+            });
+            let fetcher = fetcher.allow_redirects_to(named.map(String::as_str));
+            let updated = update_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
+            let rollup = &updated.document;
             let upstream_part = rollup
                 .contributions_totals
                 .as_ref()
@@ -315,10 +347,12 @@ fn main() -> Result<()> {
                 format_commas(rollup.totals.all_downloads),
                 format_commas(rollup.totals.citations),
             );
+            return Ok(exit_code(&updated));
         }
         Commands::Contributions { manifest } => {
             let cfg = load_contributions_config(&manifest)?;
-            let snap = run_contributions(&cfg, &fetcher, None)?;
+            let updated = update_contributions(&cfg, &fetcher, None)?;
+            let snap = &updated.document;
             println!(
                 "Updated upstream contributions for @{} ({}): {}/{} projects, merged_prs={}, reviewed_prs={}, maintainer_roles={}",
                 snap.contributor.handle,
@@ -329,6 +363,7 @@ fn main() -> Result<()> {
                 format_commas(snap.totals.reviewed_prs),
                 snap.totals.maintainer_count,
             );
+            return Ok(exit_code(&updated));
         }
         Commands::RenderCv {
             input,
@@ -806,8 +841,22 @@ fn main() -> Result<()> {
             if let Some(ref r) = repo {
                 proj_cfg.repo = r.clone();
             }
-            let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
-            let mut gh = collect_git_health(Path::new("."));
+            let project_dir = config
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let mut gh = collect_git_health(project_dir).or_else(|| {
+                Some(meerkat::model::GitHealthMetrics {
+                    license: detect_license(project_dir),
+                    ..Default::default()
+                })
+            });
+            // The version of the project, not that of this program
+            let tag = gh.as_ref().map(|g| g.latest_tag.as_str()).unwrap_or("");
+            let tag = tag.strip_prefix('v').unwrap_or(tag);
+            let tagged = tag.starts_with(|c: char| c.is_ascii_digit());
+            let ver = version.unwrap_or_else(|| tag.chars().filter(|_| tagged).collect());
+            let ver = ver.as_str();
             if let Some(ref lic) = license {
                 if let Some(ref mut g) = gh {
                     g.license = lic.clone();
@@ -887,6 +936,10 @@ fn main() -> Result<()> {
                 None => (None, None),
             };
             let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+            let license = license.unwrap_or_else(|| {
+                let dir = lockfile.parent().filter(|dir| !dir.as_os_str().is_empty());
+                detect_license(dir.unwrap_or(Path::new(".")))
+            });
             let sbom = export_cyclonedx_sbom(&SbomInput {
                 app_name: &name,
                 version: ver,
@@ -909,5 +962,5 @@ fn main() -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

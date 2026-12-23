@@ -6,8 +6,35 @@ from typing import Any
 
 from meerkat.config import CitationsConfig, ContributionsConfig, ProjectConfig, RollupConfig
 from meerkat.contributions import table_row
+from meerkat.coverage import NO_ANSWER, day, shown, snapshot_gaps
 from meerkat.markup import Markup, html, link_target, one_line, rst_code, rst_text, yaml_string
 from meerkat.svg import has_figures, kept_note
+
+
+def _notes(row: dict[str, Any], notes: str) -> str:
+    return NO_ANSWER if row.get("status") == "error" else notes
+
+
+def _community(gh: dict[str, Any], bar: str = "|") -> str:
+    """Stars and forks of the project for the summary. ``bar`` separates the two."""
+    stars, forks = (int(gh.get(key, 0)) for key in ("stars", "forks"))
+    return shown(gh, f"{stars:,} stars {bar} {forks:,} forks")
+
+
+def _gap_note(page: Markup, cfg: ProjectConfig, stats: dict[str, Any]) -> list[str]:
+    """What the totals of a page lack, when a source did not answer."""
+    polled = cfg.antics is not None and bool(cfg.antics.share_token)
+    found = snapshot_gaps(stats, antics_polled=polled).found
+    if not found:
+        return []
+    kept = [f"{page.text(source)} ({page.text(since)})" for source, since in found if since]
+    never = [page.text(source) for source, since in found if not since]
+    note = f"Not every source answered on {page.text(day(stats['updated_utc']))} UTC."
+    if kept:
+        note += f" Kept from an earlier run: {', '.join(kept)}."
+    if never:
+        note += f" Without complete figures so far, so the totals are too low: {', '.join(never)}."
+    return [note, ""]
 
 
 def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
@@ -19,8 +46,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": info.get("url", f"https://crates.io/crates/{name}"),
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
-                "downloads": f"{int(info.get('downloads', 0)):,}",
-                "notes": f"{int(info.get('recent_downloads', 0)):,} (90d), {int(info.get('versions', 0))} versions",
+                "downloads": shown(info, f"{int(info.get('downloads', 0)):,}"),
+                "notes": _notes(info, f"{int(info.get('recent_downloads', 0)):,} (90d), {int(info.get('versions', 0))} versions"),
             }
         )
     for name, info in stats.get("pypi", {}).items():
@@ -30,8 +57,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": info.get("url", f"https://pypi.org/project/{name}/"),
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
-                "downloads": f"{int(info.get('downloads', 0)):,}",
-                "notes": f"{int(info.get('last_month', 0)):,} (30d), {int(info.get('releases', 0))} releases",
+                "downloads": shown(info, f"{int(info.get('downloads', 0)):,}"),
+                "notes": _notes(info, f"{int(info.get('last_month', 0)):,} (30d), {int(info.get('releases', 0))} releases"),
             }
         )
     for name, info in stats.get("conda_forge", {}).items():
@@ -45,8 +72,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": info.get("url", f"https://anaconda.org/conda-forge/{name}"),
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
-                "downloads": f"{int(info.get('downloads', 0)):,}",
-                "notes": note,
+                "downloads": shown(info, f"{int(info.get('downloads', 0)):,}"),
+                "notes": _notes(info, note),
             }
         )
     for name, info in stats.get("npm", {}).items():
@@ -56,8 +83,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": info.get("url", f"https://www.npmjs.com/package/{name}"),
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
-                "downloads": f"{int(info.get('last_month', 0)):,} (30d)",
-                "notes": "npm registry",
+                "downloads": shown(info, f"{int(info.get('last_month', 0)):,} (30d)"),
+                "notes": _notes(info, "npm registry"),
             }
         )
     for name, info in stats.get("cran", {}).items():
@@ -67,8 +94,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": info.get("url", f"https://cran.r-project.org/package={name}"),
                 "artifact": name,
                 "latest": str(info.get("latest_version", "n/a")),
-                "downloads": f"{int(info.get('last_month', 0)):,} (30d)",
-                "notes": "CRAN logs",
+                "downloads": shown(info, f"{int(info.get('last_month', 0)):,} (30d)"),
+                "notes": _notes(info, "CRAN logs"),
             }
         )
     gh = stats.get("github", {})
@@ -79,8 +106,8 @@ def _channel_rows(stats: dict[str, Any], page: Markup) -> list[dict[str, str]]:
                 "url": f"{gh.get('url', '')}/releases",
                 "artifact": "Release assets & installers",
                 "latest": str(gh.get("latest_tag", "n/a")),
-                "downloads": f"{int(gh.get('release_downloads', 0)):,}",
-                "notes": f"{int(gh.get('release_count', 0))} tagged releases",
+                "downloads": shown(gh, f"{int(gh.get('release_downloads', 0)):,}"),
+                "notes": _notes(gh, f"{int(gh.get('release_count', 0))} tagged releases"),
             }
         )
     for eco in stats.get("ecosystems", []):
@@ -109,16 +136,23 @@ def _scholarly_lines(scholarly: dict[str, Any], page: Markup) -> list[str]:
     """Table rows of the publications and archives."""
     lines: list[str] = []
     for w in scholarly.get("works", []):
+        counts = (
+            f"{int(w['crossref_citations']):,} (Crossref) / "
+            f"{int(w['openalex_citations']):,} (OpenAlex)"
+        )
         lines.append(
             f"| {page.cell(w['label'])} | {page.doi('doi:' + w['doi'], w['doi'])} | "
-            f"{int(w['crossref_citations']):,} (Crossref) / {int(w['openalex_citations']):,} (OpenAlex) | "
+            f"{shown(w, counts)} | "
             f"{page.cell(w.get('kind', 'paper'))} |"
         )
     for z in scholarly.get("zenodo", []):
-        views = f"{int(z['unique_views']):,} unique views {z.get('note', '')}"
+        views = str(z.get("note", ""))
+        if z.get("status") != "error":
+            views = f"{int(z['unique_views']):,} unique views {views}"
+        downloads = shown(z, f"{int(z['unique_downloads']):,} unique downloads")
         lines.append(
             f"| {page.cell(z['label'])} | {page.doi('doi:' + z['doi'], z['doi'])} | "
-            f"{int(z['unique_downloads']):,} unique downloads | {page.cell(views)} |"
+            f"{downloads} | {page.cell(views)} |"
         )
     return lines
 
@@ -166,6 +200,9 @@ def _render_antics(cfg: ProjectConfig, antics: dict[str, Any], page: Markup) -> 
     domain = antics.get("domain") or cfg.docs_url.replace("https://", "").replace("http://", "")
     vdays = int(antics.get("visitor_days", 0))
     pviews = int(antics.get("pageviews", 0))
+    period = page.text(antics.get("period", "30d"))
+    if antics.get("status") == "cached":
+        period = f"{period}, as of {page.text(day(antics.get('fetched_at')))}"
 
     intro = (
         f"Documentation pages on {page.code(domain)} use cookieless, privacy-respecting "
@@ -181,7 +218,7 @@ def _render_antics(cfg: ProjectConfig, antics: dict[str, Any], page: Markup) -> 
         lines.extend(
             [
                 "",
-                f"| Metric ({page.text(antics.get('period', '30d'))} snapshot) | Count |",
+                f"| Metric ({period} snapshot) | Count |",
                 "|---+---|" if org else "|---|---:|",
                 f"| Visitor-days | {vdays:,} |",
                 f"| Pageviews | {pviews:,} |",
@@ -270,7 +307,7 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
                     "   .. grid-item-card:: GitHub Community",
                     "      :text-align: center",
                     "",
-                    f"      **{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                    f"      **{_community(gh)}**",
                     "",
                     f"      {int(gh.get('release_count', 0))} releases ({latest_tag})",
                     "",
@@ -332,7 +369,7 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
             lines.extend(
                 [
                     "   * - **GitHub Community**",
-                    f"     - **{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                    f"     - **{_community(gh)}**",
                     f"     - {int(gh.get('release_count', 0))} releases ({latest_tag})",
                 ]
             )
@@ -373,6 +410,7 @@ def _render_project_org(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
             "",
             "* Package Registries & Releases",
             "",
+            *_gap_note(page, cfg, stats),
             "| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |",
             "|---------+--------------------+--------+-----------------+----------------|",
         ]
@@ -481,7 +519,7 @@ def _render_project_myst(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
                     [
                         ":::{grid-item-card} GitHub Community",
                         ":text-align: center",
-                        f"**{int(gh.get('stars', 0)):,} stars | {int(gh.get('forks', 0)):,} forks**",
+                        f"**{_community(gh)}**",
                         "",
                         f"{int(gh.get('release_count', 0))} releases ({latest_tag})",
                         ":::",
@@ -533,8 +571,9 @@ def _render_project_myst(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
                 ]
             )
             if gh:
+                community = _community(gh, "\\|")
                 lines.append(
-                    f"| **GitHub Community** | **{int(gh.get('stars', 0)):,} stars \\| {int(gh.get('forks', 0)):,} forks** | "
+                    f"| **GitHub Community** | **{community}** | "
                     f"{int(gh.get('release_count', 0))} releases ({latest_tag}) |"
                 )
             lines.append(
@@ -573,6 +612,7 @@ def _render_project_myst(cfg: ProjectConfig, stats: dict[str, Any]) -> str:
         [
             "## Package Registries & Releases",
             "",
+            *_gap_note(page, cfg, stats),
             "| Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |",
             "|---|---|---|---:|---|",
         ]
@@ -742,7 +782,7 @@ def _render_contributions_section(
         f"Verified public GitHub contributions by {handle} as of {updated[:10]} UTC: "
         f"{bold}{int(ctot.get('merged_prs', 0)):,} merged PRs{bold} authored and "
         f"{bold}{int(ctot.get('reviewed_prs', 0)):,} peer reviews{bold} of other contributors' PRs "
-        f"across {len(contribs)} upstream projects. Upstream repository stars and package downloads "
+        f"across {sum(c.get('status') != 'error' for c in contribs)} upstream projects. Upstream repository stars and package downloads "
         "reflect upstream project reach and are kept strictly separate from owned-project totals above.",
         "",
     ]
@@ -761,6 +801,8 @@ def _render_contributions_section(
             ]
         )
     for c in contribs:
+        if c.get("status") == "error":
+            continue
         reach_bits: list[str] = []
         rank = int(c.get("contributor_rank", 0))
         if rank > 0:
@@ -770,7 +812,11 @@ def _render_contributions_section(
                 reach_bits.append(f"{int(p['downloads']):,} {p['registry']} dl ({p['name']})")
         if not reach_bits and c.get("note"):
             reach_bits.append(str(c["note"]))
+        if c.get("status") == "cached":
+            reach_bits.append(f"as of {day(c.get('fetched_at'))}")
         lines.append(table_row(page, c, "; ".join(reach_bits)))
+    if unmeasured := [page.text(c["name"]) for c in contribs if c.get("status") == "error"]:
+        lines.extend(["", f"Without figures so far, and not listed: {', '.join(unmeasured)}."])
     lines.extend(
         [
             "",

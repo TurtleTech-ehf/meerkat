@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
+from meerkat.coverage import day
 from meerkat.markup import html
 
 CHANNEL_COLORS = (
@@ -17,14 +18,27 @@ CHANNEL_COLORS = (
 )
 
 
+class _Bar(NamedTuple):
+    label: str
+    value: int
+    color: str
+    status: str
+
+    def count(self) -> str:
+        """A count that nobody gave is no zero, and one of an earlier run is marked."""
+        if self.status == "error":
+            return "n/a"
+        return f"{self.value:,} (*)" if self.status == "cached" else f"{self.value:,}"
+
+
 def _bar_chart_svg(
     title: str,
     subtitle: str,
     footer: str,
     aria_label: str,
-    rows: list[tuple[str, int, str]],
+    rows: list[_Bar],
 ) -> str:
-    max_val = max((v for _, v, _ in rows), default=1)
+    max_val = max((bar.value for bar in rows), default=1)
     max_val = max(max_val, 1)
 
     width = 760
@@ -50,7 +64,8 @@ def _bar_chart_svg(
         f'  <text class="sub" x="24" y="50">{html(subtitle)}</text>',
     ]
 
-    for idx, (label, val, color) in enumerate(rows):
+    for idx, bar in enumerate(rows):
+        label, val, color, _ = bar
         y = top + idx * row_h
         w = round((val / max_val) * bar_max_w, 3) if val > 0 else 0
         lines.append(f'  <text class="lbl" x="24" y="{y + 22}">{html(label)}</text>')
@@ -61,7 +76,7 @@ def _bar_chart_svg(
             f'  <rect x="{bar_x}" y="{y + 7}" width="{w}" height="20" rx="5" fill="{color}" />'
         )
         lines.append(
-            f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 22}">{val:,}</text>'
+            f'  <text class="val" x="{width - 24}" text-anchor="end" y="{y + 22}">{bar.count()}</text>'
         )
 
     lines.append(f'  <text class="sub" x="24" y="{height - 14}">{html(footer)}</text>')
@@ -71,45 +86,47 @@ def _bar_chart_svg(
 
 def render_project_svg(stats: dict[str, Any]) -> str:
     proj_name = stats["project"]["name"]
-    rows: list[tuple[str, int, str]] = []
+    rows: list[_Bar] = []
     sources: list[str] = []
 
     for pkg, info in stats.get("pypi", {}).items():
-        rows.append((f"PyPI: {pkg}", int(info.get("downloads", 0)), "#0ea5e9"))
+        rows.append(_Bar(f"PyPI: {pkg}", int(info.get("downloads", 0)), "#0ea5e9", info.get("status", "ok")))
         if "pypistats.org" not in sources:
             sources.append("pypistats.org (non-mirror)")
 
     for pkg, info in stats.get("conda_forge", {}).items():
-        rows.append((f"conda-forge: {pkg}", int(info.get("downloads", 0)), "#14b8a6"))
+        rows.append(_Bar(f"conda-forge: {pkg}", int(info.get("downloads", 0)), "#14b8a6", info.get("status", "ok")))
         if "Anaconda/conda-forge" not in sources:
             sources.append("Anaconda/conda-forge")
 
     for pkg, info in stats.get("crates", {}).items():
-        rows.append((f"crates.io: {pkg}", int(info.get("downloads", 0)), "#6366f1"))
+        rows.append(_Bar(f"crates.io: {pkg}", int(info.get("downloads", 0)), "#6366f1", info.get("status", "ok")))
         if "crates.io" not in sources:
             sources.append("crates.io")
 
     for pkg, info in stats.get("npm", {}).items():
-        rows.append((f"npm (30d): {pkg}", int(info.get("last_month", 0)), "#8b5cf6"))
+        rows.append(_Bar(f"npm (30d): {pkg}", int(info.get("last_month", 0)), "#8b5cf6", info.get("status", "ok")))
         if "npm" not in sources:
             sources.append("npm")
 
     for pkg, info in stats.get("cran", {}).items():
-        rows.append((f"CRAN (30d): {pkg}", int(info.get("last_month", 0)), "#ec4899"))
+        rows.append(_Bar(f"CRAN (30d): {pkg}", int(info.get("last_month", 0)), "#ec4899", info.get("status", "ok")))
         if "cranlogs" not in sources:
             sources.append("cranlogs")
 
     gh = stats.get("github", {})
     if gh and int(gh.get("release_downloads", 0)) > 0:
-        rows.append(("GitHub Releases", int(gh["release_downloads"]), "#10b981"))
+        count = int(gh["release_downloads"])
+        rows.append(_Bar("GitHub Releases", count, "#10b981", gh.get("status", "ok")))
         sources.append("GitHub Releases API")
 
     sch = stats.get("scholarly", {})
     if sch and int(sch.get("zenodo_downloads", 0)) > 0:
-        rows.append(("Zenodo Archive", int(sch["zenodo_downloads"]), "#f59e0b"))
+        count = int(sch["zenodo_downloads"])
+        rows.append(_Bar("Zenodo Archive", count, "#f59e0b", sch.get("status", "ok")))
         sources.append("Zenodo API")
 
-    rows.sort(key=lambda r: r[1], reverse=True)
+    rows.sort(key=lambda bar: bar.value, reverse=True)
     updated = stats.get("updated_utc", "")[:10]
     total_dl = int(stats.get("totals", {}).get("all_downloads", 0))
     footer = (
@@ -117,9 +134,10 @@ def render_project_svg(stats: dict[str, Any]) -> str:
         if sources
         else "Public aggregate registry metrics | Zero runtime telemetry."
     )
+    kept = " | (*) from an earlier run" if any(bar.status == "cached" for bar in rows) else ""
     return _bar_chart_svg(
         title=f"{proj_name} Cumulative Downloads by Channel",
-        subtitle=f"Updated {updated} UTC | Total tracked downloads: {total_dl:,}",
+        subtitle=f"Updated {updated} UTC | Total tracked downloads: {total_dl:,}{kept}",
         footer=footer,
         aria_label=f"{proj_name} cumulative downloads by distribution channel",
         rows=rows,
@@ -142,20 +160,23 @@ def render_rollup_svg(rollup: dict[str, Any]) -> str:
     projects = rollup.get("projects", [])
     reported = sum(1 for proj in projects if proj.get("status", "ok") == "ok")
     rows = [
-        (proj["name"], int(proj.get("all_downloads", 0)), "#5eead4")
+        _Bar(
+            proj["name"], int(proj.get("all_downloads", 0)), "#5eead4", proj.get("status", "ok")
+        )
         for proj in projects
         if has_figures(proj)
     ]
-    rows.sort(key=lambda r: r[1], reverse=True)
+    rows.sort(key=lambda bar: bar.value, reverse=True)
     updated = rollup.get("updated_utc", "")[:10]
     total_dl = int(rollup.get("totals", {}).get("all_downloads", 0))
     coverage = f"{reported} of {len(projects)} projects reporting{kept_note(projects)}"
     summary = f"{total_dl:,} downloads" if rows else "No reports available"
-    details = ", ".join(f"{name} {value:,}" for name, value, _ in rows)
+    details = ", ".join(f"{bar.label} {bar.value:,}" for bar in rows)
     return _bar_chart_svg(
         title=title,
         subtitle=f"{summary}   /   {coverage}   /   {updated} UTC",
-        footer="Downloads by project. Each bar is relative to the largest reported count.",
+        footer="Downloads by project. Each bar is relative to the largest reported count."
+        + (" (*) from an earlier report." if kept_note(projects) else ""),
         aria_label=f"{title}. {summary}. {coverage}. {details}",
         rows=rows,
     )
@@ -230,6 +251,8 @@ def render_contributions_svg(snapshot: dict[str, Any]) -> str:
         eco = int(c.get("ecosystem_downloads", 0))
         if eco > 0:
             meta_bits.append(f"{eco:,} pkg dl")
+        if c.get("status") == "cached":
+            meta_bits.append(f"as of {day(c.get('fetched_at'))}")
 
         lines.append(f'  <text class="lbl" x="24" y="{y + 18}">{html(str(c["name"]))}</text>')
         lines.append(f'  <text class="meta" x="24" y="{y + 34}">{html(" · ".join(meta_bits))}</text>')

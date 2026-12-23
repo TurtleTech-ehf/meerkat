@@ -316,7 +316,8 @@ def test_a_partial_github_reply_updates_only_what_it_carries() -> None:
         "repo": "acme/widgets",
         "url": "https://github.com/acme/widgets",
         "stars": 41,
-        "fetched_at": NOW,
+        # The other numbers are those of the earlier run, and the row says so.
+        "status": "cached",
     }
 
 

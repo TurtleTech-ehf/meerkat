@@ -6,9 +6,6 @@ slug = "meerkat"
 docs_url = "https://meerkat.turtletech.us/docs"
 repo = "TurtleTech-ehf/meerkat"
 
-[registries]
-pypi = ["meerkat-stats"]
-
 [antics]
 mode = "dashboard"
 share_token = ""

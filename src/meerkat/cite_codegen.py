@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -11,6 +12,20 @@ from meerkat.http import JsonFetcher, fetch_json
 
 _BIBTEX_HEAD_RE = re.compile(r"^@[A-Za-z]+\s*\{\s*[^,\s]+\s*,", re.MULTILINE)
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+# Control characters, and marks that turn the direction of the text around them.
+_NOT_PLAIN_RE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_CPP_KEYWORDS = frozenset(
+    """
+    alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t char32_t
+    char8_t class co_await co_return co_yield compl concept const const_cast consteval constexpr
+    constinit continue decltype default delete do double dynamic_cast else enum explicit export
+    extern false float for friend goto if inline int long mutable namespace new noexcept not not_eq
+    nullptr operator or or_eq private protected public register reinterpret_cast requires return
+    short signed sizeof static static_assert static_cast struct switch template this thread_local
+    throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while
+    xor xor_eq
+    """.split()
+)
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PLAIN_FILE_NAME_RE = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]+")
 
@@ -19,33 +34,49 @@ def _pascal_case(key: str) -> str:
     return "".join(part.capitalize() for part in key.split("_") if part)
 
 
-def _c_escape(text: str) -> str:
-    return (
-        text.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "")
+def _escape(text: str, other: Callable[[str], str]) -> str:
+    """The characters of ``text`` for a string literal.
+
+    ``other`` writes a control character, or a mark that turns the direction of the text around
+    it, which can make a line of source code read differently from what the compiler sees. NUL
+    ends a string in C, and no reference contains one.
+    """
+    plain = {"\0": "", "\r": "", "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t"}
+    return "".join(
+        plain[c] if c in plain else other(c) if _NOT_PLAIN_RE.match(c) else c for c in text
     )
 
 
+def _c_escape(text: str) -> str:
+    # C++ allows no universal name for a control character, and an octal escape ends after three
+    # digits. The bytes are those of UTF-8, as everywhere else in the literal. Two question marks
+    # can start a trigraph.
+    escaped = _escape(text, lambda c: "".join(f"\\{byte:03o}" for byte in c.encode()))
+    return escaped.replace("??", "?\\?")
+
+
 def _rust_escape(text: str) -> str:
-    return _c_escape(text)
+    return _escape(text, lambda c: f"\\u{{{ord(c):x}}}")
 
 
 def _cite_key_names(cfg: CitationsConfig) -> list[str]:
     """Return the members of the generated ``CiteKey`` enum, one per entry."""
-    names = []
+    # The C++ enum ends with ``Count``, and Rust keeps ``Self`` for itself.
+    names: list[str] = []
     for entry in cfg.entries:
         name = _pascal_case(entry.key)
         if not _IDENTIFIER_RE.fullmatch(name):
             raise ValueError(f"citation key {entry.key!r} does not make an enum name")
+        if name in {"Count", "Self", *names}:
+            raise ValueError(f"citation key {entry.key!r} makes the enum name {name}, which is taken")
         names.append(name)
     return names
 
 
 def _cpp_namespace(cfg: CitationsConfig, requested: str | None) -> str:
     namespace = requested or f"{cfg.slug.replace('-', '_')}_cite"
-    if not all(_IDENTIFIER_RE.fullmatch(part) for part in namespace.split("::")):
+    parts = namespace.split("::")
+    if not all(_IDENTIFIER_RE.fullmatch(p) and p not in _CPP_KEYWORDS for p in parts):
         raise ValueError(f"C++ namespace {namespace!r} must be identifiers joined by '::'")
     return namespace
 

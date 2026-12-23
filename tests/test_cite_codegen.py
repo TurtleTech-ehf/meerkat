@@ -347,3 +347,75 @@ def test_generated_code_writes_only_a_plain_file_name(
     ):
         with pytest.raises(ValueError, match="bibtex_filename"):
             generate(replace(cfg, bibtex_filename=name))
+
+
+# A trigraph, control characters with a digit behind them, NUL, and marks that turn the text around
+_HOSTILE = 'a??/" b\t\x01\x1b7\x85 \u202e}; int pwn();\u2066 // \\ \x7f "ö" ??=\r\n#'
+_SHOWN = _HOSTILE.replace("\r", "")
+
+
+def _hostile(cfg: CitationsConfig) -> CitationsConfig:
+    entries = (replace(cfg.entries[0], label=_HOSTILE, citation="nul\0nul"), *cfg.entries[1:])
+    return replace(cfg, entries=entries, banner_header=_HOSTILE)
+
+
+@pytest.mark.parametrize("generate", [generate_cpp_header, generate_rust_module])
+def test_a_text_shows_its_control_characters_in_generated_code(
+    tmp_path: Path, generate: Callable[[CitationsConfig], str]
+) -> None:
+    code = generate(_hostile(_load_sample(tmp_path)))
+    assert not set(code) & set("\0\x01\x1b\x7f\x85\u202e\u2066\r")
+    assert "??" not in code or generate is generate_rust_module
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+@pytest.mark.parametrize("standard", ["c++20", "c++14"])
+def test_a_text_comes_out_of_cpp_as_it_went_in(tmp_path: Path, standard: str) -> None:
+    header = generate_cpp_header(_hostile(_load_sample(tmp_path)))
+    if standard == "c++20":
+        (tmp_path / "registry.hpp").write_text(header, encoding="utf-8")
+        source = '#include "registry.hpp"\n#include <cstdio>\nint main() {\n'
+        source += "const auto t = demosim_cite::kEntries[0].label;\n"
+    else:
+        # Older projects copy the texts into code where trigraphs still count.
+        (text,) = [line for line in header.splitlines() if "kBannerHeader = " in line]
+        source = f"#include <cstdio>\nstatic const char t_[] = {text.split('= ')[1]}\n"
+        source += "struct { const char* data() { return t_; } int size() { return sizeof t_ - 1; } } t;\n"
+        source += "int main() {\n"
+    source += "std::fwrite(t.data(), 1, t.size(), stdout); }\n"
+    (tmp_path / "main.cpp").write_text(source, encoding="utf-8")
+    binary = tmp_path / "main"
+    subprocess.run(
+        ["g++", f"-std={standard}", "-Werror", "-o", str(binary), str(tmp_path / "main.cpp")],
+        check=True,
+    )
+    out = subprocess.run([str(binary)], check=True, capture_output=True).stdout
+    assert out.decode() == _SHOWN
+
+
+@pytest.mark.skipif(shutil.which("rustc") is None, reason="rustc not installed")
+def test_a_text_comes_out_of_rust_as_it_went_in(tmp_path: Path) -> None:
+    main = "\nfn main() { io::stdout().write_all(ENTRIES[0].label.as_bytes()).unwrap(); }\n"
+    source = tmp_path / "main.rs"
+    source.write_text(
+        generate_rust_module(_hostile(_load_sample(tmp_path))) + main, encoding="utf-8"
+    )
+    binary = tmp_path / "main"
+    subprocess.run(
+        ["rustc", "--edition=2021", str(source), "-o", str(binary)],
+        check=True,
+    )
+    out = subprocess.run([str(binary)], check=True, capture_output=True).stdout
+    assert out.decode() == _SHOWN
+
+
+def test_generated_names_do_not_clash(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    for key in ("count", "self", "BASE", cfg.entries[1].key.upper()):
+        entries = (*cfg.entries, replace(cfg.entries[0], key=key))
+        for generate in (generate_cpp_header, generate_rust_module):
+            with pytest.raises(ValueError, match="is taken"):
+                generate(replace(cfg, entries=entries))
+    for namespace in ("class", "eon::new"):
+        with pytest.raises(ValueError, match="namespace"):
+            generate_cpp_header(cfg, namespace=namespace)

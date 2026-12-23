@@ -171,8 +171,12 @@ pub(crate) fn html(text: &str) -> String {
 /// `text` inside a LaTeX document.
 pub(crate) fn latex(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
-    for c in one_line(text).chars() {
+    for (at, c) in one_line(text).chars().enumerate() {
         match c {
+            // The end of a table row looks for an argument or a star behind it, also when that is
+            // the first character of the next row.
+            '[' => out.push_str("{[}"),
+            '*' if at == 0 => out.push_str("{*}"),
             '\\' => out.push_str(r"\textbackslash{}"),
             '~' => out.push_str(r"\textasciitilde{}"),
             '^' => out.push_str(r"\textasciicircum{}"),
@@ -407,6 +411,8 @@ mod tests {
             latex("50% \\x{a}_b\n\nc~^"),
             r"50\% \textbackslash{}x\{a\}\_b c\textasciitilde{}\textasciicircum{}"
         );
+        assert_eq!(latex("[a] *b*"), "{[}a] *b*");
+        assert_eq!(latex("*a"), "{*}a");
         assert_eq!(
             latex_url("https://example.org/a_b?q=is%3Apr&x=1#c}").as_deref(),
             Some(r"https://example.org/a\_b?q=is\%3Apr\&x=1\#c\%7D")

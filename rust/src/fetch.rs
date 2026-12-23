@@ -18,6 +18,7 @@ use crate::collectors::{
     collect_pypi, collect_scholarly, collect_swhid,
 };
 use crate::config::ProjectConfig;
+use crate::coverage::{Updated, snapshot_gaps};
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, HistoryPoint, PackageMetrics, ProjectMeta, SnapshotTotals, StatsSnapshot,
@@ -133,6 +134,15 @@ pub fn run_fetch(
     fetcher: &dyn HttpFetcher,
     now_utc: Option<&str>,
 ) -> Result<StatsSnapshot> {
+    Ok(update_stats(cfg, fetcher, now_utc)?.document)
+}
+
+/// Write the files of a project anew and name what did not answer for them.
+pub fn update_stats(
+    cfg: &ProjectConfig,
+    fetcher: &dyn HttpFetcher,
+    now_utc: Option<&str>,
+) -> Result<Updated<StatsSnapshot>> {
     let json_abs = cfg.root_dir.join(&cfg.output.json_path);
     let capnp_abs = cfg.output.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
     let svg_abs = cfg.root_dir.join(&cfg.output.svg_path);
@@ -483,7 +493,11 @@ pub fn run_fetch(
 
     atomic_write(&page_abs, render_project_page(cfg, &stats).as_bytes())?;
 
-    Ok(stats)
+    let gaps = snapshot_gaps(cfg, &stats);
+    Ok(Updated {
+        document: stats,
+        gaps,
+    })
 }
 
 #[cfg(test)]

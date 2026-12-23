@@ -2047,3 +2047,458 @@ repo_url = "https://github.com/TheochemUI/eOn"
     assert!(page.contains("since 2019"));
     assert!(page.contains("Co-maintainer (C++ / Meson / AKMC)"));
 }
+
+#[test]
+fn a_withdrawn_name_leaves_every_file() {
+    let cv = [
+        ("latex", "cv.tex"),
+        ("typst", "cv.typ"),
+        ("org", "cv.org"),
+        ("markdown", "cv.md"),
+        ("json_resume", "cv.json"),
+        ("html", "cv.html"),
+        ("prose", "cv.txt"),
+    ];
+    for command in ["contributions", "rollup"] {
+        let dir = TempDir::new().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        let (projects, chart) = if command == "rollup" {
+            (
+                "[[projects]]\nname = 'Own'\nstats_json_url = 'https://own.example/stats.json'\n",
+                "contributions_svg",
+            )
+        } else {
+            ("", "svg")
+        };
+        let targets: String = cv
+            .iter()
+            .map(|(key, name)| format!("{key} = '{name}'\n"))
+            .collect();
+        let manifest = format!(
+            "schema_version = 2\n[rollup]\ntitle = 'Projects'\n[contributor]\nhandle = 'octocat'\n\
+             [discovery]\nauto_discover = true\nsince_year = 2026\n{projects}\
+             [output]\nformat = 'myst'\njson = 'all.json'\npage = 'all.md'\n{chart} = 'all.svg'\n\
+             [cv]\n{targets}"
+        );
+        fs::write(file("manifest.toml"), manifest).unwrap();
+        let contributions = vec![UpstreamContribution {
+            name: "private-name".into(),
+            slug: "acme-private-name".into(),
+            repo: "acme/private-name".into(),
+            merged_prs: 9,
+            ..Default::default()
+        }];
+        let (json, capnp) = if command == "rollup" {
+            let rollup = PortfolioRollup {
+                contributions,
+                ..Default::default()
+            };
+            (
+                serde_json::to_vec(&rollup).unwrap(),
+                encode_rollup_packed(&rollup).unwrap(),
+            )
+        } else {
+            let snap = ContributionsSnapshot {
+                contributions,
+                ..Default::default()
+            };
+            (
+                serde_json::to_vec(&snap).unwrap(),
+                encode_contributions_packed(&snap).unwrap(),
+            )
+        };
+        fs::write(file("all.json"), json).unwrap();
+        fs::write(file("all.capnp.bin"), capnp).unwrap();
+        for name in cv
+            .iter()
+            .map(|(_, name)| *name)
+            .chain(["all.md", "all.svg"])
+        {
+            fs::write(file(name), "private-name").unwrap();
+        }
+
+        let offline = MockFetcher::new();
+        if command == "rollup" {
+            let cfg = load_rollup_config(&file("manifest.toml")).unwrap();
+            run_rollup(&cfg, &offline, None, None).unwrap();
+            let copy = decode_rollup_packed(&fs::read(file("all.capnp.bin")).unwrap()).unwrap();
+            assert_eq!(copy.contributions, []);
+        } else {
+            let cfg = load_contributions_config(&file("manifest.toml")).unwrap();
+            run_contributions(&cfg, &offline, None).unwrap();
+            let copy =
+                decode_contributions_packed(&fs::read(file("all.capnp.bin")).unwrap()).unwrap();
+            assert_eq!(copy.contributions, []);
+        }
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let path = entry.unwrap().path();
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).to_string();
+            assert!(!text.contains("private-name"), "{command}: {path:?}");
+        }
+    }
+}
+
+/// A project whose sources all fail in one way or another, except for npm.
+fn half_answered(format: &str) -> (TempDir, StatsSnapshot, String, String) {
+    let dir = TempDir::new().unwrap();
+    let manifest = format!(
+        "[project]\nname = 'demo'\nrepo = 'acme/demo'\n\
+         [registries]\ncrates = ['kept']\npypi = ['half']\nconda_forge = ['never']\nnpm = ['fresh']\n\
+         [scholarly]\ndois = ['10.1000/silent']\nzenodo_records = ['42']\n\
+         [codebase]\nenabled = false\ngit_health = false\n\
+         [output]\nformat = '{format}'\njson = 'stats.json'\nsvg = 'chart.svg'\npage = 'page.txt'\n"
+    );
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let kept = PackageMetrics {
+        name: "kept".into(),
+        downloads: 900,
+        recent_downloads: 40,
+        versions: 3,
+        fetched_at: "2020-01-02T03:04:05Z".into(),
+        ..Default::default()
+    };
+    let earlier = StatsSnapshot {
+        crates: BTreeMap::from([("kept".to_string(), kept)]),
+        ..Default::default()
+    };
+    fs::write(
+        dir.path().join("stats.json"),
+        serde_json::to_vec(&earlier).unwrap(),
+    )
+    .unwrap();
+    let fetcher = MockFetcher::new()
+        .with_json("registry.npmjs.org", json!({"version": "2.0.0"}))
+        .with_json("api.npmjs.org", json!({"downloads": 70}))
+        // The package is known, but the service that counts its downloads is away.
+        .with_json(
+            "pypi.org/pypi/half",
+            json!({"info": {"version": "0.3.0"}, "releases": {"0.3.0": []}}),
+        )
+        // The releases are known, but nothing else about the repository is.
+        .with_json(
+            "/repos/acme/demo/releases",
+            json!([{"tag_name": "v1", "assets": [{"download_count": 5}]}]),
+        );
+    let cfg = load_project_config(&dir.path().join("meerkat.toml")).unwrap();
+    let stats = run_fetch(&cfg, &fetcher, Some("2026-12-15T06:00:00Z")).unwrap();
+    let page = fs::read_to_string(dir.path().join("page.txt")).unwrap();
+    let chart = fs::read_to_string(dir.path().join("chart.svg")).unwrap();
+    (dir, stats, page, chart)
+}
+
+#[test]
+fn a_source_that_does_not_answer_is_no_zero() {
+    use CollectorStatus::{Cached, Error, Ok};
+    for (format, tag) in [("org", "=v1="), ("myst", "`v1`")] {
+        let (_dir, stats, page, chart) = half_answered(format);
+        assert_eq!(stats.crates["kept"].status, Cached);
+        assert_eq!(stats.crates["kept"].fetched_at, "2020-01-02T03:04:05Z");
+        assert_eq!(stats.pypi["half"].status, Error);
+        assert_eq!(stats.conda_forge["never"].status, Error);
+        assert_eq!(stats.npm["fresh"].status, Ok);
+        assert_eq!(stats.github.as_ref().unwrap().status, Error);
+        assert_eq!(stats.scholarly.works[0].status, Error);
+
+        for part in [
+            "| 900 (as of 2020-01-02) | 40 (90d), 3 versions |",
+            "| 70 (30d) |",
+            &format!("| {tag} | n/a | no answer so far |"),
+            "**n/a**",
+            "Not every source answered on 2026-12-15 UTC.",
+            "Kept from an earlier run: crates.io kept (2020-01-02).",
+            "Without complete figures so far, so the totals are too low: PyPI half, conda-forge never, ",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+        assert_eq!(page.matches("| n/a | no answer so far |").count(), 3);
+        for wrong in ["0 stars", "(Crossref)", "unique downloads"] {
+            assert!(!page.contains(wrong), "{wrong}\n{page}");
+        }
+        assert!(chart.contains(">900 (*)</text>") && chart.contains("(*) from an earlier run"));
+        assert_eq!(chart.matches(">n/a</text>").count(), 3);
+    }
+}
+
+/// Run the program without a way to any service.
+fn offline(dir: &TempDir, args: &[&str]) -> (Option<i32>, String) {
+    let unreachable = "http://127.0.0.1:1";
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_meerkat"))
+        .args(args)
+        .current_dir(dir.path())
+        .env("https_proxy", unreachable)
+        .env("HTTPS_PROXY", unreachable)
+        .env("ALL_PROXY", unreachable)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stderr).to_string();
+    (run.status.code(), said)
+}
+
+#[test]
+fn an_incomplete_run_ends_with_its_own_exit_code() {
+    let (dir, _, _, _) = half_answered("org");
+    let manifest = "[project]\nname = 'demo'\n[registries]\ncrates = ['kept']\n\
+                    [codebase]\nenabled = false\ngit_health = false\n\
+                    [output]\njson = 'stats.json'\n";
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let (code, said) = offline(&dir, &["fetch"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("crates.io kept (kept from 2020-01-02)"),
+        "{said}"
+    );
+
+    let nothing_to_ask = "[project]\nname = 'demo'\n[output]\njson = 'stats.json'\n";
+    fs::write(dir.path().join("meerkat.toml"), nothing_to_ask).unwrap();
+    assert_eq!(offline(&dir, &["fetch"]).0, Some(0));
+
+    let kept = json!({
+        "name": "kept", "slug": "kept", "repo": "acme/kept", "merged_prs": 9,
+        "fetched_at": "2020-01-02T03:04:05Z",
+    });
+    fs::write(
+        dir.path().join("all.json"),
+        json!({ "contributions": [kept] }).to_string(),
+    )
+    .unwrap();
+    let projects =
+        "[[contributions]]\nrepo = 'acme/kept'\n[[contributions]]\nrepo = 'acme/ghost'\n";
+    let outputs =
+        "[output]\nformat = 'myst'\njson = 'all.json'\npage = 'all.md'\nsvg = 'all.svg'\n";
+    fs::write(
+        dir.path().join("contributions.toml"),
+        format!("[contributor]\nhandle = 'octocat'\n{projects}{outputs}"),
+    )
+    .unwrap();
+    let (code, said) = offline(&dir, &["contributions"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("kept (kept from 2020-01-02)") && said.contains("ghost (no figures"));
+    let page = fs::read_to_string(dir.path().join("all.md")).unwrap();
+    assert!(page.contains("as of 2020-01-02 |"), "{page}");
+    assert!(page.contains("Without figures so far, and not listed: ghost."));
+    let snapshot: ContributionsSnapshot =
+        serde_json::from_slice(&fs::read(dir.path().join("all.json")).unwrap()).unwrap();
+    for format in [
+        CvFormat::Latex,
+        CvFormat::Typst,
+        CvFormat::Org,
+        CvFormat::Markdown,
+        CvFormat::JsonResume,
+        CvFormat::Html,
+        CvFormat::Prose,
+    ] {
+        let text = render_cv(&snapshot, format, &CvRenderOptions::default());
+        assert!(text.contains("as of 2020-01-02"), "{format:?}: {text}");
+        assert!(!text.contains("ghost"), "{format:?}: {text}");
+    }
+    let chart = render_contributions_svg(&snapshot);
+    assert!(chart.contains("as of 2020-01-02") && !chart.contains(">ghost<"));
+
+    fs::write(
+        dir.path().join("rollup.toml"),
+        "[rollup]\ntitle = 'All'\n[[projects]]\nname = 'Demo'\n\
+         stats_json_url = 'https://demo.example/stats.json'\n[output]\njson = 'rollup.json'\n",
+    )
+    .unwrap();
+    let (code, said) = offline(&dir, &["rollup", "--manifest", "rollup.toml"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("Demo (no figures so far)"), "{said}");
+}
+
+#[test]
+fn projects_with_the_same_slug_keep_their_own_figures() {
+    let dir = TempDir::new().unwrap();
+    let project = |name: &str, address: &str, repo: &str| {
+        let repo = if repo.is_empty() {
+            String::new()
+        } else {
+            format!("repo_url = 'https://{repo}'\n")
+        };
+        format!(
+            "[[projects]]\nname = '{name}'\nslug = 'widgets'\n{repo}\
+             stats_json_url = 'https://{address}/stats.json'\n"
+        )
+    };
+    let run =
+        |fetcher: &MockFetcher, projects: &[&String], local: Option<&HashMap<String, PathBuf>>| {
+            let list: String = projects.iter().map(|project| project.as_str()).collect();
+            let manifest = dir.path().join("rollup.toml");
+            let head = "[rollup]\ntitle = 'All'\n[output]\nformat = 'json'\njson = 'rollup.json'\n";
+            fs::write(&manifest, format!("{head}{list}")).unwrap();
+            let cfg = load_rollup_config(&manifest).unwrap();
+            let rollup = run_rollup(&cfg, fetcher, None, local).unwrap();
+            rollup
+                .projects
+                .iter()
+                .map(|row| (row.status.as_str(), row.all_downloads))
+                .collect::<Vec<_>>()
+        };
+
+    let acme = project("Acme", "acme.example", "github.com/acme/widgets");
+    let other = project("Other", "other.example", "github.com/other/widgets");
+    let lab = project("Lab", "lab.example", "gitlab.com/acme/widgets");
+    let plain = project("Plain", "plain.example", "");
+    let mut everybody = MockFetcher::new();
+    for (name, count) in [("acme", 1), ("other", 20), ("lab", 300), ("plain", 4000)] {
+        let report = json!({"totals": {"all_downloads": count}});
+        everybody = everybody.with_json(&format!("{name}.example"), report);
+    }
+    let nobody = MockFetcher::new();
+    assert_eq!(
+        run(&everybody, &[&acme, &other, &lab, &plain], None),
+        [("ok", 1), ("ok", 20), ("ok", 300), ("ok", 4000)]
+    );
+    assert_eq!(
+        run(&nobody, &[&plain, &lab, &other, &acme], None),
+        [
+            ("cached", 4000),
+            ("cached", 300),
+            ("cached", 20),
+            ("cached", 1)
+        ]
+    );
+    // A project that is new under a known slug has no figures yet
+    let new = project("New", "new.example", "github.com/new/widgets");
+    assert_eq!(
+        run(&nobody, &[&new, &acme], None),
+        [("error", 0), ("cached", 1)]
+    );
+    // The report moved, and the repository tells whose it is
+    let moved = project("Acme", "moved.example", "www.github.com/Acme/widgets.git");
+    assert_eq!(
+        run(&nobody, &[&moved, &new], None),
+        [("cached", 1), ("error", 0)]
+    );
+    // One repository can hold several projects, and then it tells nothing
+    let part = project("Part", "part.example", "github.com/acme/widgets");
+    assert_eq!(
+        run(&nobody, &[&moved, &part], None),
+        [("cached", 1), ("error", 0)]
+    );
+
+    let report = json!({"totals": {"all_downloads": 7}});
+    let file = dir.path().join("local.json");
+    fs::write(&file, report.to_string()).unwrap();
+    let by_slug = HashMap::from([("widgets".to_string(), file.clone())]);
+    assert_eq!(
+        run(&nobody, &[&other, &new], Some(&by_slug)),
+        [("error", 0), ("error", 0)]
+    );
+    assert_eq!(run(&nobody, &[&other], Some(&by_slug)), [("ok", 7)]);
+    for copy in ["rollup.json", "rollup.capnp.bin"] {
+        fs::remove_file(dir.path().join(copy)).unwrap();
+    }
+    let by_repo = HashMap::from([("github.com/new/widgets".to_string(), file)]);
+    assert_eq!(
+        run(&nobody, &[&other, &new], Some(&by_repo)),
+        [("error", 0), ("ok", 7)]
+    );
+}
+
+#[test]
+fn exported_metadata_names_only_a_license_that_is_known() {
+    let export = |license: Option<&str>, extra: &[&str]| {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("meerkat.toml"),
+            "[project]\nname = 'Widgets'\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("Cargo.lock"), "version = 4\n").unwrap();
+        if let Some(text) = license {
+            fs::write(dir.path().join("LICENSE"), text).unwrap();
+        }
+        let metadata = [
+            "export-metadata",
+            "--config",
+            "meerkat.toml",
+            "--cff",
+            "CITATION.cff",
+            "--codemeta",
+            "codemeta.json",
+            "--biblatex",
+            "software.bib",
+        ];
+        let (code, said) = offline(&dir, &[&metadata, extra].concat());
+        assert_eq!(code, Some(0), "{said}");
+        let sbom = ["export-sbom", "--name", "widgets", "--out", "sbom.json"];
+        let (code, said) = offline(&dir, &[&sbom, extra].concat());
+        assert_eq!(code, Some(0), "{said}");
+        ["CITATION.cff", "codemeta.json", "software.bib", "sbom.json"]
+            .map(|name| fs::read_to_string(dir.path().join(name)).unwrap())
+    };
+
+    let agpl = "GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n";
+    let [cff, codemeta, bib, sbom] = export(Some(agpl), &[]);
+    assert!(cff.contains("license: \"AGPL-3.0\""), "{cff}");
+    assert!(codemeta.contains("\"license\": \"https://spdx.org/licenses/AGPL-3.0\""));
+    assert!(bib.contains("license      = {AGPL-3.0}"), "{bib}");
+    assert!(sbom.contains("\"id\": \"AGPL-3.0\""), "{sbom}");
+    for text in [&cff, &codemeta, &bib] {
+        // There is no tag to take a version from, and the one of this program is not it
+        let mut fields = text.lines().map(|line| line.trim_start_matches([' ', '"']));
+        assert!(!fields.any(|field| field.starts_with("version")), "{text}");
+        assert!(!text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    }
+
+    for license in [None, Some("You may use this on Tuesdays.\n")] {
+        for text in export(license, &[]) {
+            assert!(!text.contains("license"), "{license:?}: {text}");
+        }
+    }
+    for text in export(None, &["--license", "MPL-2.0"]) {
+        assert!(text.contains("MPL-2.0") && !text.contains("MIT"), "{text}");
+    }
+
+    let snapshot = |license: &str| {
+        let mut snap = sample_snapshot();
+        snap.git_health = Some(GitHealthMetrics {
+            license: license.into(),
+            ..Default::default()
+        });
+        let dataset = meerkat::standards::export_rocrate_jsonld(&snap, None);
+        dataset["@graph"][1]["license"].clone()
+    };
+    assert_eq!(snapshot("Custom"), Value::Null);
+    assert_eq!(
+        snapshot("GPL-2.0"),
+        json!("https://spdx.org/licenses/GPL-2.0")
+    );
+}
+
+#[test]
+fn exported_metadata_keeps_every_value_in_its_field() {
+    let dir = TempDir::new().unwrap();
+    let manifest = r#"
+[project]
+name = "R&D {tool\n- type: x"
+slug = "a,b c"
+[output]
+author = "50% \"Lab\"\\"
+"#;
+    fs::write(dir.path().join("meerkat.toml"), manifest).unwrap();
+    let args = ["export-metadata", "--cff", "a.cff", "--biblatex", "a.bib"];
+    let config = ["--config", "meerkat.toml", "--version", "1_0"];
+    let (code, said) = offline(&dir, &[&args[..], &config[..]].concat());
+    assert_eq!(code, Some(0), "{said}");
+
+    let bib = fs::read_to_string(dir.path().join("a.bib")).unwrap();
+    assert!(bib.starts_with("@software{a_b_c20"), "{bib}");
+    for field in [
+        r"title        = {R\&D \{tool - type: x},",
+        r#"author       = {{50\% "Lab"\textbackslash{}}},"#,
+        r"version      = {1\_0},",
+    ] {
+        assert!(bib.contains(field), "{field}\n{bib}");
+    }
+    let cff = fs::read_to_string(dir.path().join("a.cff")).unwrap();
+    assert!(
+        cff.contains(r#"title: "R&D {tool\n- type: x""#),
+        "every value stays on one line: {cff}"
+    );
+    assert!(!cff.lines().any(|line| line.starts_with("- type")));
+}

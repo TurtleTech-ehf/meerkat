@@ -22,6 +22,9 @@ def test_a_configured_path_stays_below_the_root(tmp_path: Path) -> None:
     for path in ("/etc/passwd", "../private.toml", "docs/../../private.toml"):
         with pytest.raises(ValueError, match="is not a relative path"):
             inside(root, Path(path))
+    for path in ("", ".", "./"):
+        with pytest.raises(ValueError, match="names no file"):
+            inside(root, Path(path))
     for path in ("site/stats.json", "site/new/stats.json", "citations.toml"):
         with pytest.raises(ValueError, match="leads outside"):
             inside(root, Path(path))

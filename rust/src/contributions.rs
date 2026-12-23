@@ -31,6 +31,7 @@ use crate::collectors::{
     github_token, is_github_slug, status_for, update, val_str,
 };
 use crate::config::{ContributionSpec, ContributionsConfig, DiscoveryConfig};
+use crate::coverage::{Gap, Updated, contribution_gaps, gap};
 use crate::cv::{CvFormat, CvRenderOptions, render_cv, write_cv_outputs};
 use crate::fetch::{atomic_write, read_copies};
 use crate::http::{HttpFetcher, encode_component, encode_path};
@@ -98,6 +99,8 @@ struct GraphqlBatch {
     stats: HashMap<String, GraphqlRepoStats>,
     /// The current names of the repositories that were renamed or transferred.
     moved: HashMap<String, String>,
+    /// Whether GitHub called a repository private. Without an answer a name is missing here.
+    private: HashMap<String, bool>,
 }
 
 pub fn github_merged_prs_url(repo: &str, handle: &str) -> String {
@@ -390,6 +393,7 @@ fn batch_fetch_github_graphql(
             parts.push(format!(
                 "  r{i}: repository(owner: {owner_lit}, name: {name_lit}) {{\n\
                  \x20   nameWithOwner\n\
+                 \x20   isPrivate\n\
                  \x20   url\n\
                  \x20   stargazerCount\n\
                  \x20   forkCount\n\
@@ -443,6 +447,9 @@ fn batch_fetch_github_graphql(
             let Some(repo) = part('r') else {
                 continue;
             };
+            if let Some(private) = repo.get("isPrivate").and_then(|v| v.as_bool()) {
+                out.private.insert(slug.to_lowercase(), private);
+            }
             // A search finds nothing under a former name, unlike the lookup of a repository.
             if let Some(name) = val_str(repo.get("nameWithOwner"))
                 .filter(|name| is_github_slug(name) && !name.eq_ignore_ascii_case(slug))
@@ -503,6 +510,21 @@ fn search_total(reply: &Value) -> Option<&Value> {
     reply.get("total_count").filter(|_| !cut_short)
 }
 
+/// Whether a reply about a repository says that everybody can read it. A token may see private
+/// repositories, so an answer alone proves nothing.
+fn is_public(meta: &Value) -> Option<bool> {
+    meta.get("private").and_then(|v| v.as_bool()).map(|v| !v)
+}
+
+/// What the REST lookup says about one repository.
+struct RestAnswer {
+    row: UpstreamContribution,
+    /// The name GitHub has for the repository now.
+    current: String,
+    /// GitHub called the repository private.
+    private: bool,
+}
+
 /// Collect live upstream contribution metrics for a single external repository
 /// via GitHub REST API, with graceful cached fallback when offline or rate-limited.
 /// A GitHub row is `Ok` when its repository, merged and reviewed numbers were all read.
@@ -513,22 +535,22 @@ pub fn collect_upstream_contribution(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> UpstreamContribution {
-    collect_via_rest(spec, handle, prev, now, fetcher).0
+    collect_via_rest(spec, handle, prev, now, fetcher).row
 }
 
-/// The row of a repository, and the name GitHub has for the repository now.
 fn collect_via_rest(
     spec: &ContributionSpec,
     handle: &str,
     prev: Option<&UpstreamContribution>,
     now: &str,
     fetcher: &dyn HttpFetcher,
-) -> (UpstreamContribution, String) {
+) -> RestAnswer {
     let token = github_token();
     let tok = token.as_deref();
 
     let mut out = row_from_spec(spec, prev);
     let mut current = spec.repo.clone();
+    let mut private = false;
     if !spec.url.is_empty() {
         out.repo_url = spec.url.clone();
     } else if spec.forge == "github" && !spec.repo.is_empty() {
@@ -550,7 +572,9 @@ fn collect_via_rest(
         // 1. Repository metadata (stars, forks, primary language)
         let repo_url = format!("https://api.github.com/repos/{}", spec.repo);
         let mut has_repo = false;
-        if let Some(meta) = fetcher.get_json(&repo_url, tok)
+        let meta = fetcher.get_json(&repo_url, tok);
+        private = meta.as_ref().and_then(is_public) == Some(false);
+        if let Some(meta) = meta
             && update(&mut out.stars, meta.get("stargazers_count"))
         {
             has_repo = true;
@@ -600,7 +624,14 @@ fn collect_via_rest(
             .get_json(&reviewed_api, tok)
             .is_some_and(|res| update(&mut out.reviewed_prs, search_total(&res)));
 
-        measured = has_repo && has_merged && has_reviewed;
+        // The same holds for the searches here, and nobody is left to ask after them.
+        let had_some = prev.is_some_and(|p| p.merged_prs > 0 || p.reviewed_prs > 0);
+        let has_none = out.merged_prs == 0 && out.reviewed_prs == 0;
+        if had_some && has_none {
+            out.merged_prs = prev.map_or(0, |p| p.merged_prs);
+            out.reviewed_prs = prev.map_or(0, |p| p.reviewed_prs);
+        }
+        measured = has_repo && has_merged && has_reviewed && !(had_some && has_none);
 
         // 4. Contributor rank & commit count. GitHub never lists the contributors of a very large
         // repository, so this does not decide the status.
@@ -619,7 +650,11 @@ fn collect_via_rest(
     if ok || out.fetched_at.is_empty() {
         out.fetched_at = now.to_string();
     }
-    (out, current)
+    RestAnswer {
+        row: out,
+        current,
+        private,
+    }
 }
 
 fn build_discovered_specs(
@@ -712,6 +747,8 @@ struct Discovered {
     repos: Vec<String>,
     merged_complete: bool,
     reviews_complete: bool,
+    /// A request had no complete answer. Without this an incomplete run went as far as it can.
+    failed: bool,
 }
 
 fn discover_via_graphql(
@@ -751,7 +788,9 @@ fn discover_via_graphql(
 
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let (mut merged_complete, mut reviews_complete) = (true, true);
+    let (mut merged_seen, mut reviews_seen) = (false, false);
     let mut any_year_ok = false;
+    let mut failed = false;
 
     for year in start_year..=end_year {
         let body = json!({
@@ -773,20 +812,29 @@ fn discover_via_graphql(
                 return None;
             }
             (merged_complete, reviews_complete) = (false, false);
+            failed = true;
             continue;
         };
         any_year_ok = true;
         // A reply with an error may lack repositories.
         let whole = graphql_errors(&resp).is_empty();
+        failed |= !whole;
 
-        for (field, complete) in [
-            ("pullRequestContributionsByRepository", &mut merged_complete),
+        for (field, complete, seen) in [
+            (
+                "pullRequestContributionsByRepository",
+                &mut merged_complete,
+                &mut merged_seen,
+            ),
             (
                 "pullRequestReviewContributionsByRepository",
                 &mut reviews_complete,
+                &mut reviews_seen,
             ),
         ] {
             let entries = cc.get(field).and_then(|v| v.as_array());
+            failed |= entries.is_none();
+            *seen |= entries.is_some_and(|e| !e.is_empty());
             *complete &= whole && entries.is_some_and(|e| e.len() < REPOSITORIES_PER_YEAR);
             for entry in entries.into_iter().flatten() {
                 let Some(repo) = entry.get("repository") else {
@@ -806,10 +854,13 @@ fn discover_via_graphql(
         }
     }
 
+    // Contributions of a kind do not disappear all at once. When no year has any, the reply is
+    // empty rather than complete, and says nothing about the projects that are published.
     any_year_ok.then(|| Discovered {
         repos: found.into_values().collect(),
-        merged_complete,
-        reviews_complete,
+        merged_complete: merged_complete && merged_seen,
+        reviews_complete: reviews_complete && reviews_seen,
+        failed,
     })
 }
 
@@ -822,20 +873,22 @@ fn discover_via_rest(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut seen = 0;
     let mut merged_complete = false;
+    let mut failed = true;
     let handle = encode_component(handle);
 
     for page in 1..=3usize {
         let url = format!(
             "https://api.github.com/search/issues?q=is:pr+is:merged+author:{handle}+-user:{handle}+is:public&sort=updated&order=desc&per_page=100&page={page}"
         );
-        let Some(data) = fetcher.get_json(&url, tok) else {
-            break;
-        };
+        let data = fetcher.get_json(&url, tok).unwrap_or_default();
+        failed = search_total(&data).is_none();
         let Some(items) = data.get("items").and_then(|v| v.as_array()) else {
+            failed = true;
             break;
         };
         seen += items.len() as u64;
-        merged_complete = count(search_total(&data)).is_some_and(|total| seen >= total);
+        merged_complete =
+            count(search_total(&data)).is_some_and(|total| total > 0 && seen >= total);
         for item in items {
             let Some(repo_api) = val_str(item.get("repository_url")) else {
                 continue;
@@ -859,6 +912,7 @@ fn discover_via_rest(
         merged_complete,
         // This search covers authored pull requests only.
         reviews_complete: false,
+        failed,
     }
 }
 
@@ -869,6 +923,7 @@ struct DiscoveredProjects {
     found: Vec<ContributionSpec>,
     /// Published before, and out of sight of this run.
     kept: Vec<ContributionSpec>,
+    failed: bool,
 }
 
 /// Discover external public repositories where `handle` has authored or reviewed PRs.
@@ -905,6 +960,7 @@ fn discover_projects(
         mut repos,
         merged_complete,
         reviews_complete,
+        failed,
     } = discover_via_graphql(handle, discovery, &left_out, now, tok, fetcher)
         .unwrap_or_else(|| discover_via_rest(handle, &left_out, tok, fetcher));
 
@@ -927,7 +983,11 @@ fn discover_projects(
     }
     let mut specs = build_discovered_specs(repos, curated_specs);
     let kept = specs.split_off(found);
-    DiscoveredProjects { found: specs, kept }
+    DiscoveredProjects {
+        found: specs,
+        kept,
+        failed,
+    }
 }
 
 /// Most merged pull requests first, then most reviews, most stars and the name.
@@ -971,31 +1031,49 @@ pub fn collect_contributions_batch(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> (Vec<UpstreamContribution>, ContributionsTotals) {
+    let batch = collect_batch(profile, specs, discovery, prev_items, now, fetcher);
+    (batch.rows, batch.totals)
+}
+
+/// The projects of one run, and what kept the list from being complete.
+pub(crate) struct ContributionsBatch {
+    pub(crate) rows: Vec<UpstreamContribution>,
+    pub(crate) totals: ContributionsTotals,
+    pub(crate) gaps: Vec<Gap>,
+}
+
+pub(crate) fn collect_batch(
+    profile: &ContributorProfile,
+    specs: &[ContributionSpec],
+    discovery: &DiscoveryConfig,
+    prev_items: &[UpstreamContribution],
+    now: &str,
+    fetcher: &dyn HttpFetcher,
+) -> ContributionsBatch {
     let token = github_token();
     let tok = token.as_deref();
 
-    let prev_by_repo: HashMap<String, &UpstreamContribution> = prev_items
-        .iter()
-        .filter(|c| !c.repo.is_empty())
-        .map(|c| (c.repo.to_lowercase(), c))
-        .collect();
-    let prev_by_slug: HashMap<String, &UpstreamContribution> = prev_items
-        .iter()
-        .map(|c| (c.slug.to_lowercase(), c))
-        .collect();
     // The slug decides only when a repository is missing. Two different repositories under one
-    // slug are two projects, and one must not inherit the numbers of the other.
+    // slug are two projects, and so are two of the same name on different forges. One must not
+    // inherit the numbers of the other.
     let previous = |spec: &ContributionSpec| {
-        let by_repo = prev_by_repo.get(&spec.repo.to_lowercase());
-        by_repo.copied().or_else(|| {
-            let by_slug = prev_by_slug.get(&spec.slug.to_lowercase()).copied();
-            by_slug.filter(|c| c.repo.is_empty() || spec.repo.is_empty())
-        })
+        let mut rows = prev_items
+            .iter()
+            .filter(|c| c.forge.is_empty() || c.forge == spec.forge);
+        rows.clone()
+            .find(|c| !c.repo.is_empty() && c.repo.eq_ignore_ascii_case(&spec.repo))
+            .or_else(|| {
+                rows.find(|c| {
+                    c.slug.eq_ignore_ascii_case(&spec.slug)
+                        && (c.repo.is_empty() || spec.repo.is_empty())
+                        && (spec.url.is_empty() || c.repo_url.is_empty() || c.repo_url == spec.url)
+                })
+            })
     };
 
     let curated_repos: HashSet<String> = specs
         .iter()
-        .filter(|s| !s.repo.is_empty())
+        .filter(|s| s.forge == "github" && !s.repo.is_empty())
         .map(|s| s.repo.to_lowercase())
         .collect();
 
@@ -1017,8 +1095,20 @@ pub fn collect_contributions_batch(
         .filter(|spec| spec.forge == "github" && !spec.repo.is_empty())
         .map(|spec| spec.repo.clone())
         .collect();
-    let GraphqlBatch { stats, moved } =
-        batch_fetch_github_graphql(&all_gh_repos, &profile.handle, tok, fetcher);
+    let GraphqlBatch {
+        stats,
+        moved,
+        private,
+    } = batch_fetch_github_graphql(&all_gh_repos, &profile.handle, tok, fetcher);
+
+    // A search that finds nothing at all where there was something may just have no index. Then
+    // the numbers do not count, and the REST lookup gives a second answer.
+    let trusted = |spec: &ContributionSpec, prev: Option<&UpstreamContribution>| {
+        let gql = stats.get(&spec.repo.to_lowercase())?;
+        let had_some = prev.is_some_and(|p| p.merged_prs > 0 || p.reviewed_prs > 0);
+        let has_none = gql.merged_prs == 0 && gql.reviewed_prs == 0;
+        (!(had_some && has_none)).then_some(gql)
+    };
 
     // The former and current names of the projects below. A project under both has one row.
     let mut listed = curated_repos;
@@ -1028,15 +1118,15 @@ pub fn collect_contributions_batch(
     for spec in specs {
         let prev = previous(spec);
         let mut row = if spec.forge == "github"
-            && let Some(gql) = stats.get(&spec.repo.to_lowercase())
+            && let Some(gql) = trusted(spec, prev)
         {
             let mut r = build_row_from_graphql(spec, &profile.handle, gql, prev, now, fetcher);
             update_contributor_rank(&mut r, &profile.handle, tok, fetcher);
             r
         } else {
-            let (r, name) = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
-            listed.insert(name.to_lowercase());
-            r
+            let answer = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
+            listed.insert(answer.current.to_lowercase());
+            answer.row
         };
         listed.extend(moved.get(&spec.repo.to_lowercase()).cloned());
         if row.repo_url.is_empty() && spec.forge == "github" && !spec.repo.is_empty() {
@@ -1053,17 +1143,35 @@ pub fn collect_contributions_batch(
         if !listed.insert(repo.clone()) {
             continue;
         }
+        if private.get(&repo) == Some(&true) {
+            continue;
+        }
         let prev = previous(spec);
-        let row = if let Some(gql) = stats.get(&repo) {
+        let row = if let Some(gql) = trusted(spec, prev) {
             without_rank.insert(repo);
             build_row_from_graphql(spec, &profile.handle, gql, prev, now, fetcher)
         } else {
-            collect_upstream_contribution(spec, &profile.handle, prev, now, fetcher)
+            let answer = collect_via_rest(spec, &profile.handle, prev, now, fetcher);
+            if answer.private {
+                continue;
+            }
+            answer.row
         };
         discovered_rows.push(row);
     }
+    // An earlier version published private names too, and a repository can become private. So a
+    // name that this run did not come across stays only when GitHub calls it public now.
+    let mut unconfirmed = 0;
     for spec in &discovered.kept {
         let repo = spec.repo.to_lowercase();
+        let confirmed = private.get(&repo).map(|private| !private).or_else(|| {
+            let url = format!("https://api.github.com/repos/{}", spec.repo);
+            is_public(&fetcher.get_json(&url, tok)?)
+        });
+        if confirmed != Some(true) {
+            unconfirmed += usize::from(confirmed.is_none());
+            continue;
+        }
         if !listed.insert(moved.get(&repo).cloned().unwrap_or(repo)) {
             continue;
         }
@@ -1071,6 +1179,22 @@ pub fn collect_contributions_batch(
         let mut row = row_from_spec(spec, prev);
         row.status = status_for(false, prev.map(|p| p.status));
         discovered_rows.push(row);
+    }
+    let mut gaps = Vec::new();
+    if discovered.failed {
+        gaps.extend(gap(
+            "the search for projects on GitHub".into(),
+            CollectorStatus::Error,
+            "",
+        ));
+    }
+    if unconfirmed > 0 {
+        // The log of a public workflow is public as well, so the names stay out of it.
+        gaps.extend(gap(
+            format!("the visibility of {unconfirmed} published project(s), now taken off"),
+            CollectorStatus::Error,
+            "",
+        ));
     }
     discovered_rows
         .retain(|row| passes_discovery_threshold(row.merged_prs, row.reviewed_prs, discovery));
@@ -1094,17 +1218,32 @@ pub fn collect_contributions_batch(
 
     sort_contributions(&mut rows);
     let totals = compute_contributions_totals(&rows);
-    (rows, totals)
+    gaps.extend(contribution_gaps(&rows));
+    ContributionsBatch { rows, totals, gaps }
+}
+
+/// The published rows, when they are those of the same person.
+pub(crate) fn rows_of(
+    profile: &ContributorProfile,
+    published: Option<&ContributorProfile>,
+    rows: Vec<UpstreamContribution>,
+) -> Vec<UpstreamContribution> {
+    let handle = published.map_or("", |p| p.handle.as_str());
+    if handle.is_empty() || handle.eq_ignore_ascii_case(&profile.handle) {
+        rows
+    } else {
+        Vec::new()
+    }
 }
 
 fn load_previous_contributions(
     json_path: &Path,
     capnp_path: Option<&Path>,
-) -> Vec<UpstreamContribution> {
+) -> ContributionsSnapshot {
     let (newest, _) = read_copies(json_path, capnp_path, decode_contributions_packed, |snap| {
         snap.updated_utc.as_str()
     });
-    newest.map(|snap| snap.contributions).unwrap_or_default()
+    newest.unwrap_or_default()
 }
 
 pub fn run_contributions(
@@ -1112,6 +1251,15 @@ pub fn run_contributions(
     fetcher: &dyn HttpFetcher,
     now_utc: Option<&str>,
 ) -> Result<ContributionsSnapshot> {
+    Ok(update_contributions(cfg, fetcher, now_utc)?.document)
+}
+
+/// Write the contribution files anew and name what did not answer for them.
+pub fn update_contributions(
+    cfg: &ContributionsConfig,
+    fetcher: &dyn HttpFetcher,
+    now_utc: Option<&str>,
+) -> Result<Updated<ContributionsSnapshot>> {
     let now = now_utc
         .map(str::to_string)
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
@@ -1119,8 +1267,17 @@ pub fn run_contributions(
     let json_abs = cfg.root_dir.join(&cfg.json_path);
     let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
     let prev = load_previous_contributions(&json_abs, capnp_abs.as_deref());
+    let prev = rows_of(
+        &cfg.contributor,
+        Some(&prev.contributor),
+        prev.contributions,
+    );
 
-    let (contributions, totals) = collect_contributions_batch(
+    let ContributionsBatch {
+        rows: contributions,
+        totals,
+        gaps,
+    } = collect_batch(
         &cfg.contributor,
         &cfg.contributions,
         &cfg.discovery,
@@ -1166,7 +1323,10 @@ pub fn run_contributions(
 
     write_cv_outputs(&snap, &cfg.cv, &cfg.root_dir)?;
 
-    Ok(snap)
+    Ok(Updated {
+        document: snap,
+        gaps,
+    })
 }
 
 #[cfg(test)]
@@ -1196,7 +1356,7 @@ mod tests {
             fs::write(&json_path, serde_json::to_vec(json).unwrap()).unwrap();
             fs::write(&capnp_path, encode_contributions_packed(capnp).unwrap()).unwrap();
             let prev = load_previous_contributions(&json_path, Some(&capnp_path));
-            assert_eq!(prev, newer.contributions);
+            assert_eq!(prev.contributions, newer.contributions);
         }
     }
 
@@ -1387,6 +1547,60 @@ mod tests {
     }
 
     #[test]
+    fn a_search_that_lost_every_match_does_not_replace_the_numbers() {
+        let batch = |merged: u64| {
+            let reply = json!({ "data": {
+                "r0": { "stargazerCount": 31, "forkCount": 2 },
+                "m0": { "issueCount": merged },
+                "v0": { "issueCount": 0 },
+            }});
+            ("r0: repository", reply)
+        };
+        let rest = |merged: u64| {
+            vec![
+                ("+is:merged+", json!({ "total_count": merged })),
+                ("+reviewed-by:", json!({ "total_count": 0 })),
+                ("/repos/acme/widgets", json!({ "stargazers_count": 31 })),
+            ]
+        };
+        let collect = |before: &[UpstreamContribution], routes| {
+            let row = collect_widgets(before, &Replies::new(routes));
+            (row.status, row.merged_prs, row.reviewed_prs)
+        };
+        let before = [published("acme/widgets")];
+        let kept = (CollectorStatus::Cached, 9, 4);
+        assert_eq!(collect(&before, vec![batch(0)]), kept);
+        assert_eq!(collect(&before, rest(0)), kept);
+        let both = |merged| [vec![batch(0)], rest(merged)].concat();
+        assert_eq!(collect(&before, both(0)), kept);
+        // The other lookup still finds them, and a count that only went down is one
+        assert_eq!(collect(&before, both(8)), (CollectorStatus::Ok, 8, 0));
+        assert_eq!(
+            collect(&before, vec![batch(3)]),
+            (CollectorStatus::Ok, 3, 0)
+        );
+        // Without any numbers before, zero is an answer
+        assert_eq!(collect(&[], vec![batch(0)]), (CollectorStatus::Ok, 0, 0));
+    }
+
+    #[test]
+    fn the_numbers_of_one_person_are_not_kept_for_another() {
+        let snapshot = |handle: &str| ContributionsSnapshot {
+            contributor: ContributorProfile {
+                handle: handle.into(),
+                ..Default::default()
+            },
+            contributions: vec![published("acme/widgets")],
+            ..Default::default()
+        };
+        for (handle, kept) in [("OctoCat", 1), ("", 1), ("hubot", 0)] {
+            let snap = snapshot(handle);
+            let rows = rows_of(&octocat(), Some(&snap.contributor), snap.contributions);
+            assert_eq!(rows.len(), kept, "{handle}");
+        }
+    }
+
+    #[test]
     fn a_renamed_repository_is_counted_under_its_current_name() {
         let batch = json!({ "data": {
             "r0": { "nameWithOwner": "gadgets/widgets", "stargazerCount": 31, "forkCount": 2 },
@@ -1524,6 +1738,51 @@ mod tests {
         let row = collect_widgets(&[with_package], &offline);
         assert_eq!((row.merged_prs, row.stars), (9, 30));
         assert_eq!((row.packages.len(), row.ecosystem_downloads), (0, 0));
+    }
+
+    #[test]
+    fn a_repository_of_the_same_name_on_another_forge_is_another_project() {
+        let lab = ContributionSpec {
+            forge: "gitlab".into(),
+            url: "https://gitlab.com/acme/widgets".into(),
+            crates: vec!["widgets".into()],
+            ..curated("acme/widgets")
+        };
+        let on_github = UpstreamContribution {
+            forge: "github".into(),
+            ..published("acme/widgets")
+        };
+        let on_lab = UpstreamContribution {
+            forge: "gitlab".into(),
+            merged_prs: 0,
+            packages: vec![UpstreamPackageReach {
+                registry: "crates.io".into(),
+                name: "widgets".into(),
+                downloads: 90,
+                ..Default::default()
+            }],
+            ..published("acme/widgets")
+        };
+        let collect = |specs: &[ContributionSpec], before: &[UpstreamContribution]| {
+            let offline = Replies::new(vec![]);
+            let discovery = DiscoveryConfig::default();
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), specs, &discovery, before, NOW, &offline);
+            rows.into_iter()
+                .map(|row| (row.forge, row.merged_prs, row.ecosystem_downloads))
+                .collect::<Vec<_>>()
+        };
+        let both = [curated("acme/widgets"), lab.clone()];
+        for before in [
+            [on_lab.clone(), on_github.clone()],
+            [on_github.clone(), on_lab],
+        ] {
+            assert_eq!(
+                collect(&both, &before),
+                [("github".into(), 9, 0), ("gitlab".into(), 0, 90)]
+            );
+        }
+        assert_eq!(collect(&[lab], &[on_github]), [("gitlab".into(), 0, 0)]);
     }
 
     #[test]
@@ -1691,14 +1950,19 @@ mod tests {
             published("acme/excluded"),
             published("octocat/own"),
         ];
-        let collect = |routes| {
+        let collect = |mut routes: Vec<(&'static str, Value)>| {
+            routes.push((
+                "https://api.github.com/repos/acme/",
+                json!({ "private": false }),
+            ));
             let fetcher = Replies::new(routes);
             let (rows, totals) =
                 collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
             assert!(rows.iter().all(|r| r.status == CollectorStatus::Cached));
             assert_eq!(totals.reviewed_prs, 4 * rows.len() as u64);
             let asked = fetcher.asked.into_inner().unwrap();
-            assert!(!asked.iter().any(|request| request.contains("/repos/")));
+            let looked_up = asked.iter().filter(|request| request.contains("/repos/"));
+            assert_eq!(looked_up.count(), rows.len());
             rows.into_iter().map(|r| r.repo).collect::<Vec<_>>()
         };
 
@@ -1713,11 +1977,20 @@ mod tests {
             vec![("contributionsCollection", reply)]
         };
         let full_page = json!(vec![json!({}); REPOSITORIES_PER_YEAR]);
-        let nothing = json!([]);
+        // Some other project, so that the reply is not an empty one
+        let nothing = json!([{ "repository": { "isPrivate": true } }]);
         assert_eq!(
             collect(graphql(nothing.clone(), nothing.clone())),
             Vec::<String>::new()
         );
+        // Without any contribution at all the reply says nothing about the published projects
+        for (merged, reviews, kept) in [
+            (json!([]), json!([]), vec!["acme/merges", "acme/reviews"]),
+            (json!([]), nothing.clone(), vec!["acme/merges"]),
+            (nothing.clone(), json!([]), vec!["acme/reviews"]),
+        ] {
+            assert_eq!(collect(graphql(merged, reviews)), kept);
+        }
         assert_eq!(
             collect(graphql(full_page, nothing.clone())),
             ["acme/merges"]
@@ -1728,14 +2001,95 @@ mod tests {
         assert_eq!(collect(graphql(nothing, Value::Null)), ["acme/reviews"]);
 
         let search = |reply: Value| vec![("+-user:octocat", reply)];
-        let all_seen = json!({ "total_count": 0, "items": [] });
+        let all_seen = json!({ "total_count": 1, "items": [{}] });
         assert_eq!(collect(search(all_seen)), ["acme/reviews"]);
         for unfinished in [
+            json!({ "total_count": 0, "items": [] }),
             json!({ "total_count": 400, "items": [] }),
             json!({ "total_count": 0, "items": [], "incomplete_results": true }),
         ] {
             let kept = collect(search(unfinished.clone()));
             assert_eq!(kept, ["acme/merges", "acme/reviews"], "{unfinished}");
+        }
+    }
+
+    /// A GraphQL lookup that says of each repository in turn whether it is private.
+    fn visibility(private: &[Value]) -> Value {
+        let mut data = json!({});
+        for (i, flag) in private.iter().enumerate() {
+            data[format!("r{i}")] =
+                json!({ "isPrivate": flag, "stargazerCount": 31, "forkCount": 2 });
+            data[format!("m{i}")] = json!({ "issueCount": 5 });
+            data[format!("v{i}")] = json!({ "issueCount": 5 });
+        }
+        json!({ "data": data })
+    }
+
+    #[test]
+    fn a_published_name_stays_only_while_github_calls_it_public() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let before = [published("acme/private"), published("acme/public")];
+        let listed = |routes| {
+            let fetcher = Replies::new(routes);
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
+            rows.into_iter().map(|r| r.repo).collect::<Vec<_>>()
+        };
+        let nobody = Vec::<String>::new();
+        let (yes, no) = (json!(true), json!(false));
+
+        // No answer, and answers that do not mention the visibility, confirm nothing.
+        assert_eq!(listed(vec![]), nobody);
+        let silent = vec![("/repos/acme/", json!({ "stargazers_count": 31 }))];
+        assert_eq!(listed(silent), nobody);
+        let batch = |private: &[Value]| ("r0: repository", visibility(private));
+        assert_eq!(listed(vec![batch(&[Value::Null, Value::Null])]), nobody);
+
+        let rest = vec![
+            (
+                "/repos/acme/private",
+                json!({ "private": true, "stargazers_count": 31 }),
+            ),
+            ("/repos/acme/public", json!({ "private": false })),
+        ];
+        assert_eq!(listed(rest.clone()), ["acme/public"]);
+        assert_eq!(listed(vec![batch(&[yes, no.clone()])]), ["acme/public"]);
+        // A failed part of a lookup does not count, and the other lookup answers for it.
+        let mut failed = batch(&[no.clone(), no]);
+        failed.1["errors"] = json!([{ "message": "timeout", "path": ["r0"] }]);
+        assert_eq!(
+            listed([vec![failed], rest.clone()].concat()),
+            ["acme/public"]
+        );
+    }
+
+    #[test]
+    fn a_project_that_turned_private_since_it_was_found_is_not_listed() {
+        let discovery = DiscoveryConfig {
+            enabled: true,
+            since_year: Some(2026),
+            ..Default::default()
+        };
+        let seen = json!({ "data": { "user": { "contributionsCollection": {
+            "pullRequestContributionsByRepository": [
+                { "repository": { "nameWithOwner": "acme/widgets", "isPrivate": false } },
+            ],
+            "pullRequestReviewContributionsByRepository": [],
+        }}}});
+        let rest = json!({ "private": true, "stargazers_count": 31, "total_count": 5 });
+        for answer in [
+            ("r0: repository", visibility(&[json!(true)])),
+            ("https://api.github.com/", rest),
+        ] {
+            let fetcher = Replies::new(vec![("contributionsCollection", seen.clone()), answer]);
+            let before = [published("acme/widgets")];
+            let (rows, _) =
+                collect_contributions_batch(&octocat(), &[], &discovery, &before, NOW, &fetcher);
+            assert_eq!(rows, []);
         }
     }
 

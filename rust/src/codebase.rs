@@ -102,43 +102,117 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The lowercased start of a license file, where the license is named. A checkout can keep
-/// anything under that name, so a device or pipe is skipped and a long file is not read whole.
+/// The start of a license file in lowercase, with every run of white space as one space. A checkout
+/// can keep anything under that name, so a device or pipe is skipped and a long file is not read
+/// whole.
 fn license_head(path: &Path) -> Option<String> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
     let mut start = Vec::new();
-    let mut file = fs::File::open(path).ok()?.take(4096);
+    let mut file = fs::File::open(path).ok()?.take(8192);
     file.read_to_end(&mut start).ok()?;
-    let text = String::from_utf8_lossy(&start);
-    Some(text.chars().take(1200).collect::<String>().to_lowercase())
+    let text = String::from_utf8_lossy(&start).to_lowercase();
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-fn detect_license(root_dir: &Path) -> String {
-    for candidate in ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"] {
+/// Licenses that name themselves. The GNU licenses mention each other further down, so only a
+/// title at the start of the text counts, or one with its date.
+const LICENSE_TITLES: [(&str, &str); 25] = [
+    ("mit license", "MIT"),
+    ("the mit license", "MIT"),
+    ("mit no attribution", "MIT-0"),
+    ("apache license version 2.0", "Apache-2.0"),
+    (
+        "gnu affero general public license version 3, 19 november 2007",
+        "AGPL-3.0",
+    ),
+    ("gnu affero general public license version 3", "AGPL-3.0"),
+    (
+        "gnu lesser general public license version 3, 29 june 2007",
+        "LGPL-3.0",
+    ),
+    ("gnu lesser general public license version 3", "LGPL-3.0"),
+    (
+        "gnu lesser general public license version 2.1, february 1999",
+        "LGPL-2.1",
+    ),
+    ("gnu lesser general public license version 2.1", "LGPL-2.1"),
+    (
+        "gnu general public license version 3, 29 june 2007",
+        "GPL-3.0",
+    ),
+    ("gnu general public license version 3", "GPL-3.0"),
+    ("gnu general public license version 2, june 1991", "GPL-2.0"),
+    ("gnu general public license version 2", "GPL-2.0"),
+    ("bsd 2-clause license", "BSD-2-Clause"),
+    ("bsd 3-clause license", "BSD-3-Clause"),
+    ("isc license", "ISC"),
+    ("boost software license - version 1.0", "BSL-1.0"),
+    ("mozilla public license version 1.1", "MPL-1.1"),
+    ("mozilla public license version 2.0", "MPL-2.0"),
+    ("mozilla public license, version 2.0", "MPL-2.0"),
+    ("eclipse public license - v 2.0", "EPL-2.0"),
+    ("european union public licence v. 1.2", "EUPL-1.2"),
+    ("cc0 1.0 universal", "CC0-1.0"),
+    ("creative commons legal code cc0 1.0 universal", "CC0-1.0"),
+];
+
+/// The SPDX identifier of a license text, or `None` when it is not one of the well-known ones.
+fn identify_license(text: &str) -> Option<&'static str> {
+    let has = |part: &str| text.contains(part);
+    let title = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let at_start = LICENSE_TITLES
+        .iter()
+        .find(|(name, _)| title.starts_with(name));
+    let dated = || {
+        let mut found = LICENSE_TITLES
+            .iter()
+            .filter(|(name, _)| name.contains(", ") && name.ends_with(char::is_numeric))
+            .filter(|(name, _)| has(name));
+        // Two of them are two licenses, and the choice between those is not made here.
+        found.next().filter(|_| found.next().is_none())
+    };
+    if let Some((_, id)) = at_start.or_else(dated) {
+        return Some(id);
+    }
+
+    // Without a title the terms decide. Similar licenses differ in one condition.
+    if has(
+        "permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files",
+    ) {
+        let keeps_notice = has("the above copyright notice and this permission notice");
+        return keeps_notice.then_some("MIT");
+    }
+    if has("redistribution and use in source and binary forms, with or without modification")
+        && has("this software is provided by")
+    {
+        return match (has("all advertising materials"), has("neither the name")) {
+            (true, _) => Some("BSD-4-Clause"),
+            (false, true) => Some("BSD-3-Clause"),
+            (false, false) => Some("BSD-2-Clause"),
+        };
+    }
+    if has("this is free and unencumbered software released into the public domain") {
+        return Some("Unlicense");
+    }
+    None
+}
+
+/// The license of a project by its license file: an SPDX identifier, `Custom` for a text that is
+/// not recognised, and nothing without a file.
+pub fn detect_license(root_dir: &Path) -> String {
+    // The terms of the LGPL come as an addition to those of the GPL, in a file of their own.
+    for candidate in [
+        "COPYING.LESSER",
+        "LICENSE",
+        "LICENSE.md",
+        "LICENSE.txt",
+        "LICENCE",
+        "COPYING",
+    ] {
         if let Some(head) = license_head(&root_dir.join(candidate)) {
-            if head.contains("mit license")
-                || head.contains("permission is hereby granted, free of charge")
-            {
-                return "MIT".into();
-            }
-            if head.contains("apache license") && head.contains("version 2.0") {
-                return "Apache-2.0".into();
-            }
-            if head.contains("gnu general public license") && head.contains("version 3") {
-                return "GPL-3.0".into();
-            }
-            if head.contains("bsd 3-clause") || head.contains("neither the name of") {
-                return "BSD-3-Clause".into();
-            }
-            if head.contains("bsd 2-clause") {
-                return "BSD-2-Clause".into();
-            }
-            if head.contains("mozilla public license") {
-                return "MPL-2.0".into();
-            }
-            return "Custom".into();
+            return identify_license(&head).unwrap_or("Custom").into();
         }
     }
     String::new()
@@ -275,6 +349,53 @@ mod tests {
         text.resize(1 << 20, 0xff);
         fs::write(dir.path().join("LICENSE"), text).unwrap();
         assert_eq!(detect_license(dir.path()), "MIT");
+    }
+
+    #[test]
+    fn a_license_is_named_only_when_it_is_known() {
+        let mit = "Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction";
+        let notice = "The above copyright notice and this permission notice shall be included";
+        let bsd = "Redistribution and use in source and binary forms, with or without\nmodification, are permitted";
+        let warranty = "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS";
+        let name = "Neither the name of the project";
+        for (text, expected) in [
+            (format!("Copyright (c) 2026 Acme\n\n{mit}\n{notice}"), "MIT"),
+            (format!("# The MIT License (MIT)\n\n{mit}"), "MIT"),
+            ("                    GNU AFFERO GENERAL PUBLIC LICENSE\n                       Version 3, 19 November 2007\n".into(), "AGPL-3.0"),
+            ("GNU GENERAL PUBLIC LICENSE\n   Version 2, June 1991\n".into(), "GPL-2.0"),
+            ("Widgets is free.\n\nGNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n".into(), "GPL-3.0"),
+            ("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n\nThis version incorporates version 3 of the GNU General Public License".into(), "LGPL-3.0"),
+            ("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999".into(), "LGPL-2.1"),
+            ("Apache License\n  Version 2.0, January 2004".into(), "Apache-2.0"),
+            (format!("Boost Software License - Version 1.0\n\n{mit}"), "BSL-1.0"),
+            (format!("{bsd}\n{name}\n{warranty}"), "BSD-3-Clause"),
+            (format!("{bsd}\n{warranty}"), "BSD-2-Clause"),
+            (format!("{bsd}\nAll advertising materials\n{name}\n{warranty}"), "BSD-4-Clause"),
+            // Texts that only mention a license, or change its terms
+            (format!("{mit}, except for commercial use"), "Custom"),
+            ("Dual licensed under the MIT License or the Apache License, Version 2.0".into(), "Custom"),
+            ("All rights reserved. This is not the MIT License.".into(), "Custom"),
+            ("GNU GENERAL PUBLIC LICENSE\nVersion 4, 1 May 2030".into(), "Custom"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            fs::write(dir.path().join("LICENSE"), &text).unwrap();
+            assert_eq!(detect_license(dir.path()), expected, "{text}");
+        }
+
+        let dir = TempDir::new().unwrap();
+        assert_eq!(detect_license(dir.path()), "");
+        fs::write(
+            dir.path().join("COPYING"),
+            "GNU GENERAL PUBLIC LICENSE Version 3",
+        )
+        .unwrap();
+        assert_eq!(detect_license(dir.path()), "GPL-3.0");
+        fs::write(
+            dir.path().join("COPYING.LESSER"),
+            "GNU LESSER GENERAL PUBLIC LICENSE Version 3",
+        )
+        .unwrap();
+        assert_eq!(detect_license(dir.path()), "LGPL-3.0");
     }
 
     #[cfg(unix)]

@@ -1,9 +1,11 @@
 //! Public aggregate API collectors (zero runtime telemetry) with cached fallback.
 
 use rayon::prelude::*;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::env;
+use std::fmt;
 
 use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
 use crate::http::{
@@ -21,6 +23,13 @@ pub(crate) fn status_for(ok: bool, prev: Option<CollectorStatus>) -> CollectorSt
         (false, Some(CollectorStatus::Ok | CollectorStatus::Cached)) => CollectorStatus::Cached,
         (false, _) => CollectorStatus::Error,
     }
+}
+
+/// The status of an earlier package row, when it has a count to keep. Older versions also called
+/// a row measured when only the name of the package was known.
+fn counted(prev: Option<&PackageMetrics>) -> Option<CollectorStatus> {
+    prev.filter(|row| row.downloads > 0 || row.last_month > 0)
+        .map(|row| row.status)
 }
 
 /// A counter of a reply, or `None` when the reply does not carry it.
@@ -132,18 +141,17 @@ pub fn collect_crate(
     let mut out = prev.cloned().unwrap_or_default();
     out.name = name.into();
     out.url = format!("https://crates.io/crates/{name}");
-    let mut any_ok = false;
+    let mut measured = false;
 
     if let Some(d) = data.as_ref()
         && let Some(c) = d.get("crate")
     {
-        any_ok = true;
         if let Some(v) =
             val_str(c.get("max_stable_version")).or_else(|| val_str(c.get("newest_version")))
         {
             out.latest_version = v;
         }
-        update(&mut out.downloads, c.get("downloads"));
+        measured = update(&mut out.downloads, c.get("downloads"));
         update(&mut out.recent_downloads, c.get("recent_downloads"));
         if let Some(versions) = d.get("versions").and_then(|v| v.as_array()) {
             out.versions = versions.len() as u32;
@@ -154,11 +162,31 @@ pub fn collect_crate(
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
-    out.status = status_for(any_ok, prev.map(|p| p.status));
-    if any_ok || out.fetched_at.is_empty() {
+    out.status = status_for(measured, counted(prev));
+    if measured || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
     out
+}
+
+/// The parts of a PyPI project that the row shows. The files of its releases can be too many to
+/// hold, so they are only passed by.
+#[derive(serde::Deserialize)]
+struct PypiProject {
+    #[serde(default)]
+    info: Option<Value>,
+    #[serde(default)]
+    releases: Option<HashMap<String, IgnoredAny>>,
+}
+
+fn read_pypi_project(pkg: &str, fetcher: &dyn HttpFetcher) -> Option<PypiProject> {
+    let mut project = None;
+    let url = format!("https://pypi.org/pypi/{pkg}/json");
+    let whole = fetcher.read_json(&url, None, &mut |body| {
+        project = Some(serde_json::from_reader(body)?);
+        Ok(())
+    });
+    project.filter(|_| whole)
 }
 
 pub fn collect_pypi(
@@ -168,7 +196,7 @@ pub fn collect_pypi(
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
     let (meta, (recent, overall)) = rayon::join(
-        || fetcher.get_json(&format!("https://pypi.org/pypi/{pkg}/json"), None),
+        || read_pypi_project(pkg, fetcher),
         || {
             rayon::join(
                 || {
@@ -190,23 +218,23 @@ pub fn collect_pypi(
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
     out.url = format!("https://pypi.org/project/{pkg}/");
-    let mut any_ok = false;
 
+    // The page shows both counts, and neither may be a zero that nobody measured
+    let (mut has_recent, mut has_total) = (false, false);
     if let Some(m) = meta.as_ref()
-        && let Some(info) = m.get("info")
+        && let Some(info) = m.info.as_ref()
     {
-        any_ok = true;
         if let Some(v) = val_str(info.get("version")) {
             out.latest_version = v;
         }
-        if let Some(rels) = m.get("releases").and_then(|r| r.as_object()) {
-            out.releases = rels.len() as u32;
+        if let Some(releases) = &m.releases {
+            out.releases = releases.len() as u32;
         }
     }
     if let Some(r) = recent.as_ref().and_then(|x| x.get("data")) {
-        any_ok |= update(&mut out.last_day, r.get("last_day"));
-        any_ok |= update(&mut out.last_week, r.get("last_week"));
-        any_ok |= update(&mut out.last_month, r.get("last_month"));
+        update(&mut out.last_day, r.get("last_day"));
+        update(&mut out.last_week, r.get("last_week"));
+        has_recent = update(&mut out.last_month, r.get("last_month"));
     }
     if let Some(arr) = overall
         .as_ref()
@@ -219,7 +247,7 @@ pub fn collect_pypi(
             .filter_map(|row| count(row.get("downloads")))
             .peekable();
         if daily.peek().is_some() {
-            any_ok = true;
+            has_total = true;
             out.downloads = saturating_sum(daily);
         }
     }
@@ -228,11 +256,88 @@ pub fn collect_pypi(
         out.latest_version = "n/a".into();
     }
     enrich_downstream_impact("pypi.org", Some("PYPI"), pkg, &mut out, fetcher);
-    out.status = status_for(any_ok, prev.map(|p| p.status));
-    if any_ok || out.fetched_at.is_empty() {
+    let measured = has_recent && has_total;
+    out.status = status_for(measured, counted(prev));
+    if measured || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
     out
+}
+
+/// What the files of a conda package add up to. A popular package lists many thousands of them,
+/// in a document that is too long to hold, so each one is dropped once it is counted.
+#[derive(Default)]
+struct CondaFiles {
+    ndownloads: u64,
+    platforms: BTreeSet<String>,
+}
+
+impl<'de> Deserialize<'de> for CondaFiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Files;
+
+        impl<'de> Visitor<'de> for Files {
+            type Value = CondaFiles;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the files of a conda package")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CondaFiles, A::Error> {
+                let mut files = CondaFiles::default();
+                while let Some(file) = seq.next_element::<Value>()? {
+                    let ndownloads = val_u64(file.get("ndownloads"));
+                    files.ndownloads = files.ndownloads.saturating_add(ndownloads);
+                    let subdir = val_str(file.pointer("/attrs/subdir"));
+                    files.platforms.extend(subdir.filter(|s| !s.is_empty()));
+                }
+                Ok(files)
+            }
+        }
+
+        deserializer.deserialize_seq(Files)
+    }
+}
+
+/// The parts of a conda package that the row shows. All others are skipped.
+#[derive(Default)]
+struct CondaPackage {
+    files: Option<CondaFiles>,
+    ndownloads: Option<Value>,
+    latest_version: Option<Value>,
+    versions: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for CondaPackage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Package;
+
+        impl<'de> Visitor<'de> for Package {
+            type Value = CondaPackage;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a conda package")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CondaPackage, A::Error> {
+                let mut package = CondaPackage::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "files" => package.files = map.next_value()?,
+                        "ndownloads" => package.ndownloads = Some(map.next_value()?),
+                        "latest_version" => package.latest_version = Some(map.next_value()?),
+                        "versions" => package.versions = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(package)
+            }
+        }
+
+        deserializer.deserialize_map(Package)
+    }
 }
 
 pub fn collect_conda_forge(
@@ -241,48 +346,33 @@ pub fn collect_conda_forge(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
-    let data = fetcher.get_json(
-        &format!("https://api.anaconda.org/package/conda-forge/{pkg}"),
-        None,
-    );
+    let mut data = None;
+    let url = format!("https://api.anaconda.org/package/conda-forge/{pkg}");
+    let whole = fetcher.read_json(&url, None, &mut |body| {
+        data = Some(serde_json::from_reader::<_, CondaPackage>(body)?);
+        Ok(())
+    });
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
     out.url = format!("https://anaconda.org/conda-forge/{pkg}");
 
-    if let Some(d) = data.as_ref()
-        && (d.get("files").is_some() || d.get("latest_version").is_some())
+    if let Some(d) = data.filter(|_| whole)
+        && (d.files.is_some() || count(d.ndownloads.as_ref()).is_some())
     {
-        let files = d.get("files").and_then(|v| v.as_array());
-        let ndownloads = saturating_sum(
-            files
-                .into_iter()
-                .flatten()
-                .map(|f| val_u64(f.get("ndownloads"))),
-        );
-        if ndownloads > 0 {
-            out.downloads = ndownloads;
-        } else {
-            update(&mut out.downloads, d.get("ndownloads"));
+        match d.files.as_ref().map(|files| files.ndownloads) {
+            Some(ndownloads) if ndownloads > 0 => out.downloads = ndownloads,
+            _ => {
+                update(&mut out.downloads, d.ndownloads.as_ref());
+            }
         }
-        if let Some(v) = val_str(d.get("latest_version")) {
+        if let Some(v) = val_str(d.latest_version.as_ref()) {
             out.latest_version = v;
         }
-        if let Some(vers) = d.get("versions").and_then(|v| v.as_array()) {
+        if let Some(vers) = d.versions.as_ref().and_then(|v| v.as_array()) {
             out.versions = vers.len() as u32;
         }
-        if let Some(arr) = files {
-            let mut plats = BTreeSet::new();
-            for f in arr {
-                if let Some(s) = f
-                    .get("attrs")
-                    .and_then(|a| a.get("subdir"))
-                    .and_then(|s| s.as_str())
-                    && !s.is_empty()
-                {
-                    plats.insert(s.to_string());
-                }
-            }
-            out.platforms = plats.into_iter().collect();
+        if let Some(files) = d.files {
+            out.platforms = files.platforms.into_iter().collect();
         }
         out.status = CollectorStatus::Ok;
         out.fetched_at = now.into();
@@ -292,7 +382,7 @@ pub fn collect_conda_forge(
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
-    out.status = status_for(false, prev.map(|p| p.status));
+    out.status = status_for(false, counted(prev));
     if out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
@@ -317,24 +407,24 @@ pub fn collect_npm(
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
     out.url = format!("https://www.npmjs.com/package/{pkg}");
-    let mut any_ok = false;
 
-    if let Some(v) = meta.as_ref().and_then(|m| val_str(m.get("version"))) {
-        any_ok = true;
-        out.latest_version = v;
-    }
+    let version = meta.as_ref().and_then(|m| val_str(m.get("version")));
+    let mut measured = false;
     if let Some(d) = dl.as_ref()
         && update(&mut out.last_month, d.get("downloads"))
     {
-        any_ok = true;
+        measured = true;
         out.downloads = out.downloads.max(out.last_month);
+    }
+    if let Some(v) = version {
+        out.latest_version = v;
     }
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
     enrich_downstream_impact("npmjs.org", Some("NPM"), pkg, &mut out, fetcher);
-    out.status = status_for(any_ok, prev.map(|p| p.status));
-    if any_ok || out.fetched_at.is_empty() {
+    out.status = status_for(measured, counted(prev));
+    if measured || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
     out
@@ -353,7 +443,7 @@ pub fn collect_cran(
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
     out.url = format!("https://cran.r-project.org/package={pkg}");
-    let mut any_ok = false;
+    let mut measured = false;
 
     if let Some(first) = month
         .as_ref()
@@ -361,14 +451,14 @@ pub fn collect_cran(
         .and_then(|a| a.first())
         && update(&mut out.last_month, first.get("downloads"))
     {
-        any_ok = true;
+        measured = true;
         out.downloads = out.downloads.max(out.last_month);
     }
     if out.latest_version.is_empty() {
         out.latest_version = "n/a".into();
     }
-    out.status = status_for(any_ok, prev.map(|p| p.status));
-    if any_ok || out.fetched_at.is_empty() {
+    out.status = status_for(measured, counted(prev));
+    if measured || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
     out
@@ -377,22 +467,32 @@ pub fn collect_cran(
 /// GitHub lists 100 releases per page, newest first. A run reads at most this many pages.
 const RELEASE_PAGES: u32 = 10;
 
-/// The releases of a repository, newest first, and whether the list was read to its end. `None`
-/// when not even the first page arrived.
-fn read_releases(fetch: &dyn Fn(&str) -> Option<Value>) -> Option<(Vec<Value>, bool)> {
+/// How far the list of releases was read.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Reached {
+    TheEnd,
+    /// As many pages as one run reads.
+    TheLimit,
+    /// A page that did not arrive.
+    AGap,
+}
+
+/// The releases of a repository, newest first, and how far the list was read. `None` when not
+/// even the first page arrived.
+fn read_releases(fetch: &dyn Fn(&str) -> Option<Value>) -> Option<(Vec<Value>, Reached)> {
     let mut releases = Vec::new();
     for page in 1..=RELEASE_PAGES {
         let reply = fetch(&format!("/releases?per_page=100&page={page}"));
         let Some(Value::Array(rows)) = reply else {
-            return (page > 1).then_some((releases, false));
+            return (page > 1).then_some((releases, Reached::AGap));
         };
         let last = rows.len() < 100;
         releases.extend(rows);
         if last {
-            return Some((releases, true));
+            return Some((releases, Reached::TheEnd));
         }
     }
-    Some((releases, false))
+    Some((releases, Reached::TheLimit))
 }
 
 pub fn collect_github(
@@ -426,22 +526,23 @@ pub fn collect_github(
     let mut out = prev.cloned().unwrap_or_default();
     out.repo = repo.into();
     out.url = format!("https://github.com/{repo}");
-    let mut any_ok = false;
+    // GitHub lists no contributors for a very large repository, so they do not decide this.
+    let (mut has_repo, mut has_releases) = (false, false);
 
     if let Some(m) = meta.as_ref()
         && update(&mut out.stars, m.get("stargazers_count"))
     {
-        any_ok = true;
+        has_repo = true;
         update(&mut out.forks, m.get("forks_count"));
         update(&mut out.watchers, m.get("subscribers_count"));
         if let Some(open_issues) = count(m.get("open_issues_count")) {
             out.open_issues = u32::try_from(open_issues).unwrap_or(u32::MAX);
         }
     }
-    if let Some((rels, complete)) = releases {
-        any_ok = true;
+    if let Some((rels, reached)) = releases {
+        has_releases = reached != Reached::AGap;
         // A list that was not read to its end can raise the last numbers, never lower them
-        let (least, least_downloads) = if complete {
+        let (least, least_downloads) = if reached == Reached::TheEnd {
             (0, 0)
         } else {
             (out.release_count, out.release_downloads)
@@ -459,15 +560,15 @@ pub fn collect_github(
         ));
     }
     if let Some(contribs) = contributors.as_ref().and_then(|c| c.as_array()) {
-        any_ok = true;
         out.contributors = contribs.len() as u32;
     }
 
     if out.latest_tag.is_empty() {
         out.latest_tag = "n/a".into();
     }
-    out.status = status_for(any_ok, prev.map(|p| p.status));
-    if any_ok || out.fetched_at.is_empty() {
+    let measured = has_repo && has_releases;
+    out.status = status_for(measured, prev.map(|p| p.status));
+    if measured || out.fetched_at.is_empty() {
         out.fetched_at = now.into();
     }
     out
@@ -592,16 +693,17 @@ pub fn collect_scholarly(
                     );
                     let mut dl = pz.map(|p| p.unique_downloads).unwrap_or(0);
                     let mut views = pz.map(|p| p.unique_views).unwrap_or(0);
-                    let mut z_ok = false;
+                    let (mut has_downloads, mut has_views) = (false, false);
 
                     if let Some(s) = zdata.as_ref().and_then(|d| d.get("stats")) {
-                        z_ok |= update(
+                        has_downloads = update(
                             &mut dl,
                             s.get("unique_downloads").or_else(|| s.get("downloads")),
                         );
-                        z_ok |=
+                        has_views =
                             update(&mut views, s.get("unique_views").or_else(|| s.get("views")));
                     }
+                    let z_ok = has_downloads && has_views;
                     let rec = ZenodoRecord {
                         record_id: zspec.record_id.clone(),
                         doi: format!("10.5281/zenodo.{}", zspec.record_id),
@@ -831,6 +933,7 @@ pub fn collect_antics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::ReadJson;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -928,6 +1031,61 @@ mod tests {
         }
     }
 
+    /// Has the document as a stream only, as a body past the cap of a held one.
+    struct Long(String);
+
+    impl HttpFetcher for Long {
+        fn get_json(&self, _url: &str, _auth: Option<&str>) -> Option<Value> {
+            None
+        }
+        fn get_bytes(&self, _url: &str, _auth: Option<&str>) -> Option<Vec<u8>> {
+            None
+        }
+        fn read_json(&self, _url: &str, _auth: Option<&str>, read: ReadJson<'_>) -> bool {
+            read(&mut self.0.as_bytes()).is_ok()
+        }
+    }
+
+    #[test]
+    fn a_pypi_project_with_very_many_files_shows_its_version() {
+        let project = json!({
+            "info": {"version": "4.13.0"},
+            "last_serial": 7,
+            "releases": {"4.12.0": [{"size": 1}], "4.13.0": []},
+        });
+        let row = collect_pypi("ddtrace", None, NOW, &Long(project.to_string()));
+        assert_eq!((row.latest_version.as_str(), row.releases), ("4.13.0", 2));
+    }
+
+    #[test]
+    fn a_conda_package_is_counted_while_its_file_list_arrives() {
+        let collect = |text: String| collect_conda_forge("gdal", None, NOW, &Long(text));
+        let package = json!({
+            "releases": [{"version": "3.13.4"}],
+            "latest_version": "3.13.4",
+            "versions": ["3.13.3", "3.13.4"],
+            "ndownloads": 1,
+            "files": [
+                {"ndownloads": 40, "attrs": {"subdir": "linux-64"}},
+                {"ndownloads": 2, "attrs": {"subdir": "osx-64"}},
+                {"attrs": null},
+                null,
+            ],
+        });
+        let row = collect(package.to_string());
+        assert_eq!(row.status, CollectorStatus::Ok);
+        assert_eq!((row.downloads, row.versions), (42, 2));
+        assert_eq!(row.platforms, ["linux-64", "osx-64"]);
+        assert_eq!(row.latest_version, "3.13.4");
+
+        // A list that breaks off is no measurement.
+        let text = package.to_string();
+        let cut = collect(text[..text.len() - 9].to_string());
+        assert_eq!((cut.status, cut.downloads), (CollectorStatus::Error, 0));
+        let without_files = collect(json!({"files": null, "ndownloads": 7}).to_string());
+        assert_eq!(without_files.downloads, 7);
+    }
+
     #[test]
     fn a_partial_github_reply_updates_only_what_it_carries() {
         let measured = GitHubMetrics {
@@ -952,7 +1110,8 @@ mod tests {
             url: "https://github.com/acme/widgets".into(),
             stars: 41,
             latest_tag: "n/a".into(),
-            fetched_at: NOW.into(),
+            // The other numbers are those of the earlier run, and the row says so
+            status: CollectorStatus::Cached,
             ..measured
         };
         assert_eq!(out, expected);
