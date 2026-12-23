@@ -208,13 +208,18 @@ class _JsonStream:
             self._read_more()
 
     def items(self) -> Iterator[Any]:
-        self.take("[")
-        if self.peek() == "]":
-            self.take("]")
+        """The items of a list, or the names and values of an object."""
+        end = "]" if self.take("[{") == "[" else "}"
+        if self.peek() == end:
+            self.take(end)
             return
         while True:
-            yield self.value()
-            if self.take(",]") == "]":
+            item = self.value()
+            if end == "}":
+                self.take(":")
+                item = (item, self.value())
+            yield item
+            if self.take("," + end) == end:
                 return
 
 
@@ -227,7 +232,7 @@ def _read_folded(resp: Any, key: str, fold: Callable[[Iterator[Any]], Any]) -> d
     while True:
         name = stream.value()
         stream.take(":")
-        if name == key and stream.peek() == "[":
+        if name == key and stream.peek() in "[{":
             items = stream.items()
             members[name] = fold(items)
             for _ in items:
@@ -301,9 +306,9 @@ def fetch_folded_json(
     fold: Callable[[Iterator[Any]], Any],
     timeout: int = 20,
 ) -> dict[str, Any] | None:
-    """Fetch a JSON object whose list ``key`` is too long to hold.
+    """Fetch a JSON object whose member ``key`` is too long to hold.
 
-    ``fold`` gets the items one by one, and its result takes the place of the list.
+    ``fold`` gets the items of that list or object one by one, and its result takes their place.
     """
 
     def read(resp: Any) -> dict[str, Any]:

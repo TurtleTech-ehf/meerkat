@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from meerkat import http as client
-from meerkat.collectors import collect_conda_forge
+from meerkat.collectors import collect_conda_forge, collect_pypi
 from meerkat.http import _PolicyRedirectHandler, fetch_json, post_json, validate_remote_url
 
 
@@ -259,3 +259,25 @@ def test_a_conda_package_with_a_very_long_file_list_is_counted(
     for broken in (b"[]", b'{"files": [1 2]}', b'{"files": [}', b'{"files" 1}'):
         bodies = [broken] * 3
         assert collect_conda_forge("gdal", {}, "now")["status"] == "error", broken
+
+
+def test_a_pypi_project_with_very_many_files_shows_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = [{"filename": "x" * (1 << 20)}]
+    releases = {f"4.{minor}.0": files for minor in range(17)}
+    project = {"info": {"version": "4.16.0"}, "releases": releases, "urls": files}
+    body = json.dumps(project).encode()
+    assert len(body) > client.MAX_RESPONSE_BYTES
+    answers = {
+        "https://pypi.org/pypi/ddtrace/json": body,
+        "https://pypi.org/pypi/empty/json": b'{"info": {"version": "1"}, "releases": {}}',
+    }
+
+    def opened(request: urllib.request.Request, _timeout: int) -> io.BytesIO:
+        return io.BytesIO(answers.get(request.full_url, b"{}"))
+
+    monkeypatch.setattr(client, "_open", opened)
+    row = collect_pypi("ddtrace", {}, "now")
+    assert (row["latest_version"], row["releases"]) == ("4.16.0", 17)
+    assert collect_pypi("empty", {}, "now")["releases"] == 0

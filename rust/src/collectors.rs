@@ -169,6 +169,26 @@ pub fn collect_crate(
     out
 }
 
+/// The parts of a PyPI project that the row shows. The files of its releases can be too many to
+/// hold, so they are only passed by.
+#[derive(serde::Deserialize)]
+struct PypiProject {
+    #[serde(default)]
+    info: Option<Value>,
+    #[serde(default)]
+    releases: Option<HashMap<String, IgnoredAny>>,
+}
+
+fn read_pypi_project(pkg: &str, fetcher: &dyn HttpFetcher) -> Option<PypiProject> {
+    let mut project = None;
+    let url = format!("https://pypi.org/pypi/{pkg}/json");
+    let whole = fetcher.read_json(&url, None, &mut |body| {
+        project = Some(serde_json::from_reader(body)?);
+        Ok(())
+    });
+    project.filter(|_| whole)
+}
+
 pub fn collect_pypi(
     pkg: &str,
     prev: Option<&PackageMetrics>,
@@ -176,7 +196,7 @@ pub fn collect_pypi(
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
     let (meta, (recent, overall)) = rayon::join(
-        || fetcher.get_json(&format!("https://pypi.org/pypi/{pkg}/json"), None),
+        || read_pypi_project(pkg, fetcher),
         || {
             rayon::join(
                 || {
@@ -202,13 +222,13 @@ pub fn collect_pypi(
     // The page shows both counts, and neither may be a zero that nobody measured
     let (mut has_recent, mut has_total) = (false, false);
     if let Some(m) = meta.as_ref()
-        && let Some(info) = m.get("info")
+        && let Some(info) = m.info.as_ref()
     {
         if let Some(v) = val_str(info.get("version")) {
             out.latest_version = v;
         }
-        if let Some(rels) = m.get("releases").and_then(|r| r.as_object()) {
-            out.releases = rels.len() as u32;
+        if let Some(releases) = &m.releases {
+            out.releases = releases.len() as u32;
         }
     }
     if let Some(r) = recent.as_ref().and_then(|x| x.get("data")) {
@@ -1011,23 +1031,34 @@ mod tests {
         }
     }
 
+    /// Has the document as a stream only, as a body past the cap of a held one.
+    struct Long(String);
+
+    impl HttpFetcher for Long {
+        fn get_json(&self, _url: &str, _auth: Option<&str>) -> Option<Value> {
+            None
+        }
+        fn get_bytes(&self, _url: &str, _auth: Option<&str>) -> Option<Vec<u8>> {
+            None
+        }
+        fn read_json(&self, _url: &str, _auth: Option<&str>, read: ReadJson<'_>) -> bool {
+            read(&mut self.0.as_bytes()).is_ok()
+        }
+    }
+
+    #[test]
+    fn a_pypi_project_with_very_many_files_shows_its_version() {
+        let project = json!({
+            "info": {"version": "4.13.0"},
+            "last_serial": 7,
+            "releases": {"4.12.0": [{"size": 1}], "4.13.0": []},
+        });
+        let row = collect_pypi("ddtrace", None, NOW, &Long(project.to_string()));
+        assert_eq!((row.latest_version.as_str(), row.releases), ("4.13.0", 2));
+    }
+
     #[test]
     fn a_conda_package_is_counted_while_its_file_list_arrives() {
-        /// Has the document as a stream only, as a body past the cap of a held one.
-        struct Long(String);
-
-        impl HttpFetcher for Long {
-            fn get_json(&self, _url: &str, _auth: Option<&str>) -> Option<Value> {
-                None
-            }
-            fn get_bytes(&self, _url: &str, _auth: Option<&str>) -> Option<Vec<u8>> {
-                None
-            }
-            fn read_json(&self, _url: &str, _auth: Option<&str>, read: ReadJson<'_>) -> bool {
-                read(&mut self.0.as_bytes()).is_ok()
-            }
-        }
-
         let collect = |text: String| collect_conda_forge("gdal", None, NOW, &Long(text));
         let package = json!({
             "releases": [{"version": "3.13.4"}],

@@ -97,13 +97,23 @@ def collect_crate(
     return _ok(out, now, ok, _counted(prev))
 
 
+def _release_names(releases: Iterator[Any]) -> dict[str, None]:
+    """The releases without their files, of which a package can have many thousands."""
+    return {name: None for name, _files in releases}
+
+
 def collect_pypi(
     pkg: str,
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    meta = _table(fetcher(f"https://pypi.org/pypi/{pkg}/json", None, 20))
+    url = f"https://pypi.org/pypi/{pkg}/json"
+    meta = _table(
+        fetch_folded_json(url, "releases", _release_names)
+        if fetcher is fetch_json
+        else fetcher(url, None, 20)
+    )
     recent = _table(fetcher(f"https://pypistats.org/api/packages/{pkg}/recent", None, 20))
     overall = _table(
         fetcher(f"https://pypistats.org/api/packages/{pkg}/overall?mirrors=false", None, 20)
