@@ -45,8 +45,10 @@ def test_a_failed_replace_keeps_the_published_file(
             atomic_write_text(path, "second\n")
     assert path.read_text(encoding="utf-8") == "first, longer content\n"
 
+    path.chmod(0o640)
     atomic_write_text(path, "second\n")
     assert path.read_text(encoding="utf-8") == "second\n"
+    assert path.stat().st_mode & 0o777 == 0o640
     assert [entry.name for entry in path.parent.iterdir()] == ["stats.json"]
 
 

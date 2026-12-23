@@ -60,7 +60,7 @@ commits nothing, so the job has to commit or deploy them afterwards.
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat@v1
+   - uses: TurtleTech-ehf/meerkat@v0.7.2
      with:
        config: meerkat.toml
      env:

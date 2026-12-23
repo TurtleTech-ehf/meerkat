@@ -568,6 +568,149 @@ def test_stamp_sitemap_lastmod_round_trip(
     assert clean_locs["https://demo.example/guide"].startswith("2024-07-02T08:30:00")
 
 
+_STAMP = "2026-06-01T12:00:00+00:00"
+_RICH_SITEMAP = """\
+<?xml version='1.0' encoding='utf-8'?>
+<?xml-stylesheet type="text/xsl" href="sitemap.xsl"?>
+<!-- Made by a build. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.sitemaps.org/schemas/sitemap/0.9 sitemap.xsd">
+  <url>
+    <loc>https://demo.example/index.html</loc>
+    <xhtml:link rel="alternate" hreflang="is" href="https://demo.example/is/?a=1&amp;b=2"/>
+    <image:image>
+      <image:loc>https://demo.example/index.html</image:loc>
+      <image:caption><![CDATA[Before & after]]></image:caption>
+    </image:image>
+    <priority note='a > b'>0.5</priority>
+  </url>
+  <!-- <url><loc>https://demo.example/index.html</loc></url> -->
+  <url id="guide"><lastmod/><loc note="a > b">https://demo.example/guide.html</loc></url>
+  <url><loc>https://demo.example/faq.html</loc><lastmod note="/"> </lastmod></url>
+  <url>
+    <loc>
+      https://demo.example/news.html
+    </loc>
+    <lastmod>1999-01-01</lastmod>
+  </url>
+</urlset>
+"""
+
+
+@pytest.fixture
+def stamped(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The date that every page of a sitemap gets in these tests."""
+    monkeypatch.setattr(discoverability, "_git_time", lambda _root, _rels: _STAMP)
+    return f"<lastmod>{_STAMP}</lastmod>"
+
+
+def test_only_addresses_and_missing_dates_of_a_sitemap_change(tmp_path: Path, stamped: str) -> None:
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_text(_RICH_SITEMAP, encoding="utf-8")
+    page = "\n  <url>\n    <loc>https://demo.example/"
+    expected = (
+        _RICH_SITEMAP.replace(f"{page}index.html</loc>", f"{page}</loc>\n    {stamped}")
+        .replace("<lastmod/>", stamped)
+        .replace('<lastmod note="/"> <', f'<lastmod note="/">{_STAMP}<')
+    )
+    # The second run finds nothing to do.
+    for _ in range(2):
+        stamp_sitemap_lastmod(sitemap, tmp_path, baseurl="https://demo.example/")
+        assert sitemap.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Without line breaks, and without a namespace.
+        (
+            "<urlset><url><loc>https://demo.example/a.html</loc></url></urlset>",
+            "<urlset><url><loc>https://demo.example/a</loc>{date}</url></urlset>",
+        ),
+        # The tags of the file have a prefix, and its lines end as on Windows.
+        (
+            '\ufeff<s:urlset xmlns:s="urn:s">\r\n\t<s:url>\r\n\t\t<s:loc>https://demo.example/a</s:loc >'
+            "\r\n\t</s:url>\r\n</s:urlset>\r\n",
+            '\ufeff<s:urlset xmlns:s="urn:s">\r\n\t<s:url>\r\n\t\t<s:loc>https://demo.example/a</s:loc >'
+            "\r\n\t\t{s_date}\r\n\t</s:url>\r\n</s:urlset>\r\n",
+        ),
+        # A new address is escaped again.
+        (
+            "<urlset><url><loc>https://demo.example/\u00fc&amp;b.html</loc>{date}</url></urlset>",
+            "<urlset><url><loc>https://demo.example/&#252;&amp;b</loc>{date}</url></urlset>",
+        ),
+        # The entries of an index are other sitemaps, not pages.
+        (
+            '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            "  <sitemap><loc>https://demo.example/a/index.html</loc></sitemap>\n</sitemapindex>\n",
+            None,
+        ),
+    ],
+    ids=["one-line", "prefix", "escaped", "index"],
+)
+def test_a_sitemap_keeps_the_way_it_is_written(
+    tmp_path: Path, stamped: str, before: str, after: str | None
+) -> None:
+    dates = {"date": stamped, "s_date": stamped.replace("lastmod", "s:lastmod")}
+    before = before.format(**dates)
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_bytes(before.encode())
+    stamp_sitemap_lastmod(sitemap, tmp_path, baseurl="https://demo.example/", clean_urls=True)
+    assert sitemap.read_bytes().decode() == (before if after is None else after.format(**dates))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"User-agent: *\n",
+        b"<urlset><url><loc>https://demo.example/index.html</loc></url>",
+        b"<urlset><url><loc>https://demo.example/a&nbsp;b.html</loc></url></urlset>",
+        b'<!DOCTYPE urlset [<!ENTITY site "https://demo.example">]>\n'
+        b"<urlset><url><loc>&site;/index.html</loc></url></urlset>",
+        "<urlset><url><loc>https://demo.example/index.html</loc></url></urlset>".encode("utf-16"),
+        "<urlset><url><loc>https://demo.example/\u00fc.html</loc></url></urlset>".encode("latin-1"),
+    ],
+    ids=["empty", "text", "cut", "unknown-entity", "document-type", "utf-16", "latin-1"],
+)
+def test_a_sitemap_that_cannot_be_read_is_left_unchanged_with_one_warning(
+    tmp_path: Path, stamped: str, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(discoverability, "_warn", warnings.append)
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_bytes(content)
+    stamp_sitemap_lastmod(sitemap, tmp_path, baseurl="https://demo.example/")
+    assert sitemap.read_bytes() == content
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"{sitemap} is left unchanged: ")
+
+
+def test_an_interrupted_build_leaves_the_old_sitemap(
+    tmp_path: Path, stamped: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sitemap = tmp_path / "sitemap.xml"
+    sitemap.write_text(_RICH_SITEMAP, encoding="utf-8")
+    sitemap.chmod(0o640)
+
+    def refuse(_src: Path, _dst: Path) -> None:
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("os.replace", refuse)
+        with pytest.raises(OSError, match="no space left"):
+            stamp_sitemap_lastmod(sitemap, tmp_path, baseurl="https://demo.example/")
+    assert sitemap.read_text(encoding="utf-8") == _RICH_SITEMAP
+
+    stamp_sitemap_lastmod(sitemap, tmp_path, baseurl="https://demo.example/")
+    assert stamped in sitemap.read_text(encoding="utf-8")
+    assert sitemap.stat().st_mode & 0o777 == 0o640
+    assert list(tmp_path.iterdir()) == [sitemap]
+
+
 def test_extension_hooks_without_sphinx(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     root.mkdir()
@@ -1055,6 +1198,44 @@ meerkat_repo_root = {str(tmp_path)!r}
     assert "<loc>https://demo.example/docs/</loc>" in sitemap
     assert "index.html" not in sitemap
     assert sitemap.count("<lastmod>") == 2
+
+
+@pytest.mark.parametrize(
+    ("conf", "found", "warnings"),
+    [
+        ('extensions.append("sphinx_sitemap")\nsitemap_locales = ["en", "is"]\n', 'hreflang="is"', 0),
+        ('html_extra_path = ["extra"]\n', "<urlset><url>", 1),
+    ],
+    ids=["other-languages", "broken"],
+)
+def test_a_build_goes_on_and_keeps_what_the_sitemap_says(
+    tmp_path: Path, conf: str, found: str, warnings: int
+) -> None:
+    pytest.importorskip("sphinx")
+    pytest.importorskip("sphinx_sitemap")
+    source, out = tmp_path / "docs", tmp_path / "html"
+    (source / "extra").mkdir(parents=True)
+    (source / "extra/sitemap.xml").write_text("<urlset><url>", encoding="utf-8")
+    (source / "index.rst").write_text("Title\n=====\n\nWhat it is about.\n", encoding="utf-8")
+    (source / "conf.py").write_text(
+        f"""project = "Demo Kit"
+extensions = ["meerkat.sphinx_discoverability"]
+html_baseurl = "https://demo.example/docs/"
+meerkat_repo_root = {str(_REPO)!r}
+{conf}""",
+        encoding="utf-8",
+    )
+    build = subprocess.run(
+        [sys.executable, "-m", "sphinx", "-q", "-b", "html", str(source), str(out)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"PYTHONPATH": str(_REPO / "src")},
+    )
+    sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+    assert found in sitemap
+    assert sitemap.count("<lastmod>") == 1 - warnings
+    assert build.stderr.count("sitemap.xml is left unchanged") == warnings, build.stderr
 
 
 def test_the_sitemap_of_the_website_lists_every_documentation_page() -> None:
