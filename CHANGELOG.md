@@ -3,6 +3,18 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.7.4](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.3..v0.7.4) - 2026-12-23
+The binaries for Linux and macOS are attached to this release. 0.7.2 and 0.7.3 have none, because their release
+workflow failed. The program and the action are the same as in 0.7.3.
+
+#### Tests
+- (**http**) keep the test server up when a client hangs up - ([27898e5](https://github.com/TurtleTech-ehf/meerkat/commit/27898e58c054afc779faba57991b180f100e2a10)) - [@HaoZeke](https://github.com/HaoZeke)
+#### CI & Automation
+- (**release**) build the Apple silicon binary on an Intel runner - ([dc23e58](https://github.com/TurtleTech-ehf/meerkat/commit/dc23e5807c09c9f8ac22e423832fe6162d98ebad)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**release**) build the binaries with the whole history - ([98f3f8c](https://github.com/TurtleTech-ehf/meerkat/commit/98f3f8c149c40d2ccb9e319fcb7fc4a9e838b95e)) - [@HaoZeke](https://github.com/HaoZeke)
+- run the Rust tests on macOS before a release - ([c4962ef](https://github.com/TurtleTech-ehf/meerkat/commit/c4962ef98d3b08775d74a0fb5d2a3e13c0039f62)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.7.3](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.2..v0.7.3) - 2026-12-23
 A documentation build with the extension `meerkat.sphinx_discoverability` changes only the addresses in
 `sitemap.xml` and adds missing dates. 0.7.2 and older wrote the file anew: links to other languages and images came out
