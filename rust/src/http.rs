@@ -6,7 +6,8 @@
 //!   `http://` for loopback, no userinfo, no control characters.
 //! - A redirect never moves a request from a public host onto a loopback service.
 //! - Bearer tokens stay on the origin they were given for (never leaks `GITHUB_TOKEN`).
-//! - Hard 16 MiB response body cap (`MAX_RESPONSE_BYTES`) against memory exhaustion.
+//! - Hard 16 MiB response body cap (`MAX_RESPONSE_BYTES`) against memory exhaustion. A document
+//!   that is longer is read while it arrives and never held as a whole (`read_json`).
 //! - Bounded retry with exponential backoff on transient `429`/`502`/`503`/`504` responses.
 //! - Lock-light in-memory response cache keyed by URL and bearer token, so shared URLs are fetched
 //!   at most once per run and one token never sees what another token was served.
@@ -14,6 +15,7 @@
 use crate::standards::sha256_hex;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::{BufReader, Read};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -27,6 +29,12 @@ pub const USER_AGENT: &str = concat!(
 
 /// Hard cap on any single HTTP response body (16 MiB) to prevent memory exhaustion.
 pub const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Cap on a response body that is read while it arrives.
+const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Time for a response body that is read while it arrives.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Maximum number of retries for transient 429 / 5xx responses.
 const MAX_RETRIES: u32 = 2;
@@ -174,7 +182,18 @@ pub trait HttpFetcher: Sync {
     fn post_json(&self, _url: &str, _body: &Value, _auth_bearer: Option<&str>) -> Option<Value> {
         None
     }
+
+    /// Hand a JSON document to `read` while it arrives, for one that is too long to hold. `true`
+    /// when it was read to its end. A repeated request calls `read` again from the start.
+    fn read_json(&self, url: &str, auth_bearer: Option<&str>, read: ReadJson<'_>) -> bool {
+        self.get_json(url, auth_bearer)
+            .and_then(|value| serde_json::to_vec(&value).ok())
+            .is_some_and(|bytes| read(&mut bytes.as_slice()).is_ok())
+    }
 }
+
+/// Takes what it needs from a JSON document.
+pub type ReadJson<'a> = &'a mut dyn FnMut(&mut dyn Read) -> serde_json::Result<()>;
 
 /// URL of a request and SHA-256 of the bearer token it was sent with.
 type CacheKey = (String, Option<String>);
@@ -234,6 +253,7 @@ impl UreqFetcher {
         url: &Uri,
         payload: Option<&[u8]>,
         bearer: Option<&str>,
+        timeout: Option<Duration>,
     ) -> Result<Response<ureq::Body>, ureq::Error> {
         let authorization = bearer.map(|token| format!("Bearer {token}"));
         if let Some(body) = payload {
@@ -248,9 +268,11 @@ impl UreqFetcher {
             }
             req.send(body)
         } else {
-            let mut req = self
-                .agent
-                .get(url)
+            let mut req = self.agent.get(url);
+            if timeout.is_some() {
+                req = req.config().timeout_global(timeout).build();
+            }
+            let mut req = req
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/octet-stream, application/json");
             if let Some(value) = &authorization {
@@ -260,35 +282,48 @@ impl UreqFetcher {
         }
     }
 
-    /// Send one request (a `POST` when there is a payload) and follow its redirects.
+    /// Send one request (a `POST` when there is a payload), follow its redirects and hold the body.
     fn exchange(
         &self,
         url: &Uri,
         payload: Option<&[u8]>,
         auth_bearer: Option<&str>,
         max_retry_after: u64,
-    ) -> FetchOutcome {
+    ) -> FetchOutcome<Vec<u8>> {
+        self.exchange_with(
+            url,
+            payload,
+            auth_bearer,
+            max_retry_after,
+            None,
+            &mut |body| match body.with_config().limit(MAX_RESPONSE_BYTES).read_to_vec() {
+                Ok(bytes) => FetchOutcome::Ok(bytes),
+                Err(ureq::Error::BodyExceedsLimit(_)) => FetchOutcome::PermanentMiss,
+                Err(_) => FetchOutcome::Transient,
+            },
+        )
+    }
+
+    /// Send one request, follow its redirects and let `accept` read the body.
+    fn exchange_with<T>(
+        &self,
+        url: &Uri,
+        payload: Option<&[u8]>,
+        auth_bearer: Option<&str>,
+        max_retry_after: u64,
+        timeout: Option<Duration>,
+        accept: &mut dyn FnMut(&mut ureq::Body) -> FetchOutcome<T>,
+    ) -> FetchOutcome<T> {
         let mut url = url.clone();
         let mut payload = payload;
         let mut bearer = auth_bearer;
         for _ in 0..=MAX_REDIRECTS {
-            let Ok(mut resp) = self.dispatch(&url, payload, bearer) else {
+            let Ok(mut resp) = self.dispatch(&url, payload, bearer, timeout) else {
                 return FetchOutcome::Transient;
             };
             let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
             match resp.status().as_u16() {
-                200..=299 => {
-                    return match resp
-                        .body_mut()
-                        .with_config()
-                        .limit(MAX_RESPONSE_BYTES)
-                        .read_to_vec()
-                    {
-                        Ok(bytes) => FetchOutcome::Ok(bytes),
-                        Err(ureq::Error::BodyExceedsLimit(_)) => FetchOutcome::PermanentMiss,
-                        Err(_) => FetchOutcome::Transient,
-                    };
-                }
+                200..=299 => return accept(resp.body_mut()),
                 // Replaying a payload would hand it to a host the caller never named.
                 307 | 308 if payload.is_some() => return FetchOutcome::PermanentMiss,
                 301..=303 | 307 | 308 => {
@@ -315,8 +350,8 @@ impl UreqFetcher {
     }
 }
 
-enum FetchOutcome {
-    Ok(Vec<u8>),
+enum FetchOutcome<T> {
+    Ok(T),
     RateLimited(Option<u64>),
     Transient,
     PermanentMiss,
@@ -354,6 +389,38 @@ impl HttpFetcher for UreqFetcher {
             }
         }
         None
+    }
+
+    fn read_json(&self, url: &str, auth_bearer: Option<&str>, read: ReadJson<'_>) -> bool {
+        let Ok(uri) = parse_remote_url(url) else {
+            return false;
+        };
+        let timeout = Some(STREAM_TIMEOUT);
+        for attempt in 0..=MAX_RETRIES {
+            let outcome =
+                self.exchange_with(&uri, None, auth_bearer, 5, timeout, &mut |body: &mut _| {
+                    let body: &mut ureq::Body = body;
+                    let reader = body.with_config().limit(MAX_STREAM_BYTES).reader();
+                    match read(&mut BufReader::with_capacity(1 << 16, reader)) {
+                        Ok(()) => FetchOutcome::Ok(()),
+                        Err(e) if e.is_io() || e.is_eof() => FetchOutcome::Transient,
+                        Err(_) => FetchOutcome::PermanentMiss,
+                    }
+                });
+            let retry_after = match outcome {
+                FetchOutcome::Ok(()) => return true,
+                FetchOutcome::PermanentMiss | FetchOutcome::Denied => return false,
+                FetchOutcome::RateLimited(retry_after) => retry_after,
+                FetchOutcome::Transient => None,
+            };
+            if attempt < MAX_RETRIES {
+                let wait = retry_after
+                    .map(Duration::from_secs)
+                    .unwrap_or_else(|| Duration::from_millis(250 * (1u64 << attempt)));
+                thread::sleep(wait);
+            }
+        }
+        false
     }
 
     fn get_bytes(&self, url: &str, auth_bearer: Option<&str>) -> Option<Vec<u8>> {
@@ -685,6 +752,48 @@ mod tests {
         assert_eq!(fetcher.get_bytes(&throttled, Some("alpha")), None);
         let retried = fetcher.get_bytes(&throttled, Some("alpha"));
         assert_eq!(retried.unwrap(), b"allowed");
+    }
+
+    #[test]
+    fn a_long_document_is_read_without_holding_it() {
+        // More than the cap of a held body, in items that are small.
+        let item = json!({ "ndownloads": 2, "description": "x".repeat(1 << 20) }).to_string();
+        let count = MAX_RESPONSE_BYTES as usize / (1 << 20) + 1;
+        let body = format!("[{}]", vec![item; count].join(","));
+        let cuts = Mutex::new(1u32);
+        let probe = Probe::spawn(move |request| {
+            let mut left = cuts.lock().unwrap();
+            if request_path(request) == "/cut" && *left > 0 {
+                *left -= 1;
+                return "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n[{"
+                    .to_string();
+            }
+            reply(
+                "200 OK",
+                "",
+                if request_path(request) == "/bad" {
+                    "[}"
+                } else {
+                    &body
+                },
+            )
+        });
+        let fetcher = UreqFetcher::with_timeout(5);
+        let long = probe.url("/files");
+        assert_eq!(fetcher.get_json(&long, None), None);
+
+        let count_items = |url: &str| {
+            let mut items = 0;
+            let read = fetcher.read_json(url, None, &mut |body| {
+                items = serde_json::from_reader::<_, Vec<serde::de::IgnoredAny>>(body)?.len();
+                Ok(())
+            });
+            (read, items)
+        };
+        assert_eq!(count_items(&long), (true, count));
+        assert_eq!(count_items(&probe.url("/cut")), (true, count));
+        assert_eq!(count_items(&probe.url("/bad")), (false, 0));
+        assert_eq!(probe.requests("/bad").len(), 1);
     }
 
     #[test]

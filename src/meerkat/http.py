@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import http.client
 import json
 import re
@@ -10,13 +11,16 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from collections.abc import Callable, Iterator
+from typing import Any
 
 DEFAULT_USER_AGENT = (
     "turtletech-meerkat/0.4 (+https://meerkat.turtletech.us) (+https://github.com/TurtleTech-ehf/meerkat)"
 )
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# A document that is read item by item. Only the items a caller keeps stay in memory.
+MAX_STREAM_BYTES = 256 * 1024 * 1024
 MAX_URL_LENGTH = 8192
 
 JsonFetcher = Callable[[str, dict[str, str] | None, int], Any | None]
@@ -106,14 +110,100 @@ def _read_bounded(resp: Any) -> bytes:
     return data
 
 
-def fetch_json(
+class _JsonStream:
+    """The values of a JSON document, read one after the other from a response."""
+
+    def __init__(self, resp: Any) -> None:
+        self._resp = resp
+        self._utf8 = codecs.getincrementaldecoder("utf-8")()
+        self._json = json.JSONDecoder()
+        self._text = ""
+        self._pos = 0
+        self._size = 0
+
+    def _read_more(self) -> None:
+        """Double the text ahead, so that a long value is not started over too often."""
+        self._text = self._text[self._pos :]
+        self._pos = 0
+        if len(self._text) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"Response has a value of more than {MAX_RESPONSE_BYTES} characters")
+        chunk = self._resp.read(max(65536, len(self._text)))
+        if not chunk:
+            raise http.client.IncompleteRead(b"")
+        self._size += len(chunk)
+        if self._size > MAX_STREAM_BYTES:
+            raise ValueError(f"Response exceeded {MAX_STREAM_BYTES} byte limit")
+        self._text += self._utf8.decode(chunk)
+
+    def peek(self) -> str:
+        """The next character that is not white space."""
+        while True:
+            while self._pos < len(self._text):
+                if self._text[self._pos] not in " \t\r\n":
+                    return self._text[self._pos]
+                self._pos += 1
+            self._read_more()
+
+    def take(self, expected: str) -> str:
+        """Step over the next character, which has to be one of ``expected``."""
+        char = self.peek()
+        if char not in expected:
+            raise ValueError(f"Response has {char!r} where one of {expected!r} belongs")
+        self._pos += 1
+        return char
+
+    def value(self) -> Any:
+        self.peek()
+        while True:
+            try:
+                value, end = self._json.raw_decode(self._text, self._pos)
+            except json.JSONDecodeError:
+                end = len(self._text)
+            # What ends with the text may go on in the next part of the response.
+            if end < len(self._text):
+                self._pos = end
+                return value
+            self._read_more()
+
+    def items(self) -> Iterator[Any]:
+        self.take("[")
+        if self.peek() == "]":
+            self.take("]")
+            return
+        while True:
+            yield self.value()
+            if self.take(",]") == "]":
+                return
+
+
+def _read_folded(resp: Any, key: str, fold: Callable[[Iterator[Any]], Any]) -> dict[str, Any]:
+    stream = _JsonStream(resp)
+    members: dict[str, Any] = {}
+    stream.take("{")
+    if stream.peek() == "}":
+        return members
+    while True:
+        name = stream.value()
+        stream.take(":")
+        if name == key and stream.peek() == "[":
+            items = stream.items()
+            members[name] = fold(items)
+            for _ in items:
+                pass
+        else:
+            members[name] = stream.value()
+        if stream.take(",}") == "}":
+            return members
+
+
+def _get(
     url: str,
-    extra_headers: dict[str, str] | None = None,
-    timeout: int = 20,
-    user_agent: str = DEFAULT_USER_AGENT,
-    max_retries: int = 2,
+    extra_headers: dict[str, str] | None,
+    timeout: int,
+    user_agent: str,
+    max_retries: int,
+    read: Callable[[Any], Any],
 ) -> Any | None:
-    """Fetch JSON from a validated public HTTPS endpoint with bounded retries."""
     try:
         validate_remote_url(url)
     except ValueError as exc:
@@ -128,7 +218,7 @@ def fetch_json(
         req = urllib.request.Request(url, headers=headers)
         try:
             with _open(req, timeout) as resp:
-                return json.loads(_read_bounded(resp).decode("utf-8"))
+                return read(resp)
         except urllib.error.HTTPError as exc:
             if exc.code in _RETRYABLE_STATUSES and attempt < max_retries:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -146,6 +236,38 @@ def fetch_json(
             print(f"[warn] failed to fetch {url}: {exc}", file=sys.stderr)
             return None
     return None
+
+
+def fetch_json(
+    url: str,
+    extra_headers: dict[str, str] | None = None,
+    timeout: int = 20,
+    user_agent: str = DEFAULT_USER_AGENT,
+    max_retries: int = 2,
+) -> Any | None:
+    """Fetch JSON from a validated public HTTPS endpoint with bounded retries."""
+
+    def read(resp: Any) -> Any:
+        return json.loads(_read_bounded(resp).decode("utf-8"))
+
+    return _get(url, extra_headers, timeout, user_agent, max_retries, read)
+
+
+def fetch_folded_json(
+    url: str,
+    key: str,
+    fold: Callable[[Iterator[Any]], Any],
+    timeout: int = 20,
+) -> dict[str, Any] | None:
+    """Fetch a JSON object whose list ``key`` is too long to hold.
+
+    ``fold`` gets the items one by one, and its result takes the place of the list.
+    """
+
+    def read(resp: Any) -> dict[str, Any]:
+        return _read_folded(resp, key, fold)
+
+    return _get(url, None, timeout, DEFAULT_USER_AGENT, 2, read)
 
 
 def post_json(

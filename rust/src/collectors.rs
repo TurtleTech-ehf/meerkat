@@ -1,9 +1,11 @@
 //! Public aggregate API collectors (zero runtime telemetry) with cached fallback.
 
 use rayon::prelude::*;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::env;
+use std::fmt;
 
 use crate::config::{AnticsConfig, DoiSpec, ZenodoSpec};
 use crate::http::{
@@ -235,54 +237,119 @@ pub fn collect_pypi(
     out
 }
 
+/// What the files of a conda package add up to. A popular package lists many thousands of them,
+/// in a document that is too long to hold, so each one is dropped once it is counted.
+#[derive(Default)]
+struct CondaFiles {
+    ndownloads: u64,
+    platforms: BTreeSet<String>,
+}
+
+impl<'de> Deserialize<'de> for CondaFiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Files;
+
+        impl<'de> Visitor<'de> for Files {
+            type Value = CondaFiles;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the files of a conda package")
+            }
+
+            fn visit_unit<E>(self) -> Result<CondaFiles, E> {
+                Ok(CondaFiles::default())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CondaFiles, A::Error> {
+                let mut files = CondaFiles::default();
+                while let Some(file) = seq.next_element::<Value>()? {
+                    let ndownloads = val_u64(file.get("ndownloads"));
+                    files.ndownloads = files.ndownloads.saturating_add(ndownloads);
+                    let subdir = val_str(file.pointer("/attrs/subdir"));
+                    files.platforms.extend(subdir.filter(|s| !s.is_empty()));
+                }
+                Ok(files)
+            }
+        }
+
+        deserializer.deserialize_any(Files)
+    }
+}
+
+/// The parts of a conda package that the row shows. All others are skipped.
+#[derive(Default)]
+struct CondaPackage {
+    files: Option<CondaFiles>,
+    ndownloads: Option<Value>,
+    latest_version: Option<Value>,
+    versions: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for CondaPackage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Package;
+
+        impl<'de> Visitor<'de> for Package {
+            type Value = CondaPackage;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a conda package")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CondaPackage, A::Error> {
+                let mut package = CondaPackage::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "files" => package.files = Some(map.next_value()?),
+                        "ndownloads" => package.ndownloads = Some(map.next_value()?),
+                        "latest_version" => package.latest_version = Some(map.next_value()?),
+                        "versions" => package.versions = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(package)
+            }
+        }
+
+        deserializer.deserialize_map(Package)
+    }
+}
+
 pub fn collect_conda_forge(
     pkg: &str,
     prev: Option<&PackageMetrics>,
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> PackageMetrics {
-    let data = fetcher.get_json(
-        &format!("https://api.anaconda.org/package/conda-forge/{pkg}"),
-        None,
-    );
+    let mut data = None;
+    let url = format!("https://api.anaconda.org/package/conda-forge/{pkg}");
+    let whole = fetcher.read_json(&url, None, &mut |body| {
+        data = Some(serde_json::from_reader::<_, CondaPackage>(body)?);
+        Ok(())
+    });
     let mut out = prev.cloned().unwrap_or_default();
     out.name = pkg.into();
     out.url = format!("https://anaconda.org/conda-forge/{pkg}");
 
-    if let Some(d) = data.as_ref()
-        && (d.get("files").is_some() || d.get("latest_version").is_some())
+    if let Some(d) = data.filter(|_| whole)
+        && (d.files.is_some() || d.latest_version.is_some())
     {
-        let files = d.get("files").and_then(|v| v.as_array());
-        let ndownloads = saturating_sum(
-            files
-                .into_iter()
-                .flatten()
-                .map(|f| val_u64(f.get("ndownloads"))),
-        );
-        if ndownloads > 0 {
-            out.downloads = ndownloads;
-        } else {
-            update(&mut out.downloads, d.get("ndownloads"));
+        match d.files.as_ref().map(|files| files.ndownloads) {
+            Some(ndownloads) if ndownloads > 0 => out.downloads = ndownloads,
+            _ => {
+                update(&mut out.downloads, d.ndownloads.as_ref());
+            }
         }
-        if let Some(v) = val_str(d.get("latest_version")) {
+        if let Some(v) = val_str(d.latest_version.as_ref()) {
             out.latest_version = v;
         }
-        if let Some(vers) = d.get("versions").and_then(|v| v.as_array()) {
+        if let Some(vers) = d.versions.as_ref().and_then(|v| v.as_array()) {
             out.versions = vers.len() as u32;
         }
-        if let Some(arr) = files {
-            let mut plats = BTreeSet::new();
-            for f in arr {
-                if let Some(s) = f
-                    .get("attrs")
-                    .and_then(|a| a.get("subdir"))
-                    .and_then(|s| s.as_str())
-                    && !s.is_empty()
-                {
-                    plats.insert(s.to_string());
-                }
-            }
-            out.platforms = plats.into_iter().collect();
+        if let Some(files) = d.files {
+            out.platforms = files.platforms.into_iter().collect();
         }
         out.status = CollectorStatus::Ok;
         out.fetched_at = now.into();
@@ -831,6 +898,7 @@ pub fn collect_antics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::ReadJson;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -926,6 +994,50 @@ mod tests {
                 assert_eq!(row.status, CollectorStatus::Error, "{}", row.url);
             }
         }
+    }
+
+    #[test]
+    fn a_conda_package_is_counted_while_its_file_list_arrives() {
+        /// Has the document as a stream only, as a body past the cap of a held one.
+        struct Long(String);
+
+        impl HttpFetcher for Long {
+            fn get_json(&self, _url: &str, _auth: Option<&str>) -> Option<Value> {
+                None
+            }
+            fn get_bytes(&self, _url: &str, _auth: Option<&str>) -> Option<Vec<u8>> {
+                None
+            }
+            fn read_json(&self, _url: &str, _auth: Option<&str>, read: ReadJson<'_>) -> bool {
+                read(&mut self.0.as_bytes()).is_ok()
+            }
+        }
+
+        let collect = |text: String| collect_conda_forge("gdal", None, NOW, &Long(text));
+        let package = json!({
+            "releases": [{"version": "3.13.4"}],
+            "latest_version": "3.13.4",
+            "versions": ["3.13.3", "3.13.4"],
+            "ndownloads": 1,
+            "files": [
+                {"ndownloads": 40, "attrs": {"subdir": "linux-64"}},
+                {"ndownloads": 2, "attrs": {"subdir": "osx-64"}},
+                {"attrs": null},
+                null,
+            ],
+        });
+        let row = collect(package.to_string());
+        assert_eq!(row.status, CollectorStatus::Ok);
+        assert_eq!((row.downloads, row.versions), (42, 2));
+        assert_eq!(row.platforms, ["linux-64", "osx-64"]);
+        assert_eq!(row.latest_version, "3.13.4");
+
+        // A list that breaks off is no measurement.
+        let text = package.to_string();
+        let cut = collect(text[..text.len() - 9].to_string());
+        assert_eq!((cut.status, cut.downloads), (CollectorStatus::Error, 0));
+        let without_files = collect(json!({"files": null, "ndownloads": 7}).to_string());
+        assert_eq!(without_files.downloads, 7);
     }
 
     #[test]

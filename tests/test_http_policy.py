@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 import urllib.request
 from email.message import Message
@@ -10,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from meerkat import http as client
+from meerkat.collectors import collect_conda_forge
 from meerkat.http import _PolicyRedirectHandler, fetch_json, post_json, validate_remote_url
 
 
@@ -187,3 +190,39 @@ def test_a_bad_reply_is_a_miss_and_not_a_crash(reply: tuple[int, dict[str, str],
         gate.routes["/bad"] = reply
         assert fetch_json(gate.url("/bad"), timeout=2, max_retries=1) is None
         assert post_json(gate.url("/bad"), {}, timeout=2, max_retries=1) is None
+
+
+def test_a_conda_package_with_a_very_long_file_list_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list of ``gdal`` is longer than a response that is held as a whole may be."""
+    padding = "ä" * (1 << 19)
+    files = [
+        {"ndownloads": 2, "attrs": {"subdir": subdir}, "description": padding}
+        for subdir in ("linux-64", "osx-64") * 9
+    ]
+    package = {
+        "latest_version": "3.13.4",
+        "versions": ["3.13.3", "3.13.4"],
+        "ndownloads": 40,
+        "files": [*files, {"attrs": None}, None],
+        "watchers": 1,
+    }
+    body = json.dumps(package, ensure_ascii=False).encode()
+    assert len(body) > client.MAX_RESPONSE_BYTES
+    bodies = [body]
+    monkeypatch.setattr(client, "_open", lambda _req, _timeout: io.BytesIO(bodies.pop(0)))
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+
+    row = collect_conda_forge("gdal", {}, "now")
+    assert (row["status"], row["downloads"], row["versions"]) == ("ok", 36, 2)
+    assert (row["latest_version"], row["platforms"]) == ("3.13.4", ["linux-64", "osx-64"])
+
+    # A list that breaks off is asked for again, and is no measurement when it stays that way.
+    bodies = [body[:-20], body]
+    assert collect_conda_forge("gdal", {}, "now")["downloads"] == 36
+    bodies = [body[:-20]] * 3
+    assert collect_conda_forge("gdal", {}, "now")["status"] == "error"
+    for broken in (b"[]", b'{"files": [1 2]}', b'{"files": [}', b'{"files" 1}'):
+        bodies = [broken] * 3
+        assert collect_conda_forge("gdal", {}, "now")["status"] == "error", broken

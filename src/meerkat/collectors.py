@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import quote
 
 from meerkat.config import AnticsConfig, DoiSpec, ZenodoSpec
-from meerkat.http import JsonFetcher, fetch_json, is_path_segment, validate_remote_url
+from meerkat.http import (
+    JsonFetcher,
+    fetch_folded_json,
+    fetch_json,
+    is_path_segment,
+    validate_remote_url,
+)
 
 
 def _ok(data: dict[str, Any], now: str, ok: bool, prev: dict[str, Any]) -> dict[str, Any]:
@@ -123,13 +129,29 @@ def collect_pypi(
     return _ok(out, now, any_ok, prev)
 
 
+def _file_counts(files: Iterator[Any]) -> list[dict[str, Any]]:
+    """What the collector needs of each file. A popular package lists many thousands of them."""
+    return [
+        {
+            "ndownloads": _table(file).get("ndownloads"),
+            "attrs": {"subdir": _table(_table(file).get("attrs")).get("subdir")},
+        }
+        for file in files
+    ]
+
+
 def collect_conda_forge(
     pkg: str,
     prev: dict[str, Any],
     now: str,
     fetcher: JsonFetcher = fetch_json,
 ) -> dict[str, Any]:
-    data = _table(fetcher(f"https://api.anaconda.org/package/conda-forge/{pkg}", None, 20))
+    url = f"https://api.anaconda.org/package/conda-forge/{pkg}"
+    data = _table(
+        fetch_folded_json(url, "files", _file_counts)
+        if fetcher is fetch_json
+        else fetcher(url, None, 20)
+    )
     out = dict(prev)
     out["name"] = pkg
     out["url"] = f"https://anaconda.org/conda-forge/{pkg}"
