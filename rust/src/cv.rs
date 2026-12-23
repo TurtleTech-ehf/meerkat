@@ -714,14 +714,14 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
     }
   }
   .mk-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
-  .mk-head h2 { margin: 0; font-size: 1.2rem; }
+  .mk-head h2 { margin: 0; font-size: 1.2rem; color: inherit; }
   .mk-date { font-size: 0.8rem; color: var(--mk-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mk-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; margin: 0.75rem 0 1rem; }
   .mk-kpi { background: var(--mk-surface); border: 1px solid var(--mk-border); border-radius: 8px; padding: 0.65rem 0.85rem; }
   .mk-kpi strong { display: block; font-size: 1.35rem; line-height: 1.15; }
   .mk-kpi span { font-size: 0.78rem; color: var(--mk-muted); }
   .mk-table-wrap { overflow-x: auto; }
-  .mk-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .mk-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; color: inherit; background: none; }
   .mk-table th, .mk-table td { padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--mk-border); text-align: left; }
   .mk-table th.num, .mk-table td.num { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mk-table a { color: var(--mk-accent); text-decoration: none; font-weight: 600; }
@@ -729,6 +729,7 @@ pub fn render_cv_html(snap: &ContributionsSnapshot, opts: &CvRenderOptions) -> S
   .mk-badge { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.12rem 0.5rem; border-radius: 999px; background: var(--mk-accent-soft); color: var(--mk-accent); }
   .mk-badge.rank { background: var(--mk-gold-soft); color: var(--mk-gold); margin-left: 0.25rem; }
   .mk-note { margin: 0.85rem 0 0; font-size: 0.78rem; color: var(--mk-muted); line-height: 1.45; }
+  .mk-note code { color: inherit; background: none; }
   @media print {
     .meerkat-contributions { border: none; padding: 0; }
     .mk-table a { color: inherit; text-decoration: none; }
@@ -967,6 +968,19 @@ mod tests {
         let resume: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(resume["projects"][0]["startDate"], "2021");
         assert_eq!(resume["projects"][1].get("startDate"), None);
+    }
+
+    /// The component sits in a page with rules of its own for headings, tables and code. In the
+    /// dark those would put dark text on the dark surface.
+    #[test]
+    fn the_html_component_brings_its_own_text_colors() {
+        let snap = ContributionsSnapshot::default();
+        let page = render_cv(&snap, CvFormat::Html, &CvRenderOptions::default());
+        for element in [".mk-head h2 {", ".mk-table {", ".mk-note code {"] {
+            let rule = page.split_once(element).unwrap().1;
+            let rule = rule.split_once('}').unwrap().0;
+            assert!(rule.contains("color: inherit"), "{element} {rule}");
+        }
     }
 
     #[test]
