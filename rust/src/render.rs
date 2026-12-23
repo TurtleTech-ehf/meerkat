@@ -324,15 +324,22 @@ fn render_codebase_org(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> S
         ));
     }
     if let Some(g) = gh {
+        let history = if g.total_commits == 0 {
+            String::new()
+        } else {
+            format!(
+                "*{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest {}), ",
+                format_commas(g.total_commits),
+                format_commas(g.commits_90d as u64),
+                format_commas(g.commits_365d as u64),
+                g.author_count,
+                g.tag_count,
+                Markup::Org.code(&g.latest_tag),
+            )
+        };
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: *{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest {}), *{}* CI workflow(s){}.",
-            format_commas(g.total_commits),
-            format_commas(g.commits_90d as u64),
-            format_commas(g.commits_365d as u64),
-            g.author_count,
-            g.tag_count,
-            Markup::Org.code(&g.latest_tag),
+            "Repository health: {history}*{}* CI workflow(s){}.",
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()
@@ -373,15 +380,22 @@ fn render_codebase_md(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> St
         ));
     }
     if let Some(g) = gh {
+        let history = if g.total_commits == 0 {
+            String::new()
+        } else {
+            format!(
+                "**{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest {}), ",
+                format_commas(g.total_commits),
+                format_commas(g.commits_90d as u64),
+                format_commas(g.commits_365d as u64),
+                g.author_count,
+                g.tag_count,
+                Markup::Markdown.code(&g.latest_tag),
+            )
+        };
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: **{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest {}), **{}** CI workflow(s){}.",
-            format_commas(g.total_commits),
-            format_commas(g.commits_90d as u64),
-            format_commas(g.commits_365d as u64),
-            g.author_count,
-            g.tag_count,
-            Markup::Markdown.code(&g.latest_tag),
+            "Repository health: {history}**{}** CI workflow(s){}.",
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()

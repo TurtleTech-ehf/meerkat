@@ -439,13 +439,16 @@ fn main() -> Result<ExitCode> {
                 );
             }
             if let Some(ref g) = gh {
+                let history = if g.total_commits == 0 {
+                    "no complete history, ".into()
+                } else {
+                    format!(
+                        "{} commits ({} in 90d), {} authors, {} tags (latest {}), ",
+                        g.total_commits, g.commits_90d, g.author_count, g.tag_count, g.latest_tag
+                    )
+                };
                 println!(
-                    "Git health: {} commits ({} in 90d), {} authors, {} tags (latest {}), {} CI workflow(s){}",
-                    g.total_commits,
-                    g.commits_90d,
-                    g.author_count,
-                    g.tag_count,
-                    g.latest_tag,
+                    "Git health: {history}{} CI workflow(s){}",
                     g.workflow_count,
                     if g.license.is_empty() {
                         String::new()
