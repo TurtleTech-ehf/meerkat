@@ -538,7 +538,8 @@ mod tests {
                 for mut stream in listener.incoming().flatten() {
                     let request = read_request(&mut stream);
                     seen.lock().unwrap().push(request.clone());
-                    stream.write_all(respond(&request).as_bytes()).unwrap();
+                    // A client that has read enough hangs up. The next one still gets an answer.
+                    let _ = stream.write_all(respond(&request).as_bytes());
                 }
             });
             Self { addr, log }
