@@ -9,58 +9,58 @@
   </style>
   <rect class="bg" x="0" y="0" width="760" height="420" rx="12" />
   <text class="title" x="24" y="32">meerkat Codebase Composition (tokei)</text>
-  <text class="sub" x="24" y="50">24,871 source lines of code across 84 files (228 comments, 1,883 blanks)</text>
+  <text class="sub" x="24" y="50">36,558 source lines of code across 108 files (545 comments, 3,313 blanks)</text>
   <clipPath id="stack-clip"><rect x="24" y="66" width="712" height="18" rx="6" /></clipPath>
   <rect class="track" x="24" y="66" width="712" height="18" rx="6" />
   <g clip-path="url(#stack-clip)">
-    <rect x="24.00" y="66" width="309.38" height="18" fill="#f97316" />
-    <rect x="333.38" y="66" width="187.40" height="18" fill="#c084fc" />
-    <rect x="520.78" y="66" width="101.54" height="18" fill="#38bdf8" />
-    <rect x="622.32" y="66" width="75.03" height="18" fill="#60a5fa" />
-    <rect x="697.35" y="66" width="19.67" height="18" fill="#fb7185" />
-    <rect x="717.02" y="66" width="5.24" height="18" fill="#8b5cf6" />
-    <rect x="722.26" y="66" width="4.15" height="18" fill="#ec4899" />
-    <rect x="726.41" y="66" width="3.09" height="18" fill="#c084fc" />
+    <rect x="24.00" y="66" width="302.89" height="18" fill="#f97316" />
+    <rect x="326.89" y="66" width="190.44" height="18" fill="#38bdf8" />
+    <rect x="517.32" y="66" width="127.49" height="18" fill="#c084fc" />
+    <rect x="644.81" y="66" width="52.08" height="18" fill="#60a5fa" />
+    <rect x="696.89" y="66" width="18.31" height="18" fill="#fb7185" />
+    <rect x="715.20" y="66" width="5.76" height="18" fill="#8b5cf6" />
+    <rect x="720.96" y="66" width="5.12" height="18" fill="#c084fc" />
+    <rect x="726.09" y="66" width="3.56" height="18" fill="#38bdf8" />
   </g>
   <circle cx="30" cy="118" r="5" fill="#f97316" />
   <text class="lbl" x="44" y="122">Rust</text>
   <rect class="track" x="215" y="111" width="380" height="14" rx="4" />
   <rect x="215" y="111" width="380.00" height="14" rx="4" fill="#f97316" />
-  <text class="val" x="736" text-anchor="end" y="122">10,807 SLOC (43.5%)</text>
-  <circle cx="30" cy="152" r="5" fill="#c084fc" />
-  <text class="lbl" x="44" y="156">JSON</text>
+  <text class="val" x="736" text-anchor="end" y="122">15,552 SLOC (42.5%)</text>
+  <circle cx="30" cy="152" r="5" fill="#38bdf8" />
+  <text class="lbl" x="44" y="156">Python</text>
   <rect class="track" x="215" y="145" width="380" height="14" rx="4" />
-  <rect x="215" y="145" width="230.17" height="14" rx="4" fill="#c084fc" />
-  <text class="val" x="736" text-anchor="end" y="156">6,546 SLOC (26.3%)</text>
-  <circle cx="30" cy="186" r="5" fill="#38bdf8" />
-  <text class="lbl" x="44" y="190">Python</text>
+  <rect x="215" y="145" width="238.92" height="14" rx="4" fill="#38bdf8" />
+  <text class="val" x="736" text-anchor="end" y="156">9,778 SLOC (26.7%)</text>
+  <circle cx="30" cy="186" r="5" fill="#c084fc" />
+  <text class="lbl" x="44" y="190">JSON</text>
   <rect class="track" x="215" y="179" width="380" height="14" rx="4" />
-  <rect x="215" y="179" width="124.72" height="14" rx="4" fill="#38bdf8" />
-  <text class="val" x="736" text-anchor="end" y="190">3,547 SLOC (14.3%)</text>
+  <rect x="215" y="179" width="159.95" height="14" rx="4" fill="#c084fc" />
+  <text class="val" x="736" text-anchor="end" y="190">6,546 SLOC (17.9%)</text>
   <circle cx="30" cy="220" r="5" fill="#60a5fa" />
   <text class="lbl" x="44" y="224">TypeScript</text>
   <rect class="track" x="215" y="213" width="380" height="14" rx="4" />
-  <rect x="215" y="213" width="92.16" height="14" rx="4" fill="#60a5fa" />
-  <text class="val" x="736" text-anchor="end" y="224">2,621 SLOC (10.5%)</text>
+  <rect x="215" y="213" width="65.34" height="14" rx="4" fill="#60a5fa" />
+  <text class="val" x="736" text-anchor="end" y="224">2,674 SLOC (7.3%)</text>
   <circle cx="30" cy="254" r="5" fill="#fb7185" />
   <text class="lbl" x="44" y="258">Svelte</text>
   <rect class="track" x="215" y="247" width="380" height="14" rx="4" />
-  <rect x="215" y="247" width="24.16" height="14" rx="4" fill="#fb7185" />
-  <text class="val" x="736" text-anchor="end" y="258">687 SLOC (2.8%)</text>
+  <rect x="215" y="247" width="22.97" height="14" rx="4" fill="#fb7185" />
+  <text class="val" x="736" text-anchor="end" y="258">940 SLOC (2.6%)</text>
   <circle cx="30" cy="288" r="5" fill="#8b5cf6" />
-  <text class="lbl" x="44" y="292">SVG</text>
+  <text class="lbl" x="44" y="292">ReStructuredText</text>
   <rect class="track" x="215" y="281" width="380" height="14" rx="4" />
-  <rect x="215" y="281" width="6.43" height="14" rx="4" fill="#8b5cf6" />
-  <text class="val" x="736" text-anchor="end" y="292">183 SLOC (0.7%)</text>
-  <circle cx="30" cy="322" r="5" fill="#ec4899" />
-  <text class="lbl" x="44" y="326">ReStructuredText</text>
+  <rect x="215" y="281" width="7.23" height="14" rx="4" fill="#8b5cf6" />
+  <text class="val" x="736" text-anchor="end" y="292">296 SLOC (0.8%)</text>
+  <circle cx="30" cy="322" r="5" fill="#c084fc" />
+  <text class="lbl" x="44" y="326">TOML</text>
   <rect class="track" x="215" y="315" width="380" height="14" rx="4" />
-  <rect x="215" y="315" width="5.10" height="14" rx="4" fill="#ec4899" />
-  <text class="val" x="736" text-anchor="end" y="326">145 SLOC (0.6%)</text>
-  <circle cx="30" cy="356" r="5" fill="#c084fc" />
-  <text class="lbl" x="44" y="360">TOML</text>
+  <rect x="215" y="315" width="6.43" height="14" rx="4" fill="#c084fc" />
+  <text class="val" x="736" text-anchor="end" y="326">263 SLOC (0.7%)</text>
+  <circle cx="30" cy="356" r="5" fill="#38bdf8" />
+  <text class="lbl" x="44" y="360">SVG</text>
   <rect class="track" x="215" y="349" width="380" height="14" rx="4" />
-  <rect x="215" y="349" width="3.80" height="14" rx="4" fill="#c084fc" />
-  <text class="val" x="736" text-anchor="end" y="360">108 SLOC (0.4%)</text>
+  <rect x="215" y="349" width="4.47" height="14" rx="4" fill="#38bdf8" />
+  <text class="val" x="736" text-anchor="end" y="360">183 SLOC (0.5%)</text>
   <text class="sub" x="24" y="406">Computed natively by meerkat + tokei | Encoded in stats.capnp.bin &amp; stats.json</text>
 </svg>
