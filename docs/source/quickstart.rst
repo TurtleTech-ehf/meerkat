@@ -6,7 +6,7 @@ the current release and check the command line help.
 
 .. code-block:: bash
 
-   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.7.0
+   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.7.1
    meerkat --help
 
 Create ``meerkat.toml`` in your repository root:
