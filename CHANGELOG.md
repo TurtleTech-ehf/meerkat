@@ -3,6 +3,23 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.7.3](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.2..v0.7.3) - 2026-12-23
+A documentation build with the extension `meerkat.sphinx_discoverability` changes only the addresses in
+`sitemap.xml` and adds missing dates. 0.7.2 and older wrote the file anew: links to other languages and images came out
+empty, and a sitemap index lost all its entries. Build such a site again.
+
+- A sitemap that cannot be read, or that has a document type, stays as it is. The build goes on, and a warning names the file.
+- The documentation said to use the action as `@v1`, and that tag is v0.4.3. Name the release instead:
+  `uses: TurtleTech-ehf/meerkat@v0.7.3`.
+
+#### Bug Fixes
+- (**sitemap**) change only addresses and missing dates - ([fada5e8](https://github.com/TurtleTech-ehf/meerkat/commit/fada5e89041e1ef456e02451aba0a8faa0f61d69)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- recommend the current release instead of v1 - ([3dba974](https://github.com/TurtleTech-ehf/meerkat/commit/3dba974017c9877c82cb91d6cf15a8918116da60)) - [@HaoZeke](https://github.com/HaoZeke)
+#### CI & Automation
+- audit history for files at or above 1M - ([bc5dddf](https://github.com/TurtleTech-ehf/meerkat/commit/bc5dddf04dbd7e43293f0ad178a64286b623afe5)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.7.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.1..v0.7.2) - 2026-12-23
 A report leaves out a figure that could not be measured, or shows `n/a`. Older versions showed 0 or a wrong number.
 

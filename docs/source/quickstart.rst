@@ -6,7 +6,7 @@ the current release and check the command line help.
 
 .. code-block:: bash
 
-   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.7.2
+   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.7.3
    meerkat --help
 
 Create ``meerkat.toml`` in your repository root:
@@ -60,7 +60,7 @@ commits nothing, so the job has to commit or deploy them afterwards.
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat@v0.7.2
+   - uses: TurtleTech-ehf/meerkat@v0.7.3
      with:
        config: meerkat.toml
      env:
