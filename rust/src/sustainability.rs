@@ -10,34 +10,24 @@
 
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
+use crate::codebase::full_history;
 use crate::config::ProjectConfig;
 use crate::http::HttpFetcher;
 use crate::model::{
     CollectorStatus, FairCheckItem, FairnessReport, GitHealthMetrics, SustainabilityMetrics,
+    saturating_sum,
 };
-
-fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
-}
 
 /// Compute CHAOSS Contributor Absence Factor (Bus Factor):
 /// smallest number of authors accounting for >= 50% of commits.
 pub fn compute_bus_factor_from_counts(counts: &[u64]) -> u32 {
-    let total: u64 = counts.iter().sum();
+    let total = saturating_sum(counts.iter().copied());
     if total == 0 {
         return 0;
     }
@@ -46,9 +36,9 @@ pub fn compute_bus_factor_from_counts(counts: &[u64]) -> u32 {
     let mut acc = 0u64;
     let mut n = 0u32;
     for c in sorted {
-        acc += c;
+        acc = acc.saturating_add(c);
         n += 1;
-        if acc * 2 >= total {
+        if acc >= total.div_ceil(2) {
             break;
         }
     }
@@ -108,135 +98,196 @@ pub fn parse_git_chaoss_log(all_log: &str, now_ts: i64) -> (u32, u32, u32) {
     (bus_factor, new_90, new_365)
 }
 
-fn compute_git_chaoss(root_dir: &Path) -> (u32, u32, u32) {
-    let all_log = git_output(root_dir, &["log", "--format=%ct\t%ae"]).unwrap_or_default();
-    parse_git_chaoss_log(&all_log, Utc::now().timestamp())
+/// The figures from the history of a checkout, or `None` when it does not hold all of it.
+fn compute_git_chaoss(root_dir: &Path) -> Option<(u32, u32, u32)> {
+    let log = full_history(root_dir, "%ct\t%ae")?;
+    Some(parse_git_chaoss_log(&log, Utc::now().timestamp()))
 }
 
-/// Extract direct Cargo dependencies with their locked versions from Cargo.toml + Cargo.lock.
-fn parse_direct_cargo_deps(root_dir: &Path) -> Vec<(String, String)> {
-    let Ok(toml_txt) = fs::read_to_string(root_dir.join("Cargo.toml")) else {
-        return Vec::new();
-    };
-    let Ok(lock_txt) = fs::read_to_string(root_dir.join("Cargo.lock")) else {
-        return Vec::new();
-    };
-    let Ok(manifest) = toml::from_str::<toml::Table>(&toml_txt) else {
-        return Vec::new();
-    };
-    let Ok(lock) = toml::from_str::<toml::Table>(&lock_txt) else {
-        return Vec::new();
-    };
+#[derive(Deserialize)]
+struct Manifest {
+    package: ManifestPackage,
+    #[serde(default)]
+    dependencies: toml::Table,
+    #[serde(default)]
+    workspace: ManifestWorkspace,
+}
 
-    let mut direct_names: Vec<String> = Vec::new();
-    if let Some(deps) = manifest.get("dependencies").and_then(|v| v.as_table()) {
-        for (name, _) in deps {
-            direct_names.push(name.clone());
-        }
-    }
-    if direct_names.is_empty() {
-        return Vec::new();
-    }
+#[derive(Deserialize)]
+struct ManifestPackage {
+    name: String,
+}
 
-    let mut locked_versions: HashMap<String, String> = HashMap::new();
-    if let Some(pkgs) = lock.get("package").and_then(|v| v.as_array()) {
-        for p in pkgs {
-            if let Some(tbl) = p.as_table() {
-                let name = tbl.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-                let ver = tbl
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                if !name.is_empty() && !ver.is_empty() {
-                    locked_versions
-                        .entry(name.to_string())
-                        .or_insert_with(|| ver.to_string());
-                }
-            }
-        }
-    }
+#[derive(Default, Deserialize)]
+struct ManifestWorkspace {
+    #[serde(default)]
+    dependencies: toml::Table,
+}
 
-    direct_names
-        .into_iter()
-        .filter_map(|n| locked_versions.get(&n).map(|v| (n, v.clone())))
+#[derive(Deserialize)]
+struct LockFile {
+    #[serde(default)]
+    package: Vec<LockedPackage>,
+}
+
+#[derive(Deserialize)]
+struct LockedPackage {
+    name: String,
+    version: String,
+    source: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
+impl LockedPackage {
+    /// Cargo names the registry by the protocol it reads the index with.
+    fn is_from_crates_io(&self) -> bool {
+        matches!(
+            self.source.as_deref(),
+            Some(
+                "registry+https://github.com/rust-lang/crates.io-index"
+                    | "sparse+https://index.crates.io/"
+            )
+        )
+    }
+}
+
+/// Names in the registry of the crates under `[dependencies]`. The code can use another name.
+fn registry_names(manifest: &Manifest) -> HashSet<&str> {
+    let shared = &manifest.workspace.dependencies;
+    manifest
+        .dependencies
+        .iter()
+        .map(|(name, spec)| {
+            let inherited = spec.get("workspace").is_some();
+            let spec = shared.get(name).filter(|_| inherited).unwrap_or(spec);
+            spec.get("package")
+                .and_then(|package| package.as_str())
+                .unwrap_or(name)
+        })
         .collect()
 }
 
-/// Compute Libyears (Cox et al., 2015) for direct Cargo dependencies against
-/// crates.io / ecosyste.ms timestamps in parallel via rayon. Caps network
-/// queries at 16 direct deps to remain fast and polite.
-fn compute_libyears(root_dir: &Path, fetcher: &dyn HttpFetcher) -> (f64, u32, u32) {
-    let direct = parse_direct_cargo_deps(root_dir);
-    if direct.is_empty() {
-        return (-1.0, 0, 0);
-    }
-    let total_deps = direct.len() as u32;
+fn read_toml<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    toml::from_str(&fs::read_to_string(path).ok()?).ok()
+}
 
-    let sample: Vec<&(String, String)> = direct.iter().take(16).collect();
-    let results: Vec<Option<f64>> = sample
-        .par_iter()
-        .map(|(name, locked_ver)| {
-            let url = format!(
-                "https://packages.ecosyste.ms/api/v1/registries/crates.io/packages/{name}/versions"
-            );
-            let val = fetcher.get_json(&url, None)?;
-            let arr = val.as_array()?;
-
-            let mut locked_ts: Option<DateTime<Utc>> = None;
-            let mut latest_ts: Option<DateTime<Utc>> = None;
-            let mut latest_ver = String::new();
-
-            for item in arr {
-                let num = item
-                    .get("number")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                if num.contains('-') && num != locked_ver {
-                    continue;
-                }
-                let pub_str = item
-                    .get("published_at")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                let Ok(dt) = DateTime::parse_from_rfc3339(pub_str).map(|d| d.with_timezone(&Utc))
-                else {
-                    continue;
-                };
-                if num == locked_ver {
-                    locked_ts = Some(dt);
-                }
-                if latest_ts.map(|cur| dt > cur).unwrap_or(true) {
-                    latest_ts = Some(dt);
-                    latest_ver = num.to_string();
-                }
-            }
-
-            let (cur_dt, lat_dt) = (locked_ts?, latest_ts?);
-            if lat_dt > cur_dt && latest_ver != *locked_ver {
-                let secs = (lat_dt - cur_dt).num_seconds().max(0) as f64;
-                Some(secs / (365.25 * 86_400.0))
-            } else {
-                Some(0.0)
-            }
+/// The direct dependencies from crates.io, each in the version that the project itself uses.
+///
+/// Other dependencies can bring further versions of the same crate into the lock file.
+fn direct_crates(root_dir: &Path) -> Option<Vec<LockedPackage>> {
+    let manifest: Manifest = read_toml(&root_dir.join("Cargo.toml"))?;
+    let lock: LockFile = read_toml(&root_dir.join("Cargo.lock"))?;
+    let names = registry_names(&manifest);
+    let project = lock
+        .package
+        .iter()
+        .find(|package| package.source.is_none() && package.name == manifest.package.name)?;
+    // An entry is `name`, or `name version` when the lock file holds more than one version.
+    let used: Vec<(String, Option<String>)> = project
+        .dependencies
+        .iter()
+        .map(|entry| {
+            let mut parts = entry.split(' ').map(str::to_string);
+            (parts.next().unwrap_or_default(), parts.next())
         })
+        .filter(|(name, _)| names.contains(name.as_str()))
         .collect();
+    let is_used = |package: &LockedPackage| {
+        used.iter().any(|(name, version)| {
+            *name == package.name && version.as_ref().is_none_or(|v| *v == package.version)
+        })
+    };
+    let crates = lock.package.into_iter();
+    Some(
+        crates
+            .filter(|package| package.is_from_crates_io() && is_used(package))
+            .collect(),
+    )
+}
 
-    let mut sum_years = 0.0f64;
-    let mut outdated = 0u32;
-    let mut any_resolved = false;
-    for res in results.into_iter().flatten() {
-        any_resolved = true;
-        if res > 0.0 {
-            outdated += 1;
-            sum_years += res;
+/// A line of the index of crates.io, as far as the age of a version needs it.
+#[derive(Deserialize)]
+struct IndexEntry {
+    vers: String,
+    #[serde(default)]
+    yanked: bool,
+    pubtime: Option<DateTime<Utc>>,
+}
+
+/// The document that lists the versions of a crate.
+fn index_url(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    if name.is_empty() || !name.bytes().all(allowed) {
+        return None;
+    }
+    let folder = match name.len() {
+        1 | 2 => name.len().to_string(),
+        3 => format!("3/{}", &name[..1]),
+        _ => format!("{}/{}", &name[..2], &name[2..4]),
+    };
+    Some(format!("https://index.crates.io/{folder}/{name}"))
+}
+
+/// What versions are compared by: their numbers, and a release comes after its pre-releases.
+fn precedence(version: &str) -> Option<([u64; 3], bool)> {
+    let version = version.split_once('+').map_or(version, |(head, _)| head);
+    let (numbers, is_release) = match version.split_once('-') {
+        Some((numbers, _)) => (numbers, false),
+        None => (version, true),
+    };
+    let mut parts = numbers.split('.').map(|part| part.parse().ok());
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some((numbers, is_release))
+}
+
+struct Lag {
+    years: f64,
+    outdated: bool,
+}
+
+/// How far a crate is behind its highest release that can still be used. `None` when the index
+/// did not answer for it.
+fn lag(package: &LockedPackage, fetcher: &dyn HttpFetcher) -> Option<Lag> {
+    let index = fetcher.get_bytes(&index_url(&package.name)?, None)?;
+    let entries = serde_json::Deserializer::from_slice(&index)
+        .into_iter::<IndexEntry>()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let used = entries.iter().find(|entry| entry.vers == package.version)?;
+    let newest = entries
+        .iter()
+        .filter(|entry| !entry.yanked)
+        .filter_map(|entry| Some((precedence(&entry.vers)?, entry)))
+        .filter(|((_, is_release), _)| *is_release)
+        .max_by_key(|(order, _)| *order);
+    match newest {
+        Some((order, newest)) if order > precedence(&used.vers)? => {
+            // A fix for an old series can be younger than the highest release.
+            let seconds = (newest.pubtime? - used.pubtime?).num_seconds().max(0);
+            Some(Lag {
+                years: seconds as f64 / (365.25 * 86_400.0),
+                outdated: true,
+            })
         }
+        _ => Some(Lag {
+            years: 0.0,
+            outdated: false,
+        }),
     }
+}
 
-    if !any_resolved {
-        return (-1.0, 0, total_deps);
-    }
-    let rounded = (sum_years * 100.0).round() / 100.0;
-    (rounded, outdated, total_deps)
+/// Libyears (Cox et al., 2015) of all `crates`, and how many of them are outdated. `None` unless
+/// every one of them could be looked up, because the rest makes no total.
+fn libyears(crates: &[LockedPackage], fetcher: &dyn HttpFetcher) -> Option<(f64, u32)> {
+    let lags: Vec<Lag> = crates
+        .par_iter()
+        .map(|package| lag(package, fetcher))
+        .collect::<Option<_>>()?;
+    let years: f64 = lags.iter().map(|lag| lag.years).sum();
+    let outdated = lags.iter().filter(|lag| lag.outdated).count() as u32;
+    Some(((years * 100.0).round() / 100.0, outdated))
 }
 
 /// Collect CHAOSS sustainability metrics + OpenSSF Scorecard + Libyears
@@ -248,62 +299,79 @@ pub fn collect_sustainability(
     now: &str,
     fetcher: &dyn HttpFetcher,
 ) -> SustainabilityMetrics {
-    let ((bus_factor, new_90, new_365), (scorecard, (libyears, outdated_deps, total_deps))) =
-        rayon::join(
-            || compute_git_chaoss(root_dir),
-            || {
-                rayon::join(
-                    || {
-                        if repo.is_empty() {
-                            return None;
-                        }
-                        let url = format!(
-                            "https://api.securityscorecards.dev/projects/github.com/{repo}"
-                        );
-                        fetcher.get_json(&url, None)
-                    },
-                    || compute_libyears(root_dir, fetcher),
-                )
-            },
+    let crates = direct_crates(root_dir).unwrap_or_default();
+    let (history, (scan, dependencies)) = rayon::join(
+        || compute_git_chaoss(root_dir),
+        || {
+            rayon::join(
+                || {
+                    if repo.is_empty() {
+                        return None;
+                    }
+                    let url =
+                        format!("https://api.securityscorecards.dev/projects/github.com/{repo}");
+                    fetcher.get_json(&url, None)
+                },
+                || libyears(&crates, fetcher),
+            )
+        },
+    );
+
+    if history.is_none() {
+        eprintln!(
+            "[warn] no complete Git history in {}: commits, authors and the bus factor are left out",
+            root_dir.display()
         );
-
-    let mut openssf_score = prev.map(|p| p.openssf_score).unwrap_or(-1.0);
-    let mut openssf_date = prev.map(|p| p.openssf_date.clone()).unwrap_or_default();
-    if let Some(val) = scorecard {
-        if let Some(sc) = val.get("score").and_then(|v| v.as_f64()) {
-            openssf_score = (sc * 10.0).round() / 10.0;
-        }
-        if let Some(d) = val.get("date").and_then(|v| v.as_str()) {
-            openssf_date = d.to_string();
-        }
     }
-    let final_libyears = if libyears >= 0.0 {
-        libyears
-    } else {
-        prev.map(|p| p.libyears).unwrap_or(-1.0)
-    };
-    let final_outdated = if libyears >= 0.0 {
-        outdated_deps
-    } else {
-        prev.map(|p| p.outdated_deps).unwrap_or(0)
-    };
-    let final_total = if total_deps > 0 {
-        total_deps
-    } else {
-        prev.map(|p| p.total_deps).unwrap_or(0)
-    };
+    let (bus_factor, new_contributors_90d, new_contributors_365d) = history.unwrap_or_default();
 
-    SustainabilityMetrics {
+    // A score belongs to the day of its scan.
+    let (openssf_score, openssf_date) = scan
+        .and_then(|scan| {
+            let score = scan.get("score")?.as_f64()?;
+            let date = scan.get("date").and_then(|day| day.as_str());
+            Some((
+                (score * 10.0).round() / 10.0,
+                date.unwrap_or_default().to_string(),
+            ))
+        })
+        .or_else(|| prev.map(|p| (p.openssf_score, p.openssf_date.clone())))
+        .unwrap_or((-1.0, String::new()));
+
+    let total_deps = crates.len() as u32;
+    let measured = SustainabilityMetrics {
         bus_factor,
-        new_contributors_90d: new_90,
-        new_contributors_365d: new_365,
+        new_contributors_90d,
+        new_contributors_365d,
         openssf_score,
         openssf_date,
-        libyears: final_libyears,
-        outdated_deps: final_outdated,
-        total_deps: final_total,
+        libyears: -1.0,
+        outdated_deps: 0,
+        total_deps,
         status: CollectorStatus::Ok,
         fetched_at: now.to_string(),
+    };
+    if crates.is_empty() {
+        return measured;
+    }
+    match (dependencies, prev.filter(|p| p.libyears >= 0.0)) {
+        (Some((libyears, outdated_deps)), _) => SustainabilityMetrics {
+            libyears,
+            outdated_deps,
+            ..measured
+        },
+        (None, Some(last)) => SustainabilityMetrics {
+            libyears: last.libyears,
+            outdated_deps: last.outdated_deps,
+            total_deps: last.total_deps,
+            status: CollectorStatus::Cached,
+            fetched_at: last.fetched_at.clone(),
+            ..measured
+        },
+        (None, None) => SustainabilityMetrics {
+            status: CollectorStatus::Error,
+            ..measured
+        },
     }
 }
 
@@ -474,5 +542,300 @@ pub fn evaluate_fair4rs(
         total_count,
         checks,
         checked_at: checked_at.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    const BEFORE: &str = "2026-12-08T06:00:00Z";
+    const NOW: &str = "2026-12-15T06:00:00Z";
+    const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+    /// Has the index lines of some crates, and one answer to every request for JSON.
+    #[derive(Default)]
+    struct Registry {
+        index: HashMap<&'static str, String>,
+        scan: Option<Value>,
+    }
+
+    impl Registry {
+        fn publish(mut self, name: &'static str, lines: &[Value]) -> Self {
+            let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+            self.index.insert(name, lines.join("\n"));
+            self
+        }
+    }
+
+    impl HttpFetcher for Registry {
+        fn get_json(&self, _url: &str, _auth: Option<&str>) -> Option<Value> {
+            self.scan.clone()
+        }
+
+        fn get_bytes(&self, url: &str, _auth: Option<&str>) -> Option<Vec<u8>> {
+            let (_, name) = url.rsplit_once('/')?;
+            self.index.get(name).map(|lines| lines.clone().into_bytes())
+        }
+    }
+
+    fn version(vers: &str, day: &str) -> Value {
+        json!({"vers": vers, "yanked": false, "pubtime": format!("{day}T00:00:00Z"), "deps": []})
+    }
+
+    fn locked(name: &str, version: &str, source: Option<&str>) -> LockedPackage {
+        LockedPackage {
+            name: name.into(),
+            version: version.into(),
+            source: source.map(str::to_string),
+            dependencies: Vec::new(),
+        }
+    }
+
+    fn project(manifest: &str, lock: &str) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
+        fs::write(dir.path().join("Cargo.lock"), lock).unwrap();
+        dir
+    }
+
+    /// Uses `itoa` 1.0.0 and `ryu` 1.0.0.
+    fn two_crates() -> TempDir {
+        project(
+            r#"
+                [package]
+                name = "demo"
+                version = "1.0.0"
+                [dependencies]
+                itoa = "1"
+                ryu = "1"
+            "#,
+            &format!(
+                r#"
+                    version = 4
+                    [[package]]
+                    name = "demo"
+                    version = "1.0.0"
+                    dependencies = ["itoa", "ryu"]
+                    [[package]]
+                    name = "itoa"
+                    version = "1.0.0"
+                    source = "{CRATES_IO}"
+                    [[package]]
+                    name = "ryu"
+                    version = "1.0.0"
+                    source = "{CRATES_IO}"
+                "#
+            ),
+        )
+    }
+
+    #[test]
+    fn the_version_that_the_project_itself_uses_counts() {
+        let dir = project(
+            r#"
+                [package]
+                name = "demo"
+                version = "1.0.0"
+
+                [dependencies]
+                itoa = "1"
+                json = { package = "serde_json", version = "1" }
+                facade.workspace = true
+                helper = { path = "helper" }
+                tool = { git = "https://git.example.org/tool" }
+
+                [dev-dependencies]
+                tempfile = "3"
+
+                [workspace.dependencies]
+                facade = { package = "log", version = "0.4" }
+            "#,
+            &format!(
+                r#"
+                    version = 4
+
+                    [[package]]
+                    name = "demo"
+                    version = "1.0.0"
+                    dependencies = ["helper", "itoa 1.0.9", "log", "serde_json", "tempfile", "tool"]
+
+                    [[package]]
+                    name = "helper"
+                    version = "0.1.0"
+                    dependencies = ["itoa 0.4.8", "ryu"]
+
+                    [[package]]
+                    name = "itoa"
+                    version = "0.4.8"
+                    source = "{CRATES_IO}"
+
+                    [[package]]
+                    name = "itoa"
+                    version = "1.0.9"
+                    source = "{CRATES_IO}"
+
+                    [[package]]
+                    name = "log"
+                    version = "0.4.28"
+                    source = "sparse+https://index.crates.io/"
+
+                    [[package]]
+                    name = "ryu"
+                    version = "1.0.20"
+                    source = "{CRATES_IO}"
+
+                    [[package]]
+                    name = "serde_json"
+                    version = "1.0.140"
+                    source = "{CRATES_IO}"
+
+                    [[package]]
+                    name = "tempfile"
+                    version = "3.19.0"
+                    source = "{CRATES_IO}"
+
+                    [[package]]
+                    name = "tool"
+                    version = "0.2.0"
+                    source = "git+https://git.example.org/tool#0123456789abcdef0123456789abcdef01234567"
+                "#
+            ),
+        );
+        let crates: Vec<(String, String)> = direct_crates(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|package| (package.name, package.version))
+            .collect();
+        let expected = [
+            ("itoa", "1.0.9"),
+            ("log", "0.4.28"),
+            ("serde_json", "1.0.140"),
+        ];
+        assert_eq!(crates, expected.map(|(n, v)| (n.into(), v.into())));
+    }
+
+    #[test]
+    fn a_crate_is_as_old_as_its_way_to_the_highest_release() {
+        let mut withdrawn = version("1.2.0", "2026-12-02");
+        withdrawn["yanked"] = json!(true);
+        let mut undated = version("3.0.0", "2026-12-04");
+        undated.as_object_mut().unwrap().remove("pubtime");
+        let versions = vec![
+            version("1.0.0", "2026-01-01"),
+            version("1.9.0", "2026-02-01"),
+            version("1.10.0", "2026-07-02"),
+            // Younger than 1.10.0: a fix for an old series, a withdrawn one and a preview.
+            version("1.0.1", "2026-12-01"),
+            withdrawn,
+            version("2.0.0-rc.1", "2026-12-03"),
+        ];
+        let registry = Registry::default().publish("itoa", &versions);
+        let age = |used: &str, registry: &Registry| {
+            lag(&locked("itoa", used, Some(CRATES_IO)), registry)
+                .map(|lag| ((lag.years * 1000.0).round() as u64, lag.outdated))
+        };
+        // 182 days of a year of 365.25
+        assert_eq!(age("1.0.0", &registry), Some((498, true)));
+        assert_eq!(age("1.0.1", &registry), Some((0, true)));
+        assert_eq!(age("1.10.0", &registry), Some((0, false)));
+        assert_eq!(age("2.0.0-rc.1", &registry), Some((0, false)));
+        assert_eq!(age("7.0.0", &registry), None);
+        assert_eq!(age("1.0.0", &Registry::default()), None);
+
+        let registry = Registry::default().publish("itoa", &[versions[0].clone(), undated]);
+        assert_eq!(age("1.0.0", &registry), None);
+    }
+
+    #[test]
+    fn the_age_of_the_dependencies_needs_an_answer_for_each() {
+        let itoa = [
+            version("1.0.0", "2026-01-01"),
+            version("1.1.0", "2026-07-02"),
+        ];
+        let half = || Registry::default().publish("itoa", &itoa);
+        let whole = half().publish("ryu", &[version("1.0.0", "2026-01-01")]);
+        let last = SustainabilityMetrics {
+            libyears: 0.34,
+            outdated_deps: 3,
+            total_deps: 11,
+            status: CollectorStatus::Ok,
+            fetched_at: BEFORE.into(),
+            ..Default::default()
+        };
+        let never = SustainabilityMetrics {
+            libyears: -1.0,
+            ..last.clone()
+        };
+        let dir = two_crates();
+        let collect = |prev: Option<&SustainabilityMetrics>, registry: &Registry| {
+            let s = collect_sustainability(dir.path(), "", prev, NOW, registry);
+            let figures = (s.libyears, s.outdated_deps, s.total_deps);
+            (figures, s.status, s.fetched_at)
+        };
+
+        let measured = ((0.5, 1, 2), CollectorStatus::Ok, NOW.to_string());
+        assert_eq!(collect(Some(&last), &whole), measured);
+        let kept = ((0.34, 3, 11), CollectorStatus::Cached, BEFORE.to_string());
+        assert_eq!(collect(Some(&last), &half()), kept);
+        for prev in [None, Some(&never)] {
+            let failed = ((-1.0, 0, 2), CollectorStatus::Error, NOW.to_string());
+            assert_eq!(collect(prev, &half()), failed);
+        }
+
+        // Nothing to look up is no failure.
+        let empty = TempDir::new().unwrap();
+        let s = collect_sustainability(empty.path(), "", Some(&last), NOW, &half());
+        assert_eq!((s.libyears, s.total_deps), (-1.0, 0));
+        assert_eq!(s.status, CollectorStatus::Ok);
+    }
+
+    #[test]
+    fn a_score_and_its_date_are_from_one_scan() {
+        let last = SustainabilityMetrics {
+            openssf_score: 7.1,
+            openssf_date: "2026-12-01".into(),
+            ..Default::default()
+        };
+        let dir = TempDir::new().unwrap();
+        for (scan, score, date) in [
+            (
+                Some(json!({"score": 8.44, "date": "2026-12-14"})),
+                8.4,
+                "2026-12-14",
+            ),
+            (Some(json!({"date": "2026-12-14"})), 7.1, "2026-12-01"),
+            (Some(json!({"score": 8.44})), 8.4, ""),
+            (None, 7.1, "2026-12-01"),
+        ] {
+            let registry = Registry {
+                scan: scan.clone(),
+                ..Default::default()
+            };
+            let s = collect_sustainability(dir.path(), "org/demo", Some(&last), NOW, &registry);
+            assert_eq!(
+                (s.openssf_score, s.openssf_date.as_str()),
+                (score, date),
+                "{scan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_index_keeps_a_crate_under_the_start_of_its_name() {
+        for (name, path) in [
+            ("a", Some("1/a")),
+            ("cc", Some("2/cc")),
+            ("Log", Some("3/l/log")),
+            ("serde_json", Some("se/rd/serde_json")),
+            ("", None),
+            ("../crates", None),
+            ("s\u{e9}rde", None),
+        ] {
+            let url = path.map(|path| format!("https://index.crates.io/{path}"));
+            assert_eq!(index_url(name), url, "{name}");
+        }
     }
 }

@@ -90,6 +90,10 @@ pub(crate) fn snapshot_gaps(cfg: &ProjectConfig, stats: &StatsSnapshot) -> Vec<G
             &row.fetched_at,
         )
     });
+    let dependencies = stats
+        .sustainability
+        .iter()
+        .filter_map(|row| gap("crates.io index".into(), row.status, &row.fetched_at));
     // Without a token nobody asks for the dashboard, so its last figures are no gap.
     let polled = cfg
         .antics
@@ -105,6 +109,7 @@ pub(crate) fn snapshot_gaps(cfg: &ProjectConfig, stats: &StatsSnapshot) -> Vec<G
         .chain(github)
         .chain(works)
         .chain(archives)
+        .chain(dependencies)
         .chain(antics)
         .collect()
 }

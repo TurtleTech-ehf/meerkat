@@ -504,9 +504,18 @@ fn main() -> Result<ExitCode> {
                     } else {
                         "n/a".into()
                     };
+                    let from_history = |count: u32| {
+                        if s.bus_factor == 0 {
+                            "n/a".into()
+                        } else {
+                            count.to_string()
+                        }
+                    };
                     println!(
-                        "Sustainability (CHAOSS): bus_factor={}, new_90d={}, new_365d={}, openssf={}, libyears={ly}",
-                        s.bus_factor, s.new_contributors_90d, s.new_contributors_365d, score
+                        "Sustainability (CHAOSS): bus_factor={}, new_90d={}, new_365d={}, openssf={score}, libyears={ly}",
+                        from_history(s.bus_factor),
+                        from_history(s.new_contributors_90d),
+                        from_history(s.new_contributors_365d),
                     );
                 }
                 if let Some(ref f) = snap.fairness {

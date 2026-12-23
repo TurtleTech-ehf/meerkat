@@ -346,6 +346,8 @@ pub struct SustainabilityMetrics {
     pub outdated_deps: u32,
     #[serde(default)]
     pub total_deps: u32,
+    /// Of the figures about the dependencies. The score has its own date, and the figures from the
+    /// history are measured in every run; without a complete history the bus factor is 0.
     #[serde(default)]
     pub status: CollectorStatus,
     #[serde(default)]
