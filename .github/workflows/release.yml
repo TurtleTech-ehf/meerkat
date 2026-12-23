@@ -70,10 +70,10 @@ jobs:
             os: ubuntu-24.04-arm
             capnp_install: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
           # Xcode builds for both architectures, and an arm64 runner is often
-          # not to be had. Homebrew has no package for this machine.
+          # not to be had.
           - target: aarch64-apple-darwin
             os: macos-26-intel
-            capnp_install: brew install --build-from-source capnp
+            capnp_install: bash scripts/install-capnp.sh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
