@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    # A landing branch is tested before it reaches develop.
+    branches: [main, develop, 'land/**']
   pull_request:
 
 permissions:
@@ -84,3 +85,25 @@ jobs:
           mkdir -p site-svelte/node_modules/@haozeke
           ln -sfn "$GITHUB_WORKSPACE/capnp-ts" site-svelte/node_modules/@haozeke/capnp
           cd site-svelte && bun test src/lib/capnpDecoder.test.ts
+
+  # A release carries a binary for macOS, and its workflow runs these tests there.
+  test-rust-macos:
+    runs-on: macos-26-intel
+    # The job takes ten minutes. A runner that stops answering ends here.
+    timeout-minutes: 25
+    steps:
+      # A test counts the commits of this repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - name: Install Cap'n Proto schema compiler
+        run: bash scripts/install-capnp.sh
+
+      - name: Run Rust test suite
+        run: cargo test --locked --no-fail-fast

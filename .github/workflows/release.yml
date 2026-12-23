@@ -69,29 +69,41 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             capnp_install: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+          # Xcode builds for both architectures, and an arm64 runner is often
+          # not to be had.
           - target: aarch64-apple-darwin
-            os: macos-latest
-            capnp_install: brew install capnp
+            os: macos-26-intel
+            capnp_install: bash scripts/install-capnp.sh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      # A test counts the commits of this repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - name: Install Cap'n Proto schema compiler
         run: ${{ matrix.capnp_install }}
       - name: Build and verify release binary + CycloneDX 1.6 SBOM
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          commit="${GITHUB_SHA}"
+          commit="$(git rev-parse HEAD)"
           rustc_ver="$(rustc --version)"
           cargo test --locked
           cargo build --release --locked --bin meerkat
+          built=target/release/meerkat
+          if [ "$(rustc -vV | sed -n 's/^host: //p')" != "${{ matrix.target }}" ]; then
+            # This runner cannot start the binary it builds here. Its own one
+            # answers for the version and writes the SBOM below.
+            cargo build --release --locked --bin meerkat --target "${{ matrix.target }}"
+            built="target/${{ matrix.target }}/release/meerkat"
+          fi
           got="$(target/release/meerkat --version)"
           case "${got}" in
             "meerkat ${version}"*) ;;
@@ -99,7 +111,7 @@ jobs:
           esac
           mkdir -p dist
           bin="dist/meerkat-${version}-${{ matrix.target }}"
-          install -m 0755 target/release/meerkat "${bin}"
+          install -m 0755 "${built}" "${bin}"
           target/release/meerkat export-sbom \
             --lockfile Cargo.lock \
             --binary "${bin}" \
