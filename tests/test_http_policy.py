@@ -11,9 +11,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from meerkat import __version__
 from meerkat import http as client
 from meerkat.collectors import collect_conda_forge, collect_pypi
-from meerkat.http import _PolicyRedirectHandler, fetch_json, post_json, validate_remote_url
+from meerkat.http import (
+    _PolicyRedirectHandler,
+    fetch_folded_json,
+    fetch_json,
+    post_json,
+    validate_remote_url,
+)
 
 
 class Probe:
@@ -109,6 +116,17 @@ def test_userinfo_never_reaches_the_network_or_the_log(capsys: pytest.CaptureFix
     warnings = capsys.readouterr().err
     assert warnings.count("userinfo is not allowed") == 2
     assert "hunter2" not in warnings
+
+
+def test_every_request_names_the_version_of_the_package() -> None:
+    with Probe() as probe:
+        probe.routes["/"] = (200, {}, b'{"items": [1]}')
+        assert fetch_json(probe.url("/"), timeout=2) == {"items": [1]}
+        assert fetch_folded_json(probe.url("/"), "items", sum, timeout=2) == {"items": 1}
+        assert post_json(probe.url("/"), {}, timeout=2) == {"items": [1]}
+    assert [method for method, _path, _headers, _body in probe.requests] == ["GET", "GET", "POST"]
+    for _method, _path, headers, _body in probe.requests:
+        assert headers["user-agent"].startswith(f"turtletech-meerkat/{__version__} ")
 
 
 def test_credentials_follow_redirects_only_within_their_origin() -> None:
