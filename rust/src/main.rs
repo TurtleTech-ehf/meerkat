@@ -439,13 +439,16 @@ fn main() -> Result<ExitCode> {
                 );
             }
             if let Some(ref g) = gh {
+                let history = if g.total_commits == 0 {
+                    "no complete history, ".into()
+                } else {
+                    format!(
+                        "{} commits ({} in 90d), {} authors, {} tags (latest {}), ",
+                        g.total_commits, g.commits_90d, g.author_count, g.tag_count, g.latest_tag
+                    )
+                };
                 println!(
-                    "Git health: {} commits ({} in 90d), {} authors, {} tags (latest {}), {} CI workflow(s){}",
-                    g.total_commits,
-                    g.commits_90d,
-                    g.author_count,
-                    g.tag_count,
-                    g.latest_tag,
+                    "Git health: {history}{} CI workflow(s){}",
                     g.workflow_count,
                     if g.license.is_empty() {
                         String::new()
@@ -501,9 +504,18 @@ fn main() -> Result<ExitCode> {
                     } else {
                         "n/a".into()
                     };
+                    let from_history = |count: u32| {
+                        if s.bus_factor == 0 {
+                            "n/a".into()
+                        } else {
+                            count.to_string()
+                        }
+                    };
                     println!(
-                        "Sustainability (CHAOSS): bus_factor={}, new_90d={}, new_365d={}, openssf={}, libyears={ly}",
-                        s.bus_factor, s.new_contributors_90d, s.new_contributors_365d, score
+                        "Sustainability (CHAOSS): bus_factor={}, new_90d={}, new_365d={}, openssf={score}, libyears={ly}",
+                        from_history(s.bus_factor),
+                        from_history(s.new_contributors_90d),
+                        from_history(s.new_contributors_365d),
                     );
                 }
                 if let Some(ref f) = snap.fairness {

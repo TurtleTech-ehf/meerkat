@@ -324,15 +324,22 @@ fn render_codebase_org(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> S
         ));
     }
     if let Some(g) = gh {
+        let history = if g.total_commits == 0 {
+            String::new()
+        } else {
+            format!(
+                "*{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest {}), ",
+                format_commas(g.total_commits),
+                format_commas(g.commits_90d as u64),
+                format_commas(g.commits_365d as u64),
+                g.author_count,
+                g.tag_count,
+                Markup::Org.code(&g.latest_tag),
+            )
+        };
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: *{}* commits ({} in the last 90d, {} in 365d), *{}* authors, *{}* tags (latest {}), *{}* CI workflow(s){}.",
-            format_commas(g.total_commits),
-            format_commas(g.commits_90d as u64),
-            format_commas(g.commits_365d as u64),
-            g.author_count,
-            g.tag_count,
-            Markup::Org.code(&g.latest_tag),
+            "Repository health: {history}*{}* CI workflow(s){}.",
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()
@@ -373,15 +380,22 @@ fn render_codebase_md(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> St
         ));
     }
     if let Some(g) = gh {
+        let history = if g.total_commits == 0 {
+            String::new()
+        } else {
+            format!(
+                "**{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest {}), ",
+                format_commas(g.total_commits),
+                format_commas(g.commits_90d as u64),
+                format_commas(g.commits_365d as u64),
+                g.author_count,
+                g.tag_count,
+                Markup::Markdown.code(&g.latest_tag),
+            )
+        };
         lines.push(String::new());
         lines.push(format!(
-            "Repository health: **{}** commits ({} in 90d, {} in 365d), **{}** authors, **{}** tags (latest {}), **{}** CI workflow(s){}.",
-            format_commas(g.total_commits),
-            format_commas(g.commits_90d as u64),
-            format_commas(g.commits_365d as u64),
-            g.author_count,
-            g.tag_count,
-            Markup::Markdown.code(&g.latest_tag),
+            "Repository health: {history}**{}** CI workflow(s){}.",
             g.workflow_count,
             if g.license.is_empty() {
                 String::new()
@@ -391,6 +405,33 @@ fn render_codebase_md(cb: &CodebaseMetrics, gh: Option<&GitHealthMetrics>) -> St
         ));
     }
     lines.join("\n")
+}
+
+/// The rows about the history and the dependencies, which both page formats write alike.
+fn sustainability_rows(s: &SustainabilityMetrics) -> Vec<String> {
+    let (bus_factor, contributors) = if s.bus_factor == 0 {
+        ("n/a".into(), "n/a".into())
+    } else {
+        (
+            s.bus_factor.to_string(),
+            format!("{} / {}", s.new_contributors_90d, s.new_contributors_365d),
+        )
+    };
+    let mut rows = vec![
+        format!("| CHAOSS Bus Factor (50% commit share) | {bus_factor} | Local git log |"),
+        format!("| New Contributors (90d / 365d) | {contributors} | Local git log |"),
+    ];
+    if s.total_deps > 0 {
+        let age = format!(
+            "{:.2} libyears ({}/{} outdated)",
+            s.libyears, s.outdated_deps, s.total_deps
+        );
+        rows.push(format!(
+            "| Dependency Freshness (Libyears) | {} | Cargo.lock + crates.io index |",
+            shown(s.status, &s.fetched_at, age)
+        ));
+    }
+    rows
 }
 
 fn render_sustainability_fair_org(
@@ -405,26 +446,13 @@ fn render_sustainability_fair_org(
             String::new(),
             "| Metric | Value | Source |".into(),
             "|--------+-------+--------|".into(),
-            format!(
-                "| CHAOSS Bus Factor (50% commit share) | {} | Local git log |",
-                s.bus_factor
-            ),
-            format!(
-                "| New Contributors (90d / 365d) | {} / {} | Local git log |",
-                s.new_contributors_90d, s.new_contributors_365d
-            ),
         ]);
+        lines.extend(sustainability_rows(s));
         if s.openssf_score >= 0.0 {
             lines.push(format!(
                 "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
                 s.openssf_score,
                 Markup::Org.text(&s.openssf_date)
-            ));
-        }
-        if s.total_deps > 0 {
-            lines.push(format!(
-                "| Dependency Freshness (Libyears) | {:.2} libyears ({}/{} outdated) | Cargo.lock + ecosyste.ms |",
-                s.libyears, s.outdated_deps, s.total_deps
             ));
         }
         if let Some(g) = gh
@@ -471,26 +499,13 @@ fn render_sustainability_fair_md(
             String::new(),
             "| Metric | Value | Source |".into(),
             "|---|---|---|".into(),
-            format!(
-                "| CHAOSS Bus Factor (50% commit share) | {} | Local git log |",
-                s.bus_factor
-            ),
-            format!(
-                "| New Contributors (90d / 365d) | {} / {} | Local git log |",
-                s.new_contributors_90d, s.new_contributors_365d
-            ),
         ]);
+        lines.extend(sustainability_rows(s));
         if s.openssf_score >= 0.0 {
             lines.push(format!(
                 "| OpenSSF Scorecard | {:.1} / 10 ({}) | api.securityscorecards.dev |",
                 s.openssf_score,
                 Markup::Markdown.text(&s.openssf_date)
-            ));
-        }
-        if s.total_deps > 0 {
-            lines.push(format!(
-                "| Dependency Freshness (Libyears) | {:.2} libyears ({}/{} outdated) | Cargo.lock + ecosyste.ms |",
-                s.libyears, s.outdated_deps, s.total_deps
             ));
         }
         if let Some(g) = gh
@@ -1490,6 +1505,74 @@ mod tests {
                     r"| R \| *Bioc* |  |  | n/a | by us \| *all* |",
                     r"| Paper \| *2026* | [doi:10.1000/a\_b(1)&lt;c&gt;\]\]](https://doi.org/10.1000/a_b%281%29%3Cc%3E%5D%5D) | 0 (Crossref) / 0 (OpenAlex) | paper |",
                     r"| Archive | [doi:10.5281/zenodo.1](https://doi.org/10.5281/zenodo.1) | 0 unique downloads | 0 unique views (all \| any) |",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_figure_that_was_not_measured_is_not_shown_as_zero() {
+        let page = |format: &str, sustainability: SustainabilityMetrics, commits: u64| {
+            let stats = StatsSnapshot {
+                codebase: Some(CodebaseMetrics::default()),
+                git_health: Some(GitHealthMetrics {
+                    total_commits: commits,
+                    author_count: 3,
+                    latest_tag: "v1.0.0".into(),
+                    tag_count: 4,
+                    workflow_count: 2,
+                    ..Default::default()
+                }),
+                sustainability: Some(sustainability),
+                ..Default::default()
+            };
+            render_project_page(&project(format), &stats)
+        };
+        let nothing = SustainabilityMetrics {
+            openssf_score: -1.0,
+            libyears: -1.0,
+            total_deps: 11,
+            status: CollectorStatus::Error,
+            ..Default::default()
+        };
+        let kept = SustainabilityMetrics {
+            bus_factor: 1,
+            new_contributors_365d: 2,
+            libyears: 0.34,
+            outdated_deps: 1,
+            total_deps: 11,
+            status: CollectorStatus::Cached,
+            fetched_at: "2026-12-08T06:00:00Z".into(),
+            ..Default::default()
+        };
+        for (format, health, whole_health) in [
+            (
+                "org",
+                "Repository health: *2* CI workflow(s).",
+                "Repository health: *120* commits (0 in the last 90d, 0 in 365d), *3* authors, *4* tags (latest =v1.0.0=), *2* CI workflow(s).",
+            ),
+            (
+                "myst",
+                "Repository health: **2** CI workflow(s).",
+                "Repository health: **120** commits (0 in 90d, 0 in 365d), **3** authors, **4** tags (latest `v1.0.0`), **2** CI workflow(s).",
+            ),
+        ] {
+            assert_lines(
+                &page(format, nothing.clone(), 0),
+                &[
+                    health,
+                    "| CHAOSS Bus Factor (50% commit share) | n/a | Local git log |",
+                    "| New Contributors (90d / 365d) | n/a | Local git log |",
+                    "| Dependency Freshness (Libyears) | n/a | Cargo.lock + crates.io index |",
+                ],
+            );
+            assert_lines(
+                &page(format, kept.clone(), 120),
+                &[
+                    whole_health,
+                    "| CHAOSS Bus Factor (50% commit share) | 1 | Local git log |",
+                    "| New Contributors (90d / 365d) | 0 / 2 | Local git log |",
+                    "| Dependency Freshness (Libyears) | 0.34 libyears (1/11 outdated) (as of 2026-12-08) | Cargo.lock + crates.io index |",
                 ],
             );
         }

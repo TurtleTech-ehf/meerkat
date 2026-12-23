@@ -69,3 +69,7 @@ commits nothing, so the job has to commit or deploy them afterwards.
 An incomplete run gives a warning there and sets the output ``complete`` to
 ``false``, so that a later step can still commit the files. Set the input
 ``fail-on-incomplete`` to ``true`` to make it an error.
+
+The Rust program also reads the Git history. In a shallow clone, which
+``actions/checkout`` makes by default, it leaves out the figures about commits,
+authors and tags. With ``fetch-depth: 0`` in that step they are there.

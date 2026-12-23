@@ -14,8 +14,11 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
+from meerkat import __version__
+
 DEFAULT_USER_AGENT = (
-    "turtletech-meerkat/0.4 (+https://meerkat.turtletech.us) (+https://github.com/TurtleTech-ehf/meerkat)"
+    f"turtletech-meerkat/{__version__} (+https://meerkat.turtletech.us)"
+    " (+https://github.com/TurtleTech-ehf/meerkat)"
 )
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024

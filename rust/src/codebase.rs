@@ -102,6 +102,15 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// One line in `format` for every commit, or `None` when the checkout does not hold all of them. A
+/// shallow clone has only the last ones, and counting those makes a project look new.
+pub(crate) fn full_history(root_dir: &Path, format: &str) -> Option<String> {
+    if git_output(root_dir, &["rev-parse", "--is-shallow-repository"])? == "true" {
+        return None;
+    }
+    git_output(root_dir, &["log", &format!("--format={format}")])
+}
+
 /// The start of a license file in lowercase, with every run of white space as one space. A checkout
 /// can keep anything under that name, so a device or pipe is skipped and a long file is not read
 /// whole.
@@ -293,13 +302,13 @@ pub fn parse_git_log_stats(log_output: &str, now_ts: i64) -> (u64, u32, u32, u32
 pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
     let now_ts = Utc::now().timestamp();
     let (log_opt, tags_raw) = rayon::join(
-        || git_output(root_dir, &["log", "--format=%ct\t%cI\t%ae"]),
+        || full_history(root_dir, "%ct\t%cI\t%ae"),
         || git_output(root_dir, &["tag", "--sort=-creatordate"]).unwrap_or_default(),
     );
     let log_raw = match log_opt {
         Some(s) => s,
         None => {
-            // Only fall back to rev-parse when `git log` fails (non-repo vs. empty unborn repo).
+            // No repository at all, or one whose commits cannot be counted.
             let inside = git_output(root_dir, &["rev-parse", "--is-inside-work-tree"])?;
             if inside != "true" {
                 return None;
@@ -341,6 +350,45 @@ pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// Run Git without the settings of the account, and return what it prints.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.org"])
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_shallow_clone_shows_no_history() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        let tree = git(root, &["write-tree"]);
+        let first = git(root, &["commit-tree", "-m", "first", &tree]);
+        let last = git(root, &["commit-tree", "-m", "last", "-p", &first, &tree]);
+        git(root, &["update-ref", "HEAD", &last]);
+        fs::write(root.join("LICENSE"), "MIT License").unwrap();
+
+        let whole = collect_git_health(root).unwrap();
+        assert_eq!((whole.total_commits, whole.author_count), (2, 1));
+        assert_eq!(full_history(root, "%ae").unwrap().lines().count(), 2);
+
+        // What `git clone --depth 1` leaves: the last commit, and a note that its parent is missing.
+        fs::write(root.join(".git/shallow"), format!("{last}\n")).unwrap();
+        assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), "1");
+        assert_eq!(full_history(root, "%ae"), None);
+        let part = collect_git_health(root).unwrap();
+        assert_eq!((part.total_commits, part.author_count), (0, 0));
+        assert_eq!(part.license, "MIT");
+    }
 
     #[test]
     fn a_license_is_recognised_from_its_start_alone() {
