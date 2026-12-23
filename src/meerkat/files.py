@@ -21,6 +21,9 @@ def inside(root: Path, configured: Path) -> Path:
     """
     if configured.is_absolute() or ".." in configured.parts:
         raise ValueError(f"{configured} is not a relative path below the directory of the manifest")
+    if not configured.name:
+        # This is the directory itself, and a temporary file would land next to it.
+        raise ValueError(f"{str(configured)!r} names no file")
     joined = root / configured
     if not joined.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"{configured} leads outside {root}")

@@ -17,6 +17,10 @@ pub(crate) fn inside(root: &Path, configured: &Path) -> Result<PathBuf> {
             configured.display()
         );
     }
+    // Without a name this is the directory itself, and a temporary file would land next to it.
+    if configured.file_name().is_none() {
+        bail!("{:?} names no file", configured.display().to_string());
+    }
     let real_root = root
         .canonicalize()
         .with_context(|| format!("resolving {}", root.display()))?;
@@ -47,6 +51,10 @@ mod tests {
         for path in ["/etc/passwd", "../private.toml", "docs/../../private.toml"] {
             let err = inside(&root, Path::new(path)).unwrap_err().to_string();
             assert!(err.contains("not a relative path"), "{path}: {err}");
+        }
+        for path in ["", ".", "./"] {
+            let err = inside(&root, Path::new(path)).unwrap_err().to_string();
+            assert!(err.contains("names no file"), "{path}: {err}");
         }
     }
 
