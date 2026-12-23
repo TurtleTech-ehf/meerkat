@@ -315,6 +315,15 @@ fn main() -> Result<ExitCode> {
                 }
                 None => None,
             };
+            // A report can move with its site, whose address the manifest names
+            let named = cfg.projects.iter().flat_map(|project| {
+                [
+                    &project.stats_json_url,
+                    &project.stats_capnp_url,
+                    &project.docs_url,
+                ]
+            });
+            let fetcher = fetcher.allow_redirects_to(named.map(String::as_str));
             let updated = update_rollup(&cfg, &fetcher, None, lmap.as_ref())?;
             let rollup = &updated.document;
             let upstream_part = rollup

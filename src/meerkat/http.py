@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 DEFAULT_USER_AGENT = (
@@ -85,6 +85,33 @@ def _origin(url: str) -> tuple[str, str | None, int]:
     return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
 
 
+# Hosts that a redirect may lead to from everywhere.
+_REDIRECT_HOSTS: set[str] = set()
+
+
+def allow_redirects_to(urls: Iterable[str]) -> None:
+    """Also follow redirects to the hosts of ``urls``, such as those a manifest names."""
+    for url in urls:
+        try:
+            host = urllib.parse.urlsplit(validate_remote_url(url)).hostname
+        except ValueError:
+            continue
+        if host:
+            _REDIRECT_HOSTS.add(host)
+
+
+def _may_follow(current: str, target: str) -> bool:
+    """Whether a redirect stays within one site, or leads to a host that the manifest names."""
+    source, host = (urllib.parse.urlsplit(url).hostname or "" for url in (current, target))
+    return (
+        source == host
+        or source.endswith(f".{host}")
+        or host.endswith(f".{source}")
+        or (_is_loopback(current) and _is_loopback(target))
+        or host in _REDIRECT_HOSTS
+    )
+
+
 class _PolicyRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Hold every redirect hop to the URL policy and keep credentials on their origin."""
 
@@ -96,6 +123,12 @@ class _PolicyRedirectHandler(urllib.request.HTTPRedirectHandler):
         validate_remote_url(newurl)
         if _is_loopback(newurl) and not _is_loopback(req.full_url):
             raise ValueError("Blocked redirect from a public host to a loopback address")
+        if not _may_follow(req.full_url, newurl):
+            hosts = [urllib.parse.urlsplit(url).hostname for url in (req.full_url, newurl)]
+            raise ValueError(
+                f"Blocked redirect from {hosts[0]} to {hosts[1]}: "
+                "name the final address in the manifest"
+            )
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is None:
             return None

@@ -5,6 +5,7 @@
 //! - One URL policy for the first request and for every redirect hop: HTTPS only, plaintext
 //!   `http://` for loopback, no userinfo, no control characters.
 //! - A redirect never moves a request from a public host onto a loopback service.
+//! - A redirect is followed within one site, or to a host that the manifest names.
 //! - Bearer tokens stay on the origin they were given for (never leaks `GITHUB_TOKEN`).
 //! - Hard 16 MiB response body cap (`MAX_RESPONSE_BYTES`) against memory exhaustion. A document
 //!   that is longer is read while it arrives and never held as a whole (`read_json`).
@@ -14,7 +15,7 @@
 
 use crate::standards::sha256_hex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read};
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -176,6 +177,17 @@ fn next_hop(current: &Uri, location: &str) -> Option<Uri> {
     (is_loopback(current) || !is_loopback(&next)).then_some(next)
 }
 
+/// Whether two hosts are the same, or one lies below the other, as `www.example.org` below
+/// `example.org`.
+fn same_site(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    let below = |host: &str, site: &str| {
+        host.strip_suffix(site)
+            .is_some_and(|head| head.ends_with('.'))
+    };
+    a == b || below(&a, &b) || below(&b, &a)
+}
+
 pub trait HttpFetcher: Sync {
     fn get_json(&self, url: &str, auth_bearer: Option<&str>) -> Option<Value>;
     fn get_bytes(&self, url: &str, auth_bearer: Option<&str>) -> Option<Vec<u8>>;
@@ -204,6 +216,8 @@ type ResponseCache = Arc<RwLock<HashMap<CacheKey, Option<Vec<u8>>>>>;
 pub struct UreqFetcher {
     agent: ureq::Agent,
     cache: ResponseCache,
+    /// Hosts that a redirect may lead to from everywhere.
+    redirect_hosts: HashSet<String>,
 }
 
 impl std::fmt::Debug for UreqFetcher {
@@ -230,7 +244,33 @@ impl UreqFetcher {
         Self {
             agent: ureq::Agent::new_with_config(cfg),
             cache: Arc::new(RwLock::new(HashMap::new())),
+            redirect_hosts: HashSet::new(),
         }
+    }
+
+    /// Also follow redirects to the hosts of `urls`, such as those a manifest names.
+    pub fn allow_redirects_to<'a>(mut self, urls: impl IntoIterator<Item = &'a str>) -> Self {
+        let hosts = urls.into_iter().filter_map(|url| {
+            let uri = parse_remote_url(url).ok()?;
+            uri.host().map(str::to_ascii_lowercase)
+        });
+        self.redirect_hosts.extend(hosts);
+        self
+    }
+
+    /// The URL a redirect leads to, or `None` when it is not followed.
+    fn follow(&self, current: &Uri, location: &str) -> Option<Uri> {
+        let next = next_hop(current, location)?;
+        let (from, to) = (current.host()?, next.host()?);
+        let allowed = same_site(from, to)
+            || (is_loopback(current) && is_loopback(&next))
+            || self.redirect_hosts.contains(&to.to_ascii_lowercase());
+        if !allowed {
+            eprintln!(
+                "[warn] a redirect from {from} to {to} is not followed: name the final address in the manifest"
+            );
+        }
+        allowed.then_some(next)
     }
 
     /// Number of entries currently memoized in the per-run response cache.
@@ -327,7 +367,8 @@ impl UreqFetcher {
                 // Replaying a payload would hand it to a host the caller never named.
                 307 | 308 if payload.is_some() => return FetchOutcome::PermanentMiss,
                 301..=303 | 307 | 308 => {
-                    let Some(next) = header("location").and_then(|loc| next_hop(&url, loc)) else {
+                    let Some(next) = header("location").and_then(|loc| self.follow(&url, loc))
+                    else {
                         return FetchOutcome::PermanentMiss;
                     };
                     if !same_origin(&url, &next) {
@@ -657,6 +698,38 @@ mod tests {
         assert!(next_hop(&local, "http://localhost:9000/").is_some());
         assert!(next_hop(&local, "http://169.254.169.254/latest/meta-data/").is_none());
         assert!(next_hop(&local, "//169.254.169.254/latest/meta-data/").is_none());
+    }
+
+    #[test]
+    fn a_redirect_stays_on_its_site_or_goes_where_the_manifest_points() {
+        let fetcher = UreqFetcher::with_timeout(2);
+        let follows = |fetcher: &UreqFetcher, from: &str, to: &str| {
+            fetcher
+                .follow(&parse_remote_url(from).unwrap(), to)
+                .is_some()
+        };
+        let docs = "https://acme.github.io/widgets/stats.json";
+        for (from, to) in [
+            (docs, "/widgets/latest/stats.json"),
+            ("https://example.org/a", "https://www.example.org/a"),
+            ("https://www.Example.org/a", "https://example.org/a"),
+        ] {
+            assert!(follows(&fetcher, from, to), "{from} {to}");
+        }
+        for (from, to) in [
+            (docs, "https://widgets.example/stats.json"),
+            ("https://example.org/a", "https://badexample.org/a"),
+            ("https://example.org/a", "https://169.254.169.254/latest"),
+            ("https://api.example.org/a", "https://cdn.example.org/a"),
+            ("http://127.0.0.1:8080/a", "https://example.org/a"),
+        ] {
+            assert!(!follows(&fetcher, from, to), "{from} {to}");
+        }
+
+        let named = fetcher.allow_redirects_to(["https://Widgets.example/docs", "", "not a url"]);
+        assert!(follows(&named, docs, "https://widgets.example/stats.json"));
+        assert!(!follows(&named, docs, "https://other.example/stats.json"));
+        assert!(!follows(&named, docs, "http://widgets.example/stats.json"));
     }
 
     #[test]

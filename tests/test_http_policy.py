@@ -169,6 +169,39 @@ def test_a_public_host_cannot_redirect_to_a_loopback_service() -> None:
     assert moved.headers == {}
 
 
+def test_a_redirect_stays_on_its_site_or_goes_where_the_manifest_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(client, "_REDIRECT_HOSTS", set())
+    handler = _PolicyRedirectHandler()
+
+    def follows(start: str, target: str) -> bool:
+        request = urllib.request.Request(start)
+        try:
+            handler.redirect_request(request, io.BytesIO(), 302, "Found", Message(), target)
+        except ValueError:
+            return False
+        return True
+
+    docs = "https://acme.github.io/widgets/stats.json"
+    assert follows(docs, "https://acme.github.io/widgets/latest/stats.json")
+    assert follows("https://example.org/a", "https://www.example.org/a")
+    assert follows("https://www.example.org/a", "https://Example.org/a")
+    for start, target in (
+        (docs, "https://widgets.example/stats.json"),
+        ("https://example.org/a", "https://badexample.org/a"),
+        ("https://example.org/a", "https://169.254.169.254/latest"),
+        ("https://api.example.org/a", "https://cdn.example.org/a"),
+        ("http://127.0.0.1:8080/a", "https://example.org/a"),
+    ):
+        assert not follows(start, target), (start, target)
+
+    client.allow_redirects_to(["https://Widgets.example/docs", "", "not a url"])
+    assert follows(docs, "https://widgets.example/stats.json")
+    assert not follows(docs, "https://other.example/stats.json")
+    assert not follows(docs, "http://widgets.example/stats.json")
+
+
 def test_a_redirect_is_followed_without_reading_its_body() -> None:
     with Probe() as gate:
         endless = {"Location": "/stats.json", "Content-Length": str(1 << 40)}

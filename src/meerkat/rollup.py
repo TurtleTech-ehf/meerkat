@@ -20,7 +20,7 @@ from meerkat.contributions import (
 )
 from meerkat.coverage import Gaps
 from meerkat.files import atomic_write_text, drop_outdated_names, read_json_object
-from meerkat.http import JsonFetcher, fetch_json
+from meerkat.http import JsonFetcher, allow_redirects_to, fetch_json
 from meerkat.render import render_rollup_page
 from meerkat.svg import has_figures, render_contributions_svg, render_rollup_svg
 
@@ -230,6 +230,8 @@ def run_rollup(
     gaps: Gaps | None = None,
 ) -> dict[str, Any]:
     gaps = Gaps() if gaps is None else gaps
+    # A report can move with its site, whose address the manifest names
+    allow_redirects_to(url for p in cfg.projects for url in (p.stats_json_url, p.docs_url))
     now = now_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     json_abs = cfg.root_dir / cfg.json_path
 
