@@ -88,7 +88,7 @@
       title: 'GitHub Actions step',
       lines: [
         { text: '# .github/workflows/update_stats.yml', type: 'comment' as const },
-        { text: '- uses: TurtleTech-ehf/meerkat@v1', type: 'cmd' as const },
+        { text: '- uses: TurtleTech-ehf/meerkat@v0.7.2', type: 'cmd' as const },
         { text: '  with:', type: 'flag' as const },
         { text: '    config: meerkat.toml', type: 'flag' as const },
       ],

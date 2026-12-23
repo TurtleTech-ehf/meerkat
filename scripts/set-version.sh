@@ -87,13 +87,12 @@ if pyproject.is_file():
         updated.append(str(pyproject))
 
 def update_text(rel: str, pattern: str) -> None:
-    """Put the version between the two groups of the first match."""
+    """Put the version between the two groups of every match."""
     path = Path(rel)
     text, count = re.subn(
         pattern,
         rf'\g<1>{version}\g<2>',
         path.read_text(encoding="utf-8"),
-        count=1,
         flags=re.MULTILINE,
     )
     if not count:
@@ -104,7 +103,10 @@ def update_text(rel: str, pattern: str) -> None:
 update_text("src/meerkat/__init__.py", r'^(__version__\s*=\s*")[^"]+(")')
 update_text("Cargo.lock", r'^(name = "meerkat-stats"\nversion = ")[^"]+(")')
 update_text("CITATION.cff", r'^(version:\s*")[^"]+(")')
-update_text("docs/source/quickstart.rst", r'(TurtleTech-ehf/meerkat\.git@v)\S+()')
+
+# The pages that tell people which release to install or to use as an action.
+for page in ("README.md", "docs/source/quickstart.rst", "site-svelte/src/routes/+page.svelte"):
+    update_text(page, r'(TurtleTech-ehf/meerkat(?:\.git)?@v)[0-9A-Za-z.+-]*[0-9A-Za-z]()')
 
 print(f"Updated version to {version} in: {', '.join(updated)}")
 PY
