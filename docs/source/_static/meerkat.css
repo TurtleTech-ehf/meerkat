@@ -20,6 +20,13 @@ html.dark[data-accent-color="jade"] {
 .yue {
   --yue-c-code-text: var(--sy-c-link);
   --yue-c-ol-marker: var(--sy-c-light);
+  --code-block-highlight: var(--accent-a2);
+  --sig-name: var(--sy-c-link);
+  --sig-typehint: var(--sy-c-light);
+}
+
+.yue .admonition p.admonition-title {
+  color: var(--sy-c-heading);
 }
 
 /* The theme fades these two to half strength, too faint to read. */

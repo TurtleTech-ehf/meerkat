@@ -24,6 +24,11 @@ DOCS_THEME = {
         "--gray-9": "#8d8d8d",
         "--yue-c-ol-marker": "var(--gray-9)",
         "--syntax-light-comment-special": "#6e7781",
+        "--accent-a2": "#00a3460b",
+        "--accent-a3": "#00ae4819",
+        "--code-block-highlight": "var(--accent-a3)",
+        "--sig-name": "#26997b",
+        "--sig-typehint": "#3e63dd",
         "surface": "#00000006",
         "code": "#00a3460b",
         "header": "#ffffffcc",
@@ -33,10 +38,25 @@ DOCS_THEME = {
         "--gray-9": "#6e6e6e",
         "--yue-c-ol-marker": "var(--gray-9)",
         "--syntax-dark-comment": "#8b949e",
+        "--accent-a2": "#27fba60c",
+        "--accent-a3": "#02f99920",
+        "--code-block-highlight": "var(--accent-a3)",
+        "--sig-name": "#27b08b",
+        "--sig-typehint": "#3e63dd",
         "surface": "#ffffff09",
         "code": "#27fba60c",
         "header": "#212328cc",
     },
+}
+# Title colour and strip behind it, for the notices whose title is hardest to read.
+LIGHT_NOTICES = {
+    "warning": ("#cc4e00", "#ffe8c6"),
+    "note": ("#0b73cd", "#dceffc"),
+    "tip": ("#1d8254", "#dcf2e1"),
+    "hint": ("#0d7c97", "#d2f2f4"),
+    "caution": ("#ab6400", "#fef3b0"),
+    "error": ("#ce272c", "#fee3e3"),
+    "attention": ("#cb1a61", "#fee1e9"),
 }
 Color = tuple[float, float, float, float]
 
@@ -118,8 +138,12 @@ def test_docs_text_colours_are_readable(mode):
     for name in ("--sy-c-text", "--sy-c-heading", "--sy-c-light", "--sy-c-link", "--sy-c-link-hover"):
         low[name] = contrast(color(tokens[name], tokens), page)
     low["list numbers"] = contrast(color(tokens["--yue-c-ol-marker"], tokens), page)
+    for name in ("--sig-name", "--sig-typehint"):
+        low[name] = contrast(color(tokens[name], tokens), page)
+    marked = over(color(tokens["--code-block-highlight"], tokens), code)
     for name in (n for n in tokens if n.startswith("--syntax-")):
         low[name] = contrast(color(tokens[name], tokens), code)
+        low[name, "marked line"] = contrast(color(tokens[name], tokens), marked)
     assert {k: round(v, 2) for k, v in low.items() if v < MINIMUM} == {}
 
 
@@ -141,3 +165,12 @@ def test_docs_heading_links_are_readable(mode):
     page = color("var(--sy-c-background)", tokens)
     opacity = float(last_declared(css, "a.headerlink", "opacity", "0.5"))
     assert contrast(over(color("var(--sy-c-light)", tokens), page, opacity), page) >= MINIMUM
+
+
+@pytest.mark.parametrize("notice", LIGHT_NOTICES)
+def test_docs_notice_titles_are_readable(notice):
+    tokens = docs_tokens("light")
+    title, strip = LIGHT_NOTICES[notice]
+    css = DOCS_CSS.read_text(encoding="utf-8")
+    title = last_declared(css, "p.admonition-title", "color", title)
+    assert contrast(color(title, tokens), color(strip, tokens)) >= MINIMUM
