@@ -344,8 +344,7 @@ def test_registry_same_as_urls(tmp_path: Path) -> None:
         "https://github.com/example/demokit",
     ]
     live = registry_same_as_from_meerkat_toml(_REPO / "meerkat.toml")
-    assert "https://pypi.org/project/meerkat-stats/" in live
-    assert "https://github.com/TurtleTech-ehf/meerkat" in live
+    assert live == ["https://github.com/TurtleTech-ehf/meerkat"]
 
 
 def test_jsonld_graph_types_author_and_xss() -> None:
