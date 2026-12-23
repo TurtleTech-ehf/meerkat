@@ -65,7 +65,7 @@ page = "docs/orgmode/stats.org"
 Add this step to a job in `.github/workflows/update_stats.yml`. It writes the files named under `[output]` into the checkout and commits nothing, so the job has to commit or deploy them afterwards.
 
 ```yaml
-- uses: TurtleTech-ehf/meerkat@v0.7.2
+- uses: TurtleTech-ehf/meerkat@v0.7.3
   with:
     config: meerkat.toml
   env:
