@@ -132,6 +132,10 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
                  (if cell (remq 'bottom (funcall borders cell info)) '(top bottom)))))
       (funcall write row contents info))))
 
+(defun meerkat-no-contents (options _backend)
+  "OPTIONS of a page without a list of its headings, which the theme shows beside the page."
+  (plist-put options :with-toc nil))
+
 (defun meerkat-resolve (tree _backend _info)
   "TREE with the texts that Org 9.7 reads only when asked for."
   (when (fboundp 'org-element-properties-resolve)
@@ -188,6 +192,7 @@ The keywords above a block, such as its caption, belong to the picture then."
     (advice-add 'org-rst-math-block :around #'meerkat-raised-text)
     (advice-add 'org-rst-table-row :around #'meerkat-table-row)
     (add-to-list 'org-export-before-processing-functions #'meerkat-draw)
+    (add-to-list 'org-export-filter-options-functions #'meerkat-no-contents)
     (add-to-list 'org-export-filter-parse-tree-functions #'meerkat-resolve)
     (add-to-list 'org-export-filter-final-output-functions #'meerkat-page)
     (message "Org %s" (org-version))

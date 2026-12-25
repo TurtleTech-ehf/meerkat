@@ -322,6 +322,16 @@ def test_a_citation_names_the_entries_of_the_bibliography(tmp_path: Path) -> Non
 
 
 @needs_emacs
+def test_a_page_has_no_list_of_its_headings(tmp_path: Path) -> None:
+    (tmp_path / "org").mkdir()
+    page = "#+title: Rings\n#+options: toc:2\n\n* One\n** Two\n"
+    (tmp_path / "org/rings.org").write_text(page, encoding="utf-8")
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/rings.rst").read_text(encoding="utf-8")
+    assert "contents::" not in text and "One\n" in text and "Two\n" in text
+
+
+@needs_emacs
 def test_a_dot_block_becomes_a_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dot = tmp_path / "bin/dot"
     dot.parent.mkdir()
