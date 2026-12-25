@@ -12,7 +12,8 @@ use meerkat::cite_codegen::{
 };
 use meerkat::codebase::{collect_git_health, detect_license, scan_codebase};
 use meerkat::config::{
-    load_citations_config, load_contributions_config, load_project_config, load_rollup_config,
+    SbomManifest, load_citations_config, load_contributions_config, load_project_config,
+    load_rollup_config, load_sbom_manifest,
 };
 use meerkat::contributions::update_contributions;
 use meerkat::coverage::Updated;
@@ -963,13 +964,12 @@ fn main() -> Result<ExitCode> {
             out,
         } => {
             let here = Path::new(".");
-            let project = if config.exists() {
-                Some(load_project_config(&config)?)
+            let manifest = if config.exists() {
+                load_sbom_manifest(&config)?
             } else {
-                None
+                SbomManifest::default()
             };
-            let named = project.as_ref().map(|project| project.sbom.clone());
-            let named = named.unwrap_or_default();
+            let named = manifest.files;
             let (found, found_dev) = Inventory::files_in(Path::new(""))?;
             let first = |lists: [Vec<PathBuf>; 3]| {
                 let mut lists = lists.into_iter();
@@ -979,16 +979,13 @@ fn main() -> Result<ExitCode> {
             let mut dev = first([dev_lockfile, named.dev_lockfiles, found_dev]);
             dev.retain(|file| !release.contains(file));
             let inventory = Inventory::read(&release, &dev)?;
-            let name = name.or_else(|| project.as_ref().map(|project| project.slug.clone()));
-            let name = name.with_context(|| {
+            let name = name.or(manifest.slug).with_context(|| {
                 format!(
-                    "{} is not there to name the project; give --name",
+                    "{} does not name the project; give --name",
                     config.display()
                 )
             })?;
-            let repo = repo
-                .or_else(|| project.map(|project| project.repo))
-                .unwrap_or_default();
+            let repo = repo.unwrap_or(manifest.repo);
             let (bin_name, bin_sha) = match binary {
                 Some(ref bp) => {
                     let bytes =
