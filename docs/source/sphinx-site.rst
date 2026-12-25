@@ -58,6 +58,21 @@ What each page gets
 * An error page that works at every address, ``llms.txt`` with the title, address and
   description of every page, and ``llms-full.txt`` with their sources.
 
+Pages of other generators
+-------------------------
+
+``cargo doc``, ``zig build docs`` and Doxygen write pages of their own. The table
+``meerkat_api_pages`` in ``conf.py`` brings them into the manual:
+
+.. code-block:: python
+
+   meerkat_api_pages = {"api": "target/doc"}
+
+``api`` is the folder in the site, and ``target/doc`` the folder in the repository that the other
+program has written before Sphinx runs. Each page gets the statistics script, the reader and the
+four badges. A folder without an ``index.html``, which is what ``cargo doc`` leaves, gets a
+start page that names every crate in it.
+
 Pages in Org
 ------------
 

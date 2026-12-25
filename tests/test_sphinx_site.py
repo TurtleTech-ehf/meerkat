@@ -162,6 +162,39 @@ def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> Non
     assert "Read with Snapper" in home
 
 
+_API = 'meerkat_api_pages = {"api": "target/doc"}\n'
+
+
+def test_the_pages_of_another_generator_get_the_foot_of_the_manual(build: Build) -> None:
+    redirect = '<head><meta http-equiv="refresh" content="0; url=run.html"></head><body></body>'
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit", ".. toctree::\n\n   stats"),
+            "docs/source/stats.rst": _page("Statistics"),
+            "target/doc/kit/index.html": "<html><head></head><body><main>Kit</main></body></html>",
+            "target/doc/kit/old.html": redirect,
+            "target/doc/kit/items.js": "</head></body>",
+        },
+        conf=_API,
+    )
+    assert site.warnings == ""
+    assert '<li><a href="kit/index.html">kit</a></li>' in site.text("api/index.html")
+    head, _, body = site.text("api/kit/index.html").partition("</head>")
+    assert 'data-token="abc123"' in head and "sembr.js" in head
+    assert 'href="../../_static/meerkat-services.css"' in head
+    assert re.search(r'Kit<footer>.*href="\.\./\.\./stats\.html".*</footer>\s*</main>', body, re.S)
+    assert 'src="../../_static/badges/antics-badge.svg"' in body
+    assert site.text("api/kit/old.html") == redirect
+    assert site.text("api/kit/items.js") == "</head></body>"
+
+
+def test_a_generator_that_has_not_run_is_named(build: Build) -> None:
+    with pytest.raises(ExtensionError, match="target/doc has to be written before the manual"):
+        build({"docs/source/index.rst": _page("Demo kit")}, conf=_API)
+
+
 needs_emacs = pytest.mark.skipif(shutil.which("emacs") is None, reason="Emacs is not installed")
 
 _ORG = """\

@@ -9,16 +9,22 @@ before Sphinx looks for its sources. A value that ``conf.py`` sets itself wins.
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
 import subprocess
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Callable, Iterator
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
 from docutils import nodes
+from sphinx.errors import ExtensionError
+from sphinx.util.osutil import relative_uri
 
 from meerkat import __version__
 from meerkat.sphinx_discoverability import (
+    antics_share_url_from_meerkat_toml,
     canonical_url,
     clip_description,
     ecosystem_nav_links,
@@ -26,6 +32,7 @@ from meerkat.sphinx_discoverability import (
     person_name,
     project_facts,
     read_manifest,
+    script_tags,
     source_candidates,
     user_set,
 )
@@ -82,6 +89,7 @@ _CITATION = (
     "reference/citing",
     "explanation/citation",
 )
+_REDIRECT = re.compile(r"""<meta\b[^>]*http-equiv=["']?refresh\b""", re.IGNORECASE)
 
 
 def setup(app: Any) -> dict[str, Any]:
@@ -89,6 +97,7 @@ def setup(app: Any) -> dict[str, Any]:
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
     app.add_config_value("meerkat_nav_links", [], "html")
+    app.add_config_value("meerkat_api_pages", {}, "html")
     app.connect("config-inited", _on_config_inited, priority=100)
     app.connect("builder-inited", _on_builder_inited)
     app.connect("doctree-resolved", _on_doctree_resolved)
@@ -96,6 +105,7 @@ def setup(app: Any) -> dict[str, Any]:
     app.connect("html-page-context", _on_page_context, priority=700)
     app.connect("build-finished", _on_build_finished)
     app.add_css_file("meerkat-site.css")
+    app.add_css_file("meerkat-services.css")
     return {"version": __version__, "parallel_read_safe": True, "parallel_write_safe": True}
 
 
@@ -203,6 +213,25 @@ def _on_collect_pages(app: Any) -> Iterator[tuple[str, dict[str, Any], str]]:
             "meta": {"layout": "404"},
         }
         yield "404", context, "page.html"
+    for folder, pages in _api_folders(app):
+        if not (pages / "index.html").is_file():
+            names = [page.parent.name for page in sorted(pages.glob("*/index.html"))]
+            entries = "".join(f'<li><a href="{name}/index.html">{name}</a></li>' for name in names)
+            context = {
+                "title": "API",
+                "body": f"<h1>API</h1>\n<ul>{entries}</ul>",
+                "meta": {"layout": "simple"},
+            }
+            yield f"{folder}/index", context, "page.html"
+
+
+def _api_folders(app: Any) -> Iterator[tuple[str, Path]]:
+    """The folders of the site that another generator fills, each with the folder it wrote."""
+    for folder, written in app.config.meerkat_api_pages.items():
+        pages = project_facts(app)[0] / written
+        if not pages.is_dir():
+            raise ExtensionError(f"meerkat_api_pages: {written} has to be written before the manual")
+        yield folder, pages
 
 
 def _on_page_context(
@@ -227,23 +256,29 @@ def _on_page_context(
     if "meerkat_head_tags" in context:
         context["metatags"] = context["meerkat_head_tags"] = context["metatags"] + icons
 
-    project = read_manifest(root / "meerkat.toml").get("project", {})
-    slug = str(project.get("slug") or options["source_repo"]).replace(".", "-")
+    context["meerkat_services"] = _services(app, context["pathto"], pagename)
+
+
+def _services(app: Any, pathto: Callable[..., str], pagename: str = "") -> list[dict[str, Any]]:
+    """The badges at the foot of a page, with the places that they lead to from there."""
+    manifest = project_facts(app)[0] / "meerkat.toml"
+    project = read_manifest(manifest).get("project", {})
+    slug = str(project.get("slug") or app.config.html_context["source_repo"]).replace(".", "-")
 
     def place(pages: tuple[str, ...], part: str) -> str:
         """The first of ``pages`` that the manual has, or else a part of the SciMap report."""
         for page in pages:
             if page in app.env.found_docs and page != pagename:
-                return context["pathto"](page)
+                return pathto(page)
         return slug and f"{_REPORTS}/{slug}#{part}"
 
     links = {
-        "antics": context.get("meerkat_antics_share_url"),
+        "antics": antics_share_url_from_meerkat_toml(manifest),
         "meerkat": place(_STATISTICS, "adoption"),
         "ookcite": place(_CITATION, "citation"),
         "snapper": "https://snapper.turtletech.us/community/",
     }
-    context["meerkat_services"] = [
+    return [
         {"url": links[badge], "badge": badge, "words": words, "width": width}
         for badge, words, width in _BADGES
         if links[badge]
@@ -255,11 +290,48 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
     if exception is not None or app.builder.name not in {"html", "dirhtml"}:
         return
     _write_texts(app)
+    _copy_api_pages(app)
     page = Path(app.outdir) / "404.html"
     text = page.read_text(encoding="utf-8")
     if app.config.html_baseurl and "<base " not in text:
         base = f'<head>\n  <base href="{canonical_url(app.config.html_baseurl, "index")}">'
         page.write_text(text.replace("<head>", base, 1), encoding="utf-8")
+
+
+def _copy_api_pages(app: Any) -> None:
+    """Copy what other generators wrote, and put the scripts and the foot of the manual on it."""
+    for folder, pages in _api_folders(app):
+        for here, _, names in os.walk(pages):
+            place = PurePosixPath(folder, Path(here).relative_to(pages).as_posix())
+            (Path(app.outdir) / place).mkdir(parents=True, exist_ok=True)
+            head, foot = _head_and_foot(app, f"{place}/")
+            for name in names:
+                copy = Path(app.outdir) / place / name
+                shutil.copyfile(Path(here, name), copy)
+                if copy.suffix == ".html":
+                    text = copy.read_text(encoding="utf-8")
+                    copy.write_text(_with_foot(text, head, foot), encoding="utf-8")
+
+
+def _head_and_foot(app: Any, folder: str) -> tuple[str, str]:
+    """What the pages of a folder of the site, which Sphinx did not write, get from the manual."""
+
+    def pathto(target: str, resource: int = 0) -> str:
+        return relative_uri(folder, target if resource else app.builder.get_target_uri(target))
+
+    style = f'<link rel="stylesheet" href="{pathto("_static/meerkat-services.css", 1)}">\n'
+    context = {"pathto": pathto, "meerkat_services": _services(app, pathto)}
+    foot = app.builder.templates.render("partials/meerkat-services.html", context)
+    return script_tags(app.config) + style, f"<footer>\n{foot}\n</footer>\n"
+
+
+def _with_foot(text: str, head: str, foot: str) -> str:
+    """``text`` with ``head`` in its head and ``foot`` below its content. A redirect stays."""
+    top, end_of_top, rest = text.partition("</head>")
+    content, end, last = rest.rpartition("</main>" if "</main>" in rest else "</body>")
+    if not end or _REDIRECT.search(top):
+        return text
+    return f"{top}{head}{end_of_top}{content}{foot}{end}{last}"
 
 
 def _write_texts(app: Any) -> None:

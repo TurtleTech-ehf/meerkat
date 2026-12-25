@@ -683,6 +683,25 @@ def _head_tag_key(tag: str) -> str:
     return key.lower()
 
 
+def script_tags(config: Any) -> str:
+    """The scripts of the statistics and of the reader, where ``conf.py`` has them on."""
+    tags = ""
+    if _antics_enabled(config):
+        tags += antics_head_tags(
+            host=str(getattr(config, "meerkat_antics_host", "") or _ANTICS_HOST),
+            token=str(getattr(config, "meerkat_antics_token", "") or ""),
+            errors=bool(getattr(config, "meerkat_antics_errors", True)),
+            outbound=bool(getattr(config, "meerkat_antics_outbound", True)),
+        )
+    if getattr(config, "meerkat_snapper_enable", False):
+        tags += snapper_head_tags(
+            src=str(getattr(config, "meerkat_snapper_src", "") or _SNAPPER_SRC),
+            default=str(getattr(config, "meerkat_snapper_default", "") or ""),
+            engine=str(getattr(config, "meerkat_snapper_engine", "") or ""),
+        )
+    return tags
+
+
 def _on_html_page_context(
     app: Any,
     pagename: str,
@@ -766,20 +785,7 @@ def _on_html_page_context(
         image_alt=image_alt,
         jsonld=jsonld,
     )
-    context["metatags"] = previous + block
-    if antics_on:
-        context["metatags"] += antics_head_tags(
-            host=str(getattr(config, "meerkat_antics_host", "") or _ANTICS_HOST),
-            token=str(getattr(config, "meerkat_antics_token", "") or ""),
-            errors=bool(getattr(config, "meerkat_antics_errors", True)),
-            outbound=bool(getattr(config, "meerkat_antics_outbound", True)),
-        )
-    if snapper_on:
-        context["metatags"] += snapper_head_tags(
-            src=str(getattr(config, "meerkat_snapper_src", "") or _SNAPPER_SRC),
-            default=str(getattr(config, "meerkat_snapper_default", "") or ""),
-            engine=str(getattr(config, "meerkat_snapper_engine", "") or ""),
-        )
+    context["metatags"] = previous + block + script_tags(config)
     context["meerkat_head_tags"] = context["metatags"]
     context["meerkat_antics_share_url"] = antics_share_url_from_meerkat_toml(facts[0] / "meerkat.toml")
     return None
