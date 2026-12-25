@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use meerkat, please cite it using the metadata from this file."
 type: software
 title: "meerkat"
-version: "0.10.0"
+version: "0.10.1"
 abstract: >-
   Zero-telemetry adoption statistics and method-aware runtime citations for open-source and
   scientific software.

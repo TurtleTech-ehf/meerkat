@@ -3,6 +3,14 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.10.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.10.0..v0.10.1) - 2026-12-25
+The Org exporter and changelog renderer in `meerkat.sphinx_site` handle percent tokens in source blocks and bare version brackets in headings without mangling output or triggering MyST cross-reference warnings.
+
+#### Bug Fixes
+- (**sphinx-site**) preserve percent tokens in Org source blocks and escape bare changelog version brackets - ([2583efb](https://github.com/TurtleTech-ehf/meerkat/commit/2583efbc48e30cc47556af82654573796c2fc2d4)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.10.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.9.0..v0.10.0) - 2026-12-25
 The Sphinx set-up `meerkat.sphinx_site` writes more of a manual by itself.
 
