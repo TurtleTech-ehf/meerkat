@@ -90,6 +90,7 @@ def setup(app: Any) -> dict[str, Any]:
     """Load the extensions of every site, and fill in what the project files say."""
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
+    app.add_config_value("meerkat_nav_links", [], "html")
     # Sphinx itself looks at the settings after this.
     app.connect("config-inited", _on_config_inited, priority=100)
     app.connect("builder-inited", _on_builder_inited)
@@ -147,7 +148,11 @@ def _on_config_inited(app: Any, config: Any) -> None:
         **_THEME,
         **(logos if all(logos.values()) else {}),
         "github_url": repository,
-        "nav_links": _navigation(source, config.html_baseurl),
+        "nav_links": [
+            *_parts(source),
+            *config.meerkat_nav_links,
+            ecosystem_nav_links(exclude={config.html_baseurl or ""}),
+        ],
         **config.html_theme_options,
     }
     config.html_context = {
@@ -159,14 +164,14 @@ def _on_config_inited(app: Any, config: Any) -> None:
     }
 
 
-def _navigation(source: Path, address: str) -> list[dict[str, Any]]:
+def _parts(source: Path) -> list[dict[str, Any]]:
     links: list[dict[str, Any]] = []
     for title, pages in _PARTS.items():
         for page in pages:
             if any((source / f"{page}{kind}").is_file() for kind in (".rst", ".md")):
                 links.append({"title": title, "url": page})
                 break
-    return [*links, ecosystem_nav_links(exclude={address or ""})]
+    return links
 
 
 def _on_builder_inited(app: Any) -> None:

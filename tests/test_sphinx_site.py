@@ -136,11 +136,14 @@ def test_conf_py_wins(build: Build) -> None:
         conf=(
             'html_title = "Another title"\nhtml_extra_path = ["llms.txt"]\n'
             'html_theme_options = {"accent_color": "gold"}\n'
+            'meerkat_nav_links = [{"title": "API", "url": "https://demo.example/api/"}]\n'
         ),
     )
     home = site.text("index.html")
     assert "<title>Another title</title>" in home
     assert 'data-accent-color="gold"' in home
+    assert re.search(r'<a href="https://demo\.example/api/">\s*<span>API</span>', home)
+    assert "Ecosystem" in home
     assert "Lost" in site.text("404.html")
     assert site.text("llms.txt") == "by hand"
 
