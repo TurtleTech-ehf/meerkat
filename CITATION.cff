@@ -3,6 +3,9 @@ message: "If you use meerkat, please cite it using the metadata from this file."
 type: software
 title: "meerkat"
 version: "0.7.4"
+abstract: >-
+  Zero-telemetry adoption statistics and method-aware runtime citations for open-source and
+  scientific software.
 license: "MIT"
 authors:
   - name: "TurtleTech ehf."

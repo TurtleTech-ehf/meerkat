@@ -27,6 +27,14 @@ Sections
   Optional explicit ``dois`` (``{ doi, label, own }``) and ``zenodo_records``
   (``{ record_id, label, note }``).
 
+``[antics]``
+  * ``site_token`` -- Token that the pages of the manual send with a visit. It stands in every
+    page and is not a secret. ``meerkat.sphinx_site`` reads it.
+  * ``mode``, ``share_token``, ``domain``, ``period`` and ``embed`` -- see :doc:`antics`.
+
+``[sbom]``
+  * ``lockfiles``, ``dev_lockfiles`` -- the files that :doc:`sbom` reads.
+
 ``[output]``
   * ``format`` -- ``org``, ``myst``, ``hugo``, or ``mkdocs``.
   * ``json``, ``svg``, ``svg_doc_path``, ``page`` -- Output paths relative to

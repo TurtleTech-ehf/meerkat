@@ -91,6 +91,14 @@ pub struct OutputConfig {
     pub sphinx_design: bool,
 }
 
+/// The files that a bill of materials is read from. An empty list stands for the files that
+/// `export-sbom` finds itself.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SbomConfig {
+    pub lockfiles: Vec<PathBuf>,
+    pub dev_lockfiles: Vec<PathBuf>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectConfig {
     pub name: String,
@@ -108,6 +116,7 @@ pub struct ProjectConfig {
     pub ecosystems: Vec<EcosystemNote>,
     pub antics: Option<AnticsConfig>,
     pub codebase: CodebaseConfig,
+    pub sbom: SbomConfig,
     pub output: OutputConfig,
     pub root_dir: PathBuf,
 }
@@ -423,6 +432,23 @@ fn check_outputs<'a>(
     Ok(())
 }
 
+/// The files that a list of the table `[sbom]` names, as paths from where the program runs.
+fn sbom_files(
+    table: &toml::Table,
+    key: &str,
+    manifest: &Path,
+    root: &Path,
+) -> Result<Vec<PathBuf>> {
+    let folder = manifest.parent().unwrap_or(Path::new(""));
+    let mut files = Vec::new();
+    for file in str_list(table, key)? {
+        inside(root, Path::new(&file))
+            .with_context(|| format!("{}: [sbom].{key}", manifest.display()))?;
+        files.push(folder.join(file));
+    }
+    Ok(files)
+}
+
 pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     if !path.exists() {
         bail!("config not found: {}", path.display());
@@ -471,6 +497,14 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     };
 
     let empty_table = toml::Table::new();
+    let bill = raw
+        .get("sbom")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty_table);
+    let sbom = SbomConfig {
+        lockfiles: sbom_files(bill, "lockfiles", path, &root_dir)?,
+        dev_lockfiles: sbom_files(bill, "dev_lockfiles", path, &root_dir)?,
+    };
     let reg = raw
         .get("registries")
         .and_then(|v| v.as_table())
@@ -805,6 +839,7 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
         ecosystems,
         antics,
         codebase,
+        sbom,
         output: OutputConfig {
             format,
             json_path,
@@ -1326,6 +1361,21 @@ mod tests {
     fn with_antics(dir: &Path, antics: &str) -> Result<ProjectConfig> {
         let text = format!("[project]\nname = \"Demo\"\n[antics]\n{antics}\n");
         load_project_config(&manifest(dir, &text))
+    }
+
+    #[test]
+    fn a_manifest_names_the_files_of_its_bill_of_materials() {
+        let dir = TempDir::new().unwrap();
+        let load = |lockfiles: &str| {
+            let text = format!("[project]\nname = \"Demo\"\n[sbom]\nlockfiles = [{lockfiles}]\n");
+            load_project_config(&manifest(dir.path(), &text))
+        };
+        let sbom = load("\"python/Cargo.lock\"").unwrap().sbom;
+        assert_eq!(sbom.lockfiles, [dir.path().join("python/Cargo.lock")]);
+        assert!(sbom.dev_lockfiles.is_empty());
+
+        let err = load("\"../Cargo.lock\"").unwrap_err();
+        assert!(format!("{err:#}").contains("[sbom].lockfiles"), "{err:#}");
     }
 
     #[test]

@@ -190,3 +190,24 @@ jobs:
           files: |
             dist/meerkat-*
             dist/SHA256SUMS
+
+  setup:
+    name: The setup action installs this release (${{ matrix.os }})
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: ./setup
+      - name: Write the SBOM of this repository
+        run: |
+          set -euo pipefail
+          meerkat --version | grep -F "meerkat ${TAG#v}"
+          meerkat export-sbom --out "$RUNNER_TEMP/meerkat.cdx.json"

@@ -6,7 +6,9 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "The build script of tokei 15 fills its table of languages with tera, which needs chrono. The program has no part of it." },
+]
 
 [licenses]
 version = 2

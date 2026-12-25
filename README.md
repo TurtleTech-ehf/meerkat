@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://meerkat.turtletech.us"><img src="branding/meerkat-badge.svg" alt="Tracked with Meerkat" /></a>
+  <a href="https://meerkat.turtletech.us"><img src="src/meerkat/sphinx_site/static/badges/meerkat-badge.svg" alt="Tracked with Meerkat" /></a>
 </p>
 
 **Meerkat** stands lookout over your open-source ecosystem -- aggregating public download counts, GitHub community metrics, scholarly citations, Zenodo downloads, and cookieless [Antics](https://antics.turtletech.us) documentation traffic without putting a single line of telemetry in your binaries or libraries.
@@ -62,19 +62,27 @@ svg_doc_path = "/_static/adoption_summary.svg"
 page = "docs/orgmode/stats.org"
 ```
 
-Add this step to a job in `.github/workflows/update_stats.yml`. It writes the files named under `[output]` into the checkout and commits nothing, so the job has to commit or deploy them afterwards.
+Save this as `.github/workflows/update_stats.yml`. Each week it refreshes the files named under `[output]` and commits them. With `pull-request: true` under `with:` it opens a pull request instead, for a main branch that takes no push.
 
 ```yaml
-- uses: TurtleTech-ehf/meerkat@v0.7.4
-  with:
-    config: meerkat.toml
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+name: statistics
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  statistics:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.7.4
 ```
 
-When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The action turns that into a warning and sets its output `complete` to `false`, so that a later step can still commit the files. Set `fail-on-incomplete: true` to make it an error.
+When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The workflow commits the files and fails after that, so that the gap is seen.
 
-The Rust program also reads the Git history. In a shallow clone, which `actions/checkout` makes by default, it leaves out the figures about commits, authors and tags. With `fetch-depth: 0` in that step they are there.
+Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.7.4`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
 
 ## Method-Aware Runtime Citations (`citations.toml`)
 
@@ -108,6 +116,20 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 - **[OokCite](https://ookcite.turtletech.us)** -- Instant DOI resolution, BibTeX formatting, and bibliography auditing.
 - **[Snapper](https://snapper.turtletech.us)** -- Format-aware semantic line breaks for clean academic git diffs.
 - **[Ridley](https://ridley.turtletech.us)** -- Local-first research paper library and PDF annotator.
+
+## Documentation sites
+
+`meerkat.sphinx_site` sets up a whole Sphinx manual from `CITATION.cff` and `meerkat.toml`: the theme, the navigation bar, links to the sources, the badges at the foot, an error page, `llms.txt`, and pages written in Org. `conf.py` keeps only what is special to the project.
+
+```python
+extensions = ["meerkat.sphinx_site"]
+```
+
+Install it with the extra `site`. Guide: [meerkat.turtletech.us/docs/sphinx-site.html](https://meerkat.turtletech.us/docs/sphinx-site.html).
+
+## Bills of materials
+
+`meerkat export-sbom` writes one CycloneDX 1.6 document from the lock files and manifests of Rust, Python, JavaScript, conda, Zig, Fortran, Julia and Meson projects. The action `TurtleTech-ehf/meerkat/setup` puts the program of a release on the `PATH` of a workflow. Guide: [meerkat.turtletech.us/docs/sbom.html](https://meerkat.turtletech.us/docs/sbom.html).
 
 ## Sphinx discoverability
 

@@ -54,9 +54,33 @@ they are from. A source that never answered shows ``n/a`` instead of a zero. The
 command names both, writes all files and ends with exit code 3, as ``rollup`` and
 ``contributions`` do. Other errors end with exit code 1 or 2.
 
-To run the same command in GitHub Actions, add this step to a job that
-checks out the repository. It writes the files named under ``[output]`` and
-commits nothing, so the job has to commit or deploy them afterwards.
+To refresh the report each week on GitHub, save this as
+``.github/workflows/update_stats.yml``. It commits the files named under
+``[output]``. After an incomplete run it commits them too, and then fails, so that
+the gap is seen.
+
+.. code-block:: yaml
+
+   name: statistics
+   on:
+     schedule:
+       - cron: "0 6 * * 1"
+     workflow_dispatch:
+   permissions:
+     contents: read
+   jobs:
+     statistics:
+       permissions:
+         contents: write
+         pull-requests: write
+       uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.7.4
+
+The workflow takes two inputs under ``with:``. ``config`` is the path of the
+configuration. ``pull-request: true`` opens a pull request instead of a push, for a
+main branch that takes none.
+
+Another job can run meerkat as a step. The action writes the same files and commits
+nothing:
 
 .. code-block:: yaml
 
@@ -67,8 +91,7 @@ commits nothing, so the job has to commit or deploy them afterwards.
        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 An incomplete run gives a warning there and sets the output ``complete`` to
-``false``, so that a later step can still commit the files. Set the input
-``fail-on-incomplete`` to ``true`` to make it an error.
+``false``. Set the input ``fail-on-incomplete`` to ``true`` to make it an error.
 
 The Rust program also reads the Git history. In a shallow clone, which
 ``actions/checkout`` makes by default, it leaves out the figures about commits,

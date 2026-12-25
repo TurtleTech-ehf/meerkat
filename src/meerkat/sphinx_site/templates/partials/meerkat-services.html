@@ -1,0 +1,11 @@
+<div class="meerkat-services" role="group" aria-label="Reading, citations and statistics">
+  {%- for service in meerkat_services %}
+  <a href="{{ service.url }}">
+    <img src="{{ pathto('_static/badges/' ~ service.badge ~ '-badge.svg', 1) }}" alt="{{ service.words }}" width="{{ service.width }}" height="36" loading="lazy">
+  </a>
+  {%- endfor %}
+  <button type="button" class="sembr-toggle" aria-pressed="false">
+    One sentence per line <span class="sembr-state">off</span>
+  </button>
+  <a class="service-provider" href="https://turtletech.us/">TurtleTech ehf</a>
+</div>

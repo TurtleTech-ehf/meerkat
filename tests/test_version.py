@@ -22,8 +22,16 @@ _PLACES = {
     "src/meerkat/__init__.py": r'^__version__ = "([^"]+)"',
 }
 # Pages that tell people which release to install or to use as an action.
-_PAGES = ("README.md", "docs/source/quickstart.rst", "site-svelte/src/routes/+page.svelte")
-_RELEASE = re.compile(r"TurtleTech-ehf/meerkat(?:\.git)?@([0-9A-Za-z.+-]*[0-9A-Za-z])")
+_PAGES = (
+    "README.md",
+    "docs/source/quickstart.rst",
+    "docs/source/sbom.rst",
+    "docs/source/sphinx-site.rst",
+    "site-svelte/src/routes/+page.svelte",
+)
+_RELEASE = re.compile(
+    r"TurtleTech-ehf/meerkat(?:\.git|/setup|/\.github/workflows/stats\.yml)?@([0-9A-Za-z.+-]*[0-9A-Za-z])"
+)
 
 
 def _version_in(root: Path, rel: str) -> str:
@@ -34,7 +42,7 @@ def _version_in(root: Path, rel: str) -> str:
 
 def _releases_in(root: Path) -> dict[str, set[str]]:
     """The releases that each page of the repository recommends."""
-    files = [root / "README.md", root / "action.yml"]
+    files = [root / "README.md", root / "action.yml", root / "setup/action.yml"]
     for folder in ("docs", "examples", "site-svelte/src"):
         files += (path for path in (root / folder).rglob("*") if path.is_file())
     found = {}

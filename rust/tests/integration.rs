@@ -1249,9 +1249,10 @@ crates = ["dlpk"]
 #[test]
 fn v040_downstream_datacite_field_radar_chaoss_fair_sbom_and_standards_roundtrip() {
     use meerkat::model::{CitationEntry, CitationManifest};
+    use meerkat::sbom::{Inventory, SbomInput, export_cyclonedx_sbom};
     use meerkat::standards::{
-        SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
-        export_rocrate_jsonld, format_biblatex_software, sha256_hex,
+        export_citation_cff, export_codemeta_json, export_rocrate_jsonld, format_biblatex_software,
+        sha256_hex,
     };
     use meerkat::sustainability::{compute_bus_factor_from_counts, evaluate_fair4rs};
     use meerkat::svg::render_field_radar_svg;
@@ -1517,30 +1518,24 @@ version = "15.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cafebabe"
 "#;
-    let sbom1 = export_cyclonedx_sbom(&SbomInput {
-        app_name: "meerkat",
-        version: "0.4.0",
-        repo: "TurtleTech-ehf/meerkat",
-        license: "MIT",
-        binary_name: Some("meerkat-0.4.0-x86_64-unknown-linux-gnu"),
-        binary_sha256: Some("0000"),
-        target: Some("x86_64-unknown-linux-gnu"),
-        commit: Some("abcdef0"),
-        toolchain_version: Some("rustc 1.94.0"),
-        cargo_lock_text: Some(lock),
-    });
-    let sbom2 = export_cyclonedx_sbom(&SbomInput {
-        app_name: "meerkat",
-        version: "0.4.0",
-        repo: "TurtleTech-ehf/meerkat",
-        license: "MIT",
-        binary_name: Some("meerkat-0.4.0-x86_64-unknown-linux-gnu"),
-        binary_sha256: Some("0000"),
-        target: Some("x86_64-unknown-linux-gnu"),
-        commit: Some("abcdef0"),
-        toolchain_version: Some("rustc 1.94.0"),
-        cargo_lock_text: Some(lock),
-    });
+    let dir = TempDir::new().unwrap();
+    let lockfile = dir.path().join("Cargo.lock");
+    fs::write(&lockfile, lock).unwrap();
+    let export = || {
+        export_cyclonedx_sbom(&SbomInput {
+            app_name: "meerkat",
+            version: "0.4.0",
+            repo: "TurtleTech-ehf/meerkat",
+            license: "MIT",
+            binary_name: Some("meerkat-0.4.0-x86_64-unknown-linux-gnu"),
+            binary_sha256: Some("0000"),
+            target: Some("x86_64-unknown-linux-gnu"),
+            commit: Some("abcdef0"),
+            toolchain: Some("rustc 1.94.0"),
+            inventory: &Inventory::read(std::slice::from_ref(&lockfile), &[]).unwrap(),
+        })
+    };
+    let (sbom1, sbom2) = (export(), export());
     assert_eq!(sbom1, sbom2); // deterministic: no clock/RNG drift
     assert_eq!(sbom1["bomFormat"], "CycloneDX");
     assert_eq!(sbom1["specVersion"], "1.6");

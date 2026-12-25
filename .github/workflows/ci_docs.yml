@@ -66,7 +66,7 @@ jobs:
 
       - name: Install Python and Sphinx docs dependencies
         run: |
-          pip install -e . sphinx shibuya myst-parser sphinx-sitemap
+          pip install -e '.[site]' myst-parser
 
       - name: Build landing page, docs, and assemble site
         if: steps.ui.outputs.available == 'true'
@@ -74,7 +74,7 @@ jobs:
           TTECH_UI_DIR: ${{ github.workspace }}/ttech-ui
           CAPNP_TS_DIR: ${{ github.workspace }}/capnp-ts
         run: |
-          cp branding/* site-svelte/static/
+          cp branding/* src/meerkat/sphinx_site/static/badges/{meerkat,ookcite}-badge.svg site-svelte/static/
           cp docs/source/_static/stats.capnp.bin docs/source/_static/stats.json docs/source/_static/codebase_languages.svg site-svelte/static/
           cd site-svelte
           npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund
@@ -86,13 +86,13 @@ jobs:
           npm --prefix "$TTECH_UI_DIR" run build:svelte
           npm run build
           cd ..
-          sphinx-build -b html docs/source docs/build
+          sphinx-build -W -b html docs/source docs/build
           bash scripts/assemble_site.sh
 
       - name: Build docs only (no ttech-ui secret)
         if: steps.ui.outputs.available != 'true'
         run: |
-          sphinx-build -b html docs/source docs/build
+          sphinx-build -W -b html docs/source docs/build
           mkdir -p dist
           cp -r docs/build dist/docs
 

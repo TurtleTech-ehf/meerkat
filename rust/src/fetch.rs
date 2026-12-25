@@ -3,7 +3,6 @@
 //! Cap'n Proto packed binary + JSON artifact output.
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
 use rayon::prelude::*;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -151,7 +150,7 @@ pub fn update_stats(
     let prev = load_previous(&json_abs, capnp_abs.as_deref());
     let now = now_utc
         .map(str::to_string)
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        .unwrap_or_else(crate::model::now);
     let today = now.get(..10).unwrap_or(&now).to_string();
 
     // Overlap all network registry/scholarly/sustainability collectors with local

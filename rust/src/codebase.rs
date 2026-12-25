@@ -1,6 +1,5 @@
 //! Native Rust codebase analytics via the `tokei` library + local Git health metrics.
 
-use chrono::Utc;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
@@ -82,7 +81,7 @@ pub fn scan_codebase(
         total_lines: total_code + total_comments + total_blanks,
         languages: stats,
         scanned_at: if scanned_at.is_empty() {
-            Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+            crate::model::now()
         } else {
             scanned_at.to_string()
         },
@@ -300,7 +299,7 @@ pub fn parse_git_log_stats(log_output: &str, now_ts: i64) -> (u64, u32, u32, u32
 /// Inspect local git repository health signals (commits, velocity, tags, CI, license).
 /// Uses a single `git log` pass in parallel with `git tag` (no redundant upfront rev-parse).
 pub fn collect_git_health(root_dir: &Path) -> Option<GitHealthMetrics> {
-    let now_ts = Utc::now().timestamp();
+    let now_ts = jiff::Timestamp::now().as_second();
     let (log_opt, tags_raw) = rayon::join(
         || full_history(root_dir, "%ct\t%cI\t%ae"),
         || git_output(root_dir, &["tag", "--sort=-creatordate"]).unwrap_or_default(),

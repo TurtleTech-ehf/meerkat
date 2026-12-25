@@ -275,9 +275,10 @@ def test_missing_page_text_is_readable():
         assert contrast(color(tokens[name], tokens), color(tokens["--bg"], tokens)) >= MINIMUM
 
 
-@pytest.mark.parametrize("path", ["branding/meerkat-badge.svg", "site-svelte/static/ookcite-badge.svg"])
-def test_badge_text_is_readable(path):
-    svg = (ROOT / path).read_text(encoding="utf-8")
+@pytest.mark.parametrize("name", ["antics", "meerkat", "ookcite", "snapper"])
+def test_badge_text_is_readable(name):
+    path = ROOT / f"src/meerkat/sphinx_site/static/badges/{name}-badge.svg"
+    svg = path.read_text(encoding="utf-8")
     plate = re.search(r'<rect[^>]*\bfill="(#\w+)"', svg)[1]
     texts = re.findall(r'<(?:text|tspan)[^>]*\bfill="(#\w+)"', svg)
     assert len(texts) == 2

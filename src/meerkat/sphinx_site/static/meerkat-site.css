@@ -1,0 +1,24 @@
+/* On a narrow screen a long name breaks, but a table or a code block scrolls by itself. */
+@media (max-width: 44rem) {
+  :is(article, main, .document) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  :is(article, main, .document) :is(code, .literal, .sig, .sig-param, .pre):not(pre *, table *) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :is(.navigation-next, .navigation-prev, .navigation-title, .navigation-next span, .navigation-prev span) {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :is(article, main, .document) :is(pre, table) {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  :is(article, main, .document) table {
+    display: block;
+    overflow-wrap: normal;
+  }
+}

@@ -1,0 +1,35 @@
+name: "Set up meerkat"
+description: "Put the meerkat program of this release on the PATH, after a check of where it was built."
+branding:
+  icon: "download"
+  color: "green"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install the program of this release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        case "$PLATFORM" in
+          Linux-X64) target=x86_64-unknown-linux-gnu ;;
+          Linux-ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS-ARM64) target=aarch64-apple-darwin ;;
+          *)
+            echo "::error::meerkat has no program for $PLATFORM"
+            exit 1
+            ;;
+        esac
+        version=$(sed -nE '0,/^version = /s/^version = "([^"]+)"/\1/p' "$GITHUB_ACTION_PATH/../Cargo.toml")
+        bin="$RUNNER_TEMP/meerkat-$version"
+        mkdir -p "$bin"
+        gh release download "v$version" --repo TurtleTech-ehf/meerkat \
+          --pattern "meerkat-$version-$target" --output "$bin/meerkat" --clobber
+        gh attestation verify "$bin/meerkat" --repo TurtleTech-ehf/meerkat \
+          --signer-workflow TurtleTech-ehf/meerkat/.github/workflows/release.yml \
+          --source-ref "refs/tags/v$version"
+        chmod +x "$bin/meerkat"
+        echo "$bin" >> "$GITHUB_PATH"

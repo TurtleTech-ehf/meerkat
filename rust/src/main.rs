@@ -1,7 +1,6 @@
 //! Native Rust CLI for `TurtleTech-ehf/meerkat`.
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashMap;
 use std::fs;
@@ -20,12 +19,13 @@ use meerkat::coverage::Updated;
 use meerkat::cv::{CvFormat, CvRenderOptions, contributions_from_rollup, render_cv};
 use meerkat::fetch::update_stats;
 use meerkat::http::UreqFetcher;
-use meerkat::model::{ContributionsSnapshot, PortfolioRollup, StatsSnapshot};
+use meerkat::model::{ContributionsSnapshot, GitHealthMetrics, PortfolioRollup, StatsSnapshot};
 use meerkat::render::render_citing_page;
 use meerkat::rollup::update_rollup;
+use meerkat::sbom::{Inventory, SbomInput, export_cyclonedx_sbom};
 use meerkat::standards::{
-    SbomInput, export_citation_cff, export_codemeta_json, export_cyclonedx_sbom,
-    export_rocrate_jsonld, format_biblatex_software, sha256_hex,
+    export_citation_cff, export_codemeta_json, export_rocrate_jsonld, format_biblatex_software,
+    sha256_hex,
 };
 use meerkat::sustainability::evaluate_fair4rs;
 use meerkat::svg::{format_commas, render_codebase_svg};
@@ -219,29 +219,44 @@ enum Commands {
         #[arg(long, default_value = "ro-crate-metadata.json")]
         out: PathBuf,
     },
-    /// Export a deterministic CycloneDX 1.6 SBOM (.cdx.json) from Cargo.lock and optional release binary (stackhands/attest-sbom compatible).
+    /// Export a CycloneDX 1.6 SBOM of the project in the current directory. The same files give
+    /// the same document.
     ExportSbom {
-        #[arg(long, default_value = "Cargo.lock")]
-        lockfile: PathBuf,
+        /// Lock file or manifest of what goes into the release; can be repeated (default: the
+        /// files that [sbom] in the manifest names, or every Cargo.lock, uv.lock or
+        /// pyproject.toml, package-lock.json, bun.lock, pnpm-lock.yaml, build.zig.zon, fpm.toml,
+        /// Project.toml and subprojects/*.wrap that is here)
+        #[arg(long)]
+        lockfile: Vec<PathBuf>,
+        /// The same for what only builds, tests or documents the project (default: pixi.lock)
+        #[arg(long)]
+        dev_lockfile: Vec<PathBuf>,
         #[arg(long)]
         binary: Option<PathBuf>,
-        #[arg(long, default_value = "meerkat")]
-        name: String,
+        /// Manifest that gives the name and the repository
+        #[arg(long, default_value = "meerkat.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        /// (default: the last tag)
         #[arg(long)]
         version: Option<String>,
-        #[arg(long, default_value = "TurtleTech-ehf/meerkat")]
-        repo: String,
-        /// SPDX identifier (default: that of the license file next to the lockfile, if it is known)
+        /// OWNER/NAME on GitHub
+        #[arg(long)]
+        repo: Option<String>,
+        /// SPDX identifier (default: that of the license file here, if it is known)
         #[arg(long)]
         license: Option<String>,
         #[arg(long)]
         target: Option<String>,
         #[arg(long)]
         commit: Option<String>,
+        /// Compiler and version, as in "rustc 1.94.0" or "zig 0.17.1"
         #[arg(long)]
         toolchain: Option<String>,
-        #[arg(long, default_value = "meerkat.cdx.json")]
-        out: PathBuf,
+        /// (default: NAME.cdx.json)
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -252,6 +267,17 @@ fn ensure_parent(path: &Path) -> Result<()> {
         fs::create_dir_all(p)?;
     }
     Ok(())
+}
+
+/// The version that the last tag of a project names, or an empty text. It is never the version
+/// of this program.
+fn tagged_version(health: Option<&GitHealthMetrics>) -> String {
+    let tag = health
+        .map(|health| health.latest_tag.as_str())
+        .unwrap_or_default();
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    let tagged = tag.starts_with(|c: char| c.is_ascii_digit());
+    tag.chars().filter(|_| tagged).collect()
 }
 
 /// The files are written, but a source did not answer for them.
@@ -420,7 +446,7 @@ fn main() -> Result<ExitCode> {
             svg,
             name,
         } => {
-            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let now = meerkat::model::now();
             let exclude = meerkat::config::CodebaseConfig::default().exclude;
             let (cb, gh) = rayon::join(
                 || scan_codebase(&path, &[PathBuf::from(".")], &exclude, &now),
@@ -755,7 +781,7 @@ fn main() -> Result<ExitCode> {
             );
         }
         Commands::FairCheck { path, config, json } => {
-            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let now = meerkat::model::now();
             let cfg_opt = if config.exists() {
                 Some(load_project_config(&config)?)
             } else {
@@ -830,6 +856,7 @@ fn main() -> Result<ExitCode> {
                     ecosystems: Vec::new(),
                     antics: None,
                     codebase: meerkat::config::CodebaseConfig::default(),
+                    sbom: meerkat::config::SbomConfig::default(),
                     output: meerkat::config::OutputConfig {
                         format: "org".into(),
                         json_path: PathBuf::from("stats.json"),
@@ -858,28 +885,24 @@ fn main() -> Result<ExitCode> {
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             let mut gh = collect_git_health(project_dir).or_else(|| {
-                Some(meerkat::model::GitHealthMetrics {
+                Some(GitHealthMetrics {
                     license: detect_license(project_dir),
                     ..Default::default()
                 })
             });
-            // The version of the project, not that of this program
-            let tag = gh.as_ref().map(|g| g.latest_tag.as_str()).unwrap_or("");
-            let tag = tag.strip_prefix('v').unwrap_or(tag);
-            let tagged = tag.starts_with(|c: char| c.is_ascii_digit());
-            let ver = version.unwrap_or_else(|| tag.chars().filter(|_| tagged).collect());
+            let ver = version.unwrap_or_else(|| tagged_version(gh.as_ref()));
             let ver = ver.as_str();
             if let Some(ref lic) = license {
                 if let Some(ref mut g) = gh {
                     g.license = lic.clone();
                 } else {
-                    gh = Some(meerkat::model::GitHealthMetrics {
+                    gh = Some(GitHealthMetrics {
                         license: lic.clone(),
                         ..Default::default()
                     });
                 }
             }
-            let year = Utc::now().format("%Y").to_string();
+            let year = meerkat::model::now()[..4].to_string();
             if let Some(p) = cff {
                 ensure_parent(&p)?;
                 fs::write(
@@ -927,7 +950,9 @@ fn main() -> Result<ExitCode> {
         }
         Commands::ExportSbom {
             lockfile,
+            dev_lockfile,
             binary,
+            config,
             name,
             version,
             repo,
@@ -937,7 +962,33 @@ fn main() -> Result<ExitCode> {
             toolchain,
             out,
         } => {
-            let lock_text = fs::read_to_string(&lockfile).ok();
+            let here = Path::new(".");
+            let project = if config.exists() {
+                Some(load_project_config(&config)?)
+            } else {
+                None
+            };
+            let named = project.as_ref().map(|project| project.sbom.clone());
+            let named = named.unwrap_or_default();
+            let (found, found_dev) = Inventory::files_in(Path::new(""))?;
+            let first = |lists: [Vec<PathBuf>; 3]| {
+                let mut lists = lists.into_iter();
+                lists.find(|files| !files.is_empty()).unwrap_or_default()
+            };
+            let release = first([lockfile, named.lockfiles, found]);
+            let mut dev = first([dev_lockfile, named.dev_lockfiles, found_dev]);
+            dev.retain(|file| !release.contains(file));
+            let inventory = Inventory::read(&release, &dev)?;
+            let name = name.or_else(|| project.as_ref().map(|project| project.slug.clone()));
+            let name = name.with_context(|| {
+                format!(
+                    "{} is not there to name the project; give --name",
+                    config.display()
+                )
+            })?;
+            let repo = repo
+                .or_else(|| project.map(|project| project.repo))
+                .unwrap_or_default();
             let (bin_name, bin_sha) = match binary {
                 Some(ref bp) => {
                     let bytes =
@@ -947,28 +998,28 @@ fn main() -> Result<ExitCode> {
                 }
                 None => (None, None),
             };
-            let ver = version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
-            let license = license.unwrap_or_else(|| {
-                let dir = lockfile.parent().filter(|dir| !dir.as_os_str().is_empty());
-                detect_license(dir.unwrap_or(Path::new(".")))
-            });
+            let version =
+                version.unwrap_or_else(|| tagged_version(collect_git_health(here).as_ref()));
+            let license = license.unwrap_or_else(|| detect_license(here));
             let sbom = export_cyclonedx_sbom(&SbomInput {
                 app_name: &name,
-                version: ver,
+                version: &version,
                 repo: &repo,
                 license: &license,
                 binary_name: bin_name.as_deref(),
                 binary_sha256: bin_sha.as_deref(),
                 target: target.as_deref(),
                 commit: commit.as_deref(),
-                toolchain_version: toolchain.as_deref(),
-                cargo_lock_text: lock_text.as_deref(),
+                toolchain: toolchain.as_deref(),
+                inventory: &inventory,
             });
+            let out = out.unwrap_or_else(|| PathBuf::from(format!("{name}.cdx.json")));
             ensure_parent(&out)?;
             fs::write(&out, serde_json::to_string_pretty(&sbom)? + "\n")?;
-            let n_comps = sbom["components"].as_array().map(|a| a.len()).unwrap_or(0);
             println!(
-                "Wrote CycloneDX 1.6 SBOM ({n_comps} components) -> {}",
+                "Wrote CycloneDX 1.6 SBOM ({} packages from {} files) -> {}",
+                inventory.len(),
+                release.len() + dev.len(),
                 out.display()
             );
         }

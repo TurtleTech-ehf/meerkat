@@ -105,8 +105,14 @@ update_text("Cargo.lock", r'^(name = "meerkat-stats"\nversion = ")[^"]+(")')
 update_text("CITATION.cff", r'^(version:\s*")[^"]+(")')
 
 # The pages that tell people which release to install or to use as an action.
-for page in ("README.md", "docs/source/quickstart.rst", "site-svelte/src/routes/+page.svelte"):
-    update_text(page, r'(TurtleTech-ehf/meerkat(?:\.git)?@v)[0-9A-Za-z.+-]*[0-9A-Za-z]()')
+for page in (
+    "README.md",
+    "docs/source/quickstart.rst",
+    "docs/source/sbom.rst",
+    "docs/source/sphinx-site.rst",
+    "site-svelte/src/routes/+page.svelte",
+):
+    update_text(page, r'(TurtleTech-ehf/meerkat(?:\.git|/setup|/\.github/workflows/stats\.yml)?@v)[0-9A-Za-z.+-]*[0-9A-Za-z]()')
 
 print(f"Updated version to {version} in: {', '.join(updated)}")
 PY

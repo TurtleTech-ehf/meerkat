@@ -85,12 +85,13 @@
 
   const installOptions = [
     {
-      title: 'GitHub Actions step',
+      title: 'GitHub Actions workflow',
       lines: [
         { text: '# .github/workflows/update_stats.yml', type: 'comment' as const },
-        { text: '- uses: TurtleTech-ehf/meerkat@v0.7.4', type: 'cmd' as const },
-        { text: '  with:', type: 'flag' as const },
-        { text: '    config: meerkat.toml', type: 'flag' as const },
+        { text: 'jobs:', type: 'flag' as const },
+        { text: '  statistics:', type: 'flag' as const },
+        { text: '    permissions: {contents: write, pull-requests: write}', type: 'flag' as const },
+        { text: '    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.7.4', type: 'cmd' as const },
       ],
     },
     {
