@@ -23,26 +23,26 @@ What the project files give
 ---------------------------
 
 ``CITATION.cff``
-  * ``title`` -- the name of the project and of the site, up to the first colon.
-  * ``authors`` -- the author and the line about copyright, with the current year.
-  * ``version`` -- the version and the release.
-  * ``url`` -- the address of the manual, for canonical links, the sitemap and the error page.
-  * ``repository-code`` -- the link to the repository, and to the source of each page.
-  * ``abstract`` -- the description of the site.
+  * ``title``: the name of the project and of the site, up to the first colon.
+  * ``authors``: the author and the line about copyright, with the current year.
+  * ``version``: the version and the release.
+  * ``url``: the address of the manual, for canonical links, the sitemap and the error page.
+  * ``repository-code``: the link to the repository, and to the source of each page.
+  * ``abstract``: the description of the site.
 
 ``meerkat.toml``
-  * ``[antics] site_token`` -- the token that the pages send with a visit. It is not a secret.
-  * ``[antics] share_token`` -- the public dashboard behind the badge *Stats by Antics*.
-  * ``[project] slug`` -- the name of the project's report on
+  * ``[antics] site_token``: the token that the pages send with a visit. It is not a secret.
+  * ``[antics] share_token``: the public dashboard behind the badge *Stats by Antics*.
+  * ``[project] slug``: the name of the project's report on
     `SciMap <https://scimap.rgoswami.me/>`_. Without it, the name of the repository.
 
 ``docs/source/_static``
-  * ``favicon.svg``, ``favicon.ico`` or ``favicon.png`` -- the icon.
-  * ``apple-touch-icon.png`` and ``site.webmanifest`` -- the icons on a phone. The folder
+  * ``favicon.svg``, ``favicon.ico`` or ``favicon.png``: the icon.
+  * ``apple-touch-icon.png`` and ``site.webmanifest``: the icons on a phone. The folder
     ``favicons`` can hold them, and the icon, too.
-  * ``logo-light.svg`` and ``logo-dark.svg`` -- the logo, when both are there.
-  * ``og-card.png`` or ``og.png`` -- the picture that a shared link shows.
-  * ``custom.css`` -- the style of the project.
+  * ``logo-light.svg`` and ``logo-dark.svg``: the logo, when both are there.
+  * ``og-card.png`` or ``og.png``: the picture that a shared link shows.
+  * ``custom.css``: the style of the project.
 
 What each page gets
 -------------------
