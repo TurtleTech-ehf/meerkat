@@ -56,7 +56,6 @@ _EXTENSIONS = (
     "sphinx.ext.mathjax",
     "sphinx_copybutton",
     "sphinx_design",
-    "sphinx_sitemap",
     "meerkat.sphinx_discoverability",
 )
 _SETTINGS = {
@@ -114,6 +113,8 @@ def setup(app: Any) -> dict[str, Any]:
         sys.path.append(str(_DOXYREST))
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
+    if app.config.html_baseurl or project_facts(app)[1].get("url"):
+        app.setup_extension("sphinx_sitemap")
     if "myst_nb" not in app.config.extensions:  # which reads Markdown itself
         app.setup_extension("myst_parser")
     app.add_directive("hero", Hero)

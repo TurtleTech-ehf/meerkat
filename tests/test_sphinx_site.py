@@ -182,9 +182,11 @@ def test_conf_py_wins(build: Build) -> None:
 
 
 def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> None:
-    home = build({"docs/source/index.rst": _page("Demo kit")}).text("index.html")
+    site = build({"docs/source/index.rst": _page("Demo kit")})
+    home = site.text("index.html")
     assert "scimap.rgoswami.me/reports" not in home
     assert "Read with Snapper" in home
+    assert site.warnings == ""
 
 
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
