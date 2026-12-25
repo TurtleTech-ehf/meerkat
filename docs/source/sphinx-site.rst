@@ -48,8 +48,9 @@ What each page gets
 -------------------
 
 * A navigation bar with the parts that the manual has (*Get started*, *Tutorials*, *How-to*,
-  *Reference*, *Explanation*), and with the other sites. The list ``meerkat_nav_links`` in
-  ``conf.py`` puts more entries between them, in the form of Shibuya's ``nav_links``.
+  *Reference*, *Explanation*), and with the other sites. A part leads to its index page, or to
+  the first of its pages in the table of contents. The list ``meerkat_nav_links`` in ``conf.py``
+  puts more entries between them, in the form of Shibuya's ``nav_links``.
 * A link to the source of the page, when Git tracks that source. A page that a tool writes
   has no such link.
 * Four badges at the foot. The one about statistics leads to the ``stats`` page of the

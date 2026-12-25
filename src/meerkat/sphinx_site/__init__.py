@@ -69,10 +69,10 @@ _THEME = {
 }
 _PARTS = {
     "Get started": ("getting-started", "get-started", "quickstart"),
-    "Tutorials": ("tutorials/index", "tutorials", "tutorial"),
-    "How-to": ("howto/index", "howto"),
-    "Reference": ("reference/index", "reference"),
-    "Explanation": ("explanation/index", "explanation"),
+    "Tutorials": ("tutorials/index", "tutorials", "tutorial", "tutorials/"),
+    "How-to": ("howto/index", "howto", "howto/"),
+    "Reference": ("reference/index", "reference", "reference/"),
+    "Explanation": ("explanation/index", "explanation", "explanation/"),
 }
 _BADGES = (
     ("antics", "Stats by Antics", 172),
@@ -156,12 +156,12 @@ def _on_config_inited(app: Any, config: Any) -> None:
     repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
     owner, _, repo = urlsplit(repository).path.strip("/").partition("/")
     logos = {"light_logo": static("logo-light.svg"), "dark_logo": static("logo-dark.svg")}
+    app._meerkat_own_menu = "nav_links" in config.html_theme_options
     config.html_theme_options = {
         **_THEME,
         **(logos if all(logos.values()) else {}),
         "github_url": repository,
         "nav_links": [
-            *_parts(source),
             *config.meerkat_nav_links,
             ecosystem_nav_links(exclude={config.html_baseurl or ""}),
         ],
@@ -176,14 +176,16 @@ def _on_config_inited(app: Any, config: Any) -> None:
     }
 
 
-def _parts(source: Path) -> list[dict[str, Any]]:
-    links: list[dict[str, Any]] = []
-    for title, pages in _PARTS.items():
-        for page in pages:
-            if any((source / f"{page}{kind}").is_file() for kind in (".rst", ".md")):
-                links.append({"title": title, "url": page})
+def _parts(app: Any) -> Iterator[dict[str, str]]:
+    """The parts that the manual has. A folder without an index begins with its first page."""
+    contents = app.env.toctree_includes.get(app.config.root_doc, [])
+    for title, places in _PARTS.items():
+        for place in places:
+            folder = place.endswith("/")
+            pages = [page for page in contents if page.startswith(place)] if folder else [place]
+            if pages and pages[0] in app.env.found_docs:
+                yield {"title": title, "url": pages[0]}
                 break
-    return links
 
 
 def _on_builder_inited(app: Any) -> None:
@@ -237,8 +239,10 @@ def _api_folders(app: Any) -> Iterator[tuple[str, Path]]:
 def _on_page_context(
     app: Any, pagename: str, templatename: str, context: dict[str, Any], doctree: Any
 ) -> None:
-    """Add the icons and the links of the foot, once the head and the share address are there."""
+    """Add the parts of the manual, the icons and the links of the foot."""
     root = project_facts(app)[0]
+    if not app._meerkat_own_menu:
+        context["theme_nav_links"] = [*_parts(app), *context.get("theme_nav_links", [])]
     options = app.config.html_context
     sources = [path for path in source_candidates(root, pagename) if path in app._meerkat_tracked]
     link = (

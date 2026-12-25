@@ -1,10 +1,10 @@
-/* On a narrow screen a long name breaks, and a table or a code block scrolls by itself. */
+/* On a narrow screen a long name breaks, but a table or a code block scrolls by itself. */
 @media (max-width: 44rem) {
   :is(article, main, .document) {
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  :is(article, main, .document) :is(code, .literal, .sig, .sig-param, .pre):not(pre *) {
+  :is(article, main, .document) :is(code, .literal, .sig, .sig-param, .pre):not(pre *, table *) {
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -19,5 +19,6 @@
   }
   :is(article, main, .document) table {
     display: block;
+    overflow-wrap: normal;
   }
 }

@@ -86,9 +86,12 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
             "meerkat.toml": _TOML,
             "docs/source/index.rst": _page(
                 "Demo kit",
-                f"What the kit does.\n{_TABLE}\n.. toctree::\n\n   howto/index\n   stats\n",
+                f"What the kit does.\n{_TABLE}\n.. toctree::\n\n"
+                "   howto/index\n   reference/units\n   reference/names\n   stats\n",
             ),
             "docs/source/howto/index.rst": _page("How to use it"),
+            "docs/source/reference/names.rst": _page("Names"),
+            "docs/source/reference/units.rst": _page("Units"),
             "docs/source/stats.rst": _page("Statistics"),
             "docs/source/_static/custom.css": "",
             "docs/source/_static/og-card.png": _PNG_1200_BY_630,
@@ -117,6 +120,7 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     assert '<link rel="manifest" href="../_static/favicons/site.webmanifest" />' in howto
 
     assert re.search(r'<a href="howto/index\.html">How-to</a>', home)
+    assert '<a href="../reference/units.html">Reference</a>' in howto
     assert ">Tutorials<" not in home and "Ecosystem" in home
     assert home.count('id="measured"') == 1
     assert "https://github.com/example/demo.kit/blob/main/docs/source/index.rst" in home
