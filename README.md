@@ -109,6 +109,20 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 - **[Snapper](https://snapper.turtletech.us)** -- Format-aware semantic line breaks for clean academic git diffs.
 - **[Ridley](https://ridley.turtletech.us)** -- Local-first research paper library and PDF annotator.
 
+## Documentation sites
+
+`meerkat.sphinx_site` sets up a whole Sphinx manual from `CITATION.cff` and `meerkat.toml`: the theme, the navigation bar, links to the sources, the badges at the foot, an error page, `llms.txt`, and pages written in Org. `conf.py` keeps only what is special to the project.
+
+```python
+extensions = ["meerkat.sphinx_site"]
+```
+
+Install it with the extra `site`. Guide: [meerkat.turtletech.us/docs/sphinx-site.html](https://meerkat.turtletech.us/docs/sphinx-site.html).
+
+## Bills of materials
+
+`meerkat export-sbom` writes one CycloneDX 1.6 document from the lock files and manifests of Rust, Python, JavaScript, conda, Zig, Fortran, Julia and Meson projects. The action `TurtleTech-ehf/meerkat/setup` puts the program of a release on the `PATH` of a workflow. Guide: [meerkat.turtletech.us/docs/sbom.html](https://meerkat.turtletech.us/docs/sbom.html).
+
 ## Sphinx discoverability
 
 `meerkat.sphinx_discoverability` is a zero-dependency Sphinx extension. It adds a page description, a canonical URL, Open Graph and Twitter tags, and Schema.org JSON-LD through Sphinx's `metatags` context, and puts them into the page itself for a theme that does not print that, such as Shibuya. An HTML build also writes `robots.txt` and stamps missing sitemap `<lastmod>` values from git. The rest of the sitemap stays as it is, with other languages, images and the entries of a sitemap index.

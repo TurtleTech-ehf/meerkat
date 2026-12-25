@@ -21,4 +21,6 @@ Guides and reference
    antics
    rollups
    contributions
+   sphinx-site
+   sbom
    stats
