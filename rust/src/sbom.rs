@@ -81,6 +81,25 @@ fn want(edges: &mut BTreeMap<String, Scope>, purl: String, scope: Scope) {
     *had = scope.max(*had);
 }
 
+/// The files in `dir` with one of `extensions`, or none if there is no such directory.
+fn files_ending(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten() {
+        let path = entry?.path();
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if path.is_file() && extension.is_some_and(|extension| extensions.contains(&extension)) {
+            files.push(path.strip_prefix(".").unwrap_or(&path).to_path_buf());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// The packages of all files of a project.
 #[derive(Debug, Default)]
 pub struct Inventory(Listing);
@@ -140,20 +159,19 @@ impl Inventory {
             "build.zig.zon",
             "fpm.toml",
             "Project.toml",
+            "DESCRIPTION",
+            "Dockerfile",
+            "Containerfile",
         ]);
         release.extend(there(&["uv.lock", "pyproject.toml"]).into_iter().take(1));
-        if let Ok(entries) = fs::read_dir(dir.join("subprojects")) {
-            let mut wraps = Vec::new();
-            for entry in entries {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "wrap") {
-                    wraps.push(path);
-                }
+        release.extend(files_ending(dir, &["nimble", "gemspec"])?);
+        for file in files_ending(dir, &["el"])? {
+            if fs::read_to_string(&file)?.contains(EMACS_HEADER) {
+                release.push(file);
             }
-            wraps.sort();
-            release.extend(wraps);
         }
-        Ok((release, there(&["pixi.lock"])))
+        release.extend(files_ending(&dir.join("subprojects"), &["wrap"])?);
+        Ok((release, there(&["pixi.lock", "flake.lock"])))
     }
 
     pub fn len(&self) -> usize {
@@ -461,10 +479,26 @@ fn read(path: &Path, text: &str) -> Result<Listing> {
         "build.zig.zon" => build_zig_zon(text),
         "fpm.toml" => fpm(text),
         "Project.toml" => julia_project(text),
-        _ => match name.strip_suffix(".wrap") {
-            Some(stem) => meson_wrap(stem, text),
-            None => bail!("there is no reader for a file of this name"),
+        "DESCRIPTION" => r_description(text),
+        "flake.lock" => flake_lock(text),
+        "Dockerfile" | "Containerfile" => container_file(text),
+        _ => match name.rsplit_once('.') {
+            Some((stem, "wrap")) => meson_wrap(stem, text),
+            Some((_, "nimble")) => nimble(text),
+            Some((_, "gemspec")) => gemspec(text),
+            Some((_, "el")) => emacs_lisp(text),
+            _ => bail!("there is no reader for a file of this name"),
         },
+    }
+}
+
+/// A package that a manifest names without a pin, and the versions that the manifest accepts.
+fn unpinned(name: &str, range: &str) -> Package {
+    let range = (!range.is_empty()).then(|| ("meerkat:requirement", range.to_string()));
+    Package {
+        name: name.to_string(),
+        properties: range.into_iter().collect(),
+        ..Package::default()
     }
 }
 
@@ -678,11 +712,7 @@ fn pyproject(text: &str) -> Result<Listing> {
         if name.is_empty() || name == me {
             continue;
         }
-        let package = Package {
-            properties: vec![("meerkat:requirement", requirement.to_string())],
-            name: name.clone(),
-            ..Package::default()
-        };
+        let package = unpinned(&name, requirement);
         out.ask(purl("pypi", &name, "", &[]), scope, package);
     }
     Ok(out)
@@ -1009,15 +1039,11 @@ fn conda(url: &str) -> Option<(String, Package)> {
 fn build_zig_zon(text: &str) -> Result<Listing> {
     let clean = without_comments(text);
     let mut out = Listing::default();
-    let Some(body) = clean
+    let found = clean
         .split_once(".dependencies")
-        .and_then(|(_, rest)| braces(rest))
-    else {
-        return Ok(out);
-    };
-    let mut rest = body;
-    while let Some(entry) = braces(rest) {
-        let at = entry.as_ptr() as usize - rest.as_ptr() as usize;
+        .and_then(|(_, rest)| enclosed(rest, '{', '}'));
+    let mut rest = found.map(|(_, body, _)| body).unwrap_or_default();
+    while let Some((before, entry, after)) = enclosed(rest, '{', '}') {
         let field = |name: &str| {
             let value = entry.split_once(&format!(".{name}"))?.1.split_once('"')?.1;
             value.split('"').next()
@@ -1025,7 +1051,7 @@ fn build_zig_zon(text: &str) -> Result<Listing> {
         if let Some(url) = field("url") {
             let (address, commit) = url.rsplit_once('#').unwrap_or((url, ""));
             let tag = address.split_once("?ref=").map(|(_, tag)| tag);
-            let name = rest[..at].rsplit('.').nth(1).unwrap_or_default();
+            let name = before.rsplit('.').nth(1).unwrap_or_default();
             let name = name.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
             let (purl, mut package) = source_tree(name, url, commit, None);
             for (key, value) in [("zig:package-hash", field("hash")), ("git:tag", tag)] {
@@ -1035,7 +1061,7 @@ fn build_zig_zon(text: &str) -> Result<Listing> {
             }
             out.ask(purl, Scope::Required, package);
         }
-        rest = &rest[at + entry.len() + 1..];
+        rest = after;
     }
     Ok(out)
 }
@@ -1064,29 +1090,28 @@ fn without_comments(text: &str) -> String {
     out
 }
 
-/// What the first pair of braces in `text` holds.
-fn braces(text: &str) -> Option<&str> {
+/// What stands before, in and after the first pair of `open` and `close` in `text`.
+fn enclosed(text: &str, open: char, close: char) -> Option<(&str, &str, &str)> {
     let (mut depth, mut start, mut quoted) = (0, 0, false);
     let mut chars = text.char_indices();
     while let Some((at, c)) = chars.next() {
-        match c {
-            '\\' if quoted => drop(chars.next()),
-            '"' => quoted = !quoted,
-            '{' if !quoted => {
-                depth += 1;
-                if depth == 1 {
-                    start = at + 1;
-                }
+        if quoted && c == '\\' {
+            chars.next();
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && c == open {
+            depth += 1;
+            if depth == 1 {
+                start = at;
             }
-            '}' if !quoted => {
-                depth -= 1;
-                match depth {
-                    0 => return Some(&text[start..at]),
-                    _ if depth < 0 => return None,
-                    _ => {}
-                }
+        } else if !quoted && c == close {
+            depth -= 1;
+            if depth < 0 {
+                return None;
             }
-            _ => {}
+            if depth == 0 {
+                return Some((&text[..start], &text[start + 1..at], &text[at + 1..]));
+            }
         }
     }
     None
@@ -1113,11 +1138,7 @@ fn fpm(text: &str) -> Result<Listing> {
                 let requirement = about
                     .as_str()
                     .map_or_else(|| about.to_string(), str::to_string);
-                let package = Package {
-                    name: name.clone(),
-                    properties: vec![("meerkat:requirement", requirement)],
-                    ..Package::default()
-                };
+                let package = unpinned(name, &requirement);
                 out.ask(purl("generic", name, "", &[]), scope, package);
             }
         }
@@ -1140,13 +1161,203 @@ fn julia_project(text: &str) -> Result<Listing> {
             let range = doc
                 .get("compat")
                 .and_then(|compat| compat.get(name)?.as_str());
-            let range = range.map(|range| ("meerkat:requirement", range.to_string()));
+            let package = unpinned(name, range.unwrap_or_default());
+            out.ask(purl("julia", name, "", &[("uuid", uuid)]), scope, package);
+        }
+    }
+    Ok(out)
+}
+
+/// The packages in the fields of an R `DESCRIPTION`, without those that come with R.
+fn r_description(text: &str) -> Result<Listing> {
+    const WITH_R: [&str; 15] = [
+        "R",
+        "base",
+        "compiler",
+        "datasets",
+        "grDevices",
+        "graphics",
+        "grid",
+        "methods",
+        "parallel",
+        "splines",
+        "stats",
+        "stats4",
+        "tcltk",
+        "tools",
+        "utils",
+    ];
+    let mut fields: BTreeMap<&str, String> = BTreeMap::new();
+    let mut key = "";
+    for line in text.lines() {
+        let mut value = line;
+        if !line.starts_with(char::is_whitespace)
+            && let Some(field) = line.split_once(':')
+        {
+            (key, value) = field;
+        }
+        *fields.entry(key).or_default() += value;
+    }
+    let mut out = Listing::default();
+    for (key, scope) in [
+        ("Depends", Scope::Required),
+        ("Imports", Scope::Required),
+        ("LinkingTo", Scope::Required),
+        ("Suggests", Scope::Optional),
+    ] {
+        let field = fields.get(key).map(String::as_str).unwrap_or_default();
+        for row in field.split(',').map(str::trim) {
+            let (name, range) = row.split_once(['(', ' ']).unwrap_or((row, ""));
+            if !name.is_empty() && !WITH_R.contains(&name) {
+                let range = range.trim_matches(['(', ')', ' ']);
+                out.ask(purl("cran", name, "", &[]), scope, unpinned(name, range));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The strings in a line of Nim or Ruby, up to a comment.
+fn strings(line: &str) -> Vec<&str> {
+    let (mut found, mut open) = (Vec::new(), None);
+    for (at, c) in line.char_indices() {
+        match open {
+            Some((start, mark)) if c == mark => {
+                found.push(&line[start..at]);
+                open = None;
+            }
+            Some(_) => {}
+            None if c == '#' => break,
+            None if c == '"' || c == '\'' => open = Some((at + 1, c)),
+            None => {}
+        }
+    }
+    found
+}
+
+/// What the lines `requires` of a Nimble file ask for.
+fn nimble(text: &str) -> Result<Listing> {
+    let mut out = Listing::default();
+    let lines = text.lines().map(str::trim_start);
+    for requirement in lines
+        .filter_map(|line| line.strip_prefix("requires"))
+        .flat_map(strings)
+    {
+        let end = requirement.find([' ', '<', '>', '=', '^', '~', '#', '@']);
+        let (name, range) = requirement.split_at(end.unwrap_or(requirement.len()));
+        let package = unpinned(name, range.trim());
+        out.ask(purl("generic", name, "", &[]), Scope::Required, package);
+    }
+    Ok(out)
+}
+
+/// What the calls `add_dependency` and `add_development_dependency` of a gem ask for.
+fn gemspec(text: &str) -> Result<Listing> {
+    let mut out = Listing::default();
+    let lines = text.lines().map(str::trim_start);
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let call = line.split_once(".add_").map(|(_, call)| call);
+        let scope = match call.and_then(|call| call.split(['(', ' ']).next()) {
+            Some("dependency" | "runtime_dependency") => Scope::Required,
+            Some("development_dependency") => Scope::Excluded,
+            _ => continue,
+        };
+        let words = strings(line);
+        let (name, range) = words.split_first().context("a dependency has no name")?;
+        let package = unpinned(name, &range.join(", "));
+        out.ask(purl("gem", name, "", &[]), scope, package);
+    }
+    Ok(out)
+}
+
+const EMACS_HEADER: &str = "Package-Requires:";
+
+/// The header of an Emacs Lisp package, a list of names and versions.
+fn emacs_lisp(text: &str) -> Result<Listing> {
+    let mut out = Listing::default();
+    let header = text.split_once(EMACS_HEADER);
+    let list = header.and_then(|(_, rest)| enclosed(rest, '(', ')'));
+    let mut rest = list.map(|(_, list, _)| list).unwrap_or_default();
+    while let Some((_, pair, after)) = enclosed(rest, '(', ')') {
+        let (name, version) = pair.split_once(char::is_whitespace).unwrap_or((pair, ""));
+        let package = unpinned(name, version.trim().trim_matches('"'));
+        out.ask(purl("generic", name, "", &[]), Scope::Required, package);
+        rest = after;
+    }
+    Ok(out)
+}
+
+/// The inputs that a Nix flake pins.
+fn flake_lock(text: &str) -> Result<Listing> {
+    let doc: Value = serde_json::from_str(text)?;
+    let mut out = Listing::default();
+    for (name, node) in doc["nodes"].as_object().into_iter().flatten() {
+        let Some(locked) = node.get("locked") else {
+            continue;
+        };
+        let field = |key: &str| locked[key].as_str().unwrap_or_default();
+        let url = match field("type") {
+            "path" => continue,
+            kind @ ("github" | "gitlab") => {
+                format!("https://{kind}.com/{}/{}", field("owner"), field("repo"))
+            }
+            _ => field("url").to_string(),
+        };
+        if url.is_empty() {
+            bail!("{name} names no source");
+        }
+        let (purl, mut package) = source_tree(name, &url, field("rev"), None);
+        let hash = field("narHash").to_string();
+        package.properties.push(("nix:nar-hash", hash));
+        out.ask(purl, Scope::Required, package);
+    }
+    Ok(out)
+}
+
+/// The images that the stages of a container file start from.
+fn container_file(text: &str) -> Result<Listing> {
+    let mut out = Listing::default();
+    let mut stages = vec!["scratch"];
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if !words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("from"))
+        {
+            continue;
+        }
+        let mut words = words.filter(|word| !word.starts_with("--"));
+        let image = words.next().context("FROM names no image")?;
+        if image.contains('$') {
+            bail!("a variable names the image {image}");
+        }
+        if !stages.contains(&image) {
+            let (place, digest) = image.split_once('@').unwrap_or((image, ""));
+            let tagged = place.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
+            let (place, tag) = tagged.unwrap_or((place, ""));
+            let hosted = place
+                .split_once('/')
+                .filter(|(host, _)| host.contains(['.', ':']));
+            let (host, name) = hosted.unwrap_or(("", place));
+            let host = Some(("repository_url", host)).filter(|(_, host)| !host.is_empty());
+            let version = if digest.is_empty() { tag } else { digest };
             let package = Package {
-                name: name.clone(),
-                properties: range.into_iter().collect(),
+                name: name.to_string(),
+                version: version.to_string(),
+                properties: match tag {
+                    "" => Vec::new(),
+                    _ => vec![("docker:tag", tag.to_string())],
+                },
                 ..Package::default()
             };
-            out.ask(purl("julia", name, "", &[("uuid", uuid)]), scope, package);
+            let purl = purl("docker", name, version, host.as_slice());
+            out.ask(purl, Scope::Required, package);
+        }
+        if words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("as"))
+        {
+            stages.extend(words.next());
         }
     }
     Ok(out)
@@ -1573,6 +1784,103 @@ CEnum = "0.5"
                 "pkg:julia/Test?uuid=8dfed614-e22c-5e08-85e1-65c5234f0b40 Excluded",
             ]
         );
+    }
+
+    #[test]
+    fn the_manifest_of_each_language_names_the_packages() {
+        let description = "Package: widgets\nDepends:\n    R (>= 4.2.0)\nImports: cli,\n    rlang (>= 1.1.0),\n    stats\n\
+                           LinkingTo:\n    cpp11\nSuggests:\n    knitr (>= 1.45)\nURL: https://example.org/a,b\n";
+        let nim = "version = \"1.2.0\"\nrequires \"nim >= 2.0.0\"  # it's needed\nrequires \"cligen\", \"checksums>=0.2.0\"\n";
+        let gem = "Gem::Specification.new do |spec|\n  # spec.add_dependency 'old'\n  spec.add_dependency 'rb_sys', '~> 0.9'\n\
+                   \x20 spec.add_development_dependency(\"rake\", \">= 13\", \"< 15\")\nend\n";
+        let lisp = ";;; widgets.el --- Widgets -*- lexical-binding: t; -*-\n\
+                    ;; Package-Requires: ((emacs \"29.1\")\n;;   (org \"9.5\"))\n(defun widgets () (message \"(x)\"))\n";
+        let flake = r#"{"root": "root", "nodes": {
+            "nixpkgs": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "narHash": "sha256-x",
+                                   "rev": "50ab793786d9de88ee30ec4e4c24fb4236fc2674"}},
+            "here": {"locked": {"type": "path", "path": "/src"}},
+            "root": {"inputs": {"nixpkgs": "nixpkgs"}}}}"#;
+        let container = "ARG X=1\nFROM --platform=linux/amd64 rust:1.89.0-slim AS build\nRUN echo from\nFROM build AS test\n\
+                         FROM ghcr.io/acme/base:3@sha256:00ff\nFROM scratch\n";
+        for (name, text, found) in [
+            (
+                "DESCRIPTION",
+                description,
+                vec![
+                    "pkg:cran/cli Required",
+                    "pkg:cran/cpp11 Required",
+                    "pkg:cran/knitr Optional",
+                    "pkg:cran/rlang Required",
+                ],
+            ),
+            (
+                "widgets.nimble",
+                nim,
+                vec![
+                    "pkg:generic/checksums Required",
+                    "pkg:generic/cligen Required",
+                    "pkg:generic/nim Required",
+                ],
+            ),
+            (
+                "widgets.gemspec",
+                gem,
+                vec!["pkg:gem/rake Excluded", "pkg:gem/rb_sys Required"],
+            ),
+            (
+                "widgets.el",
+                lisp,
+                vec!["pkg:generic/emacs Required", "pkg:generic/org Required"],
+            ),
+            (
+                "flake.lock",
+                flake,
+                vec!["pkg:github/nixos/nixpkgs@50ab793786d9de88ee30ec4e4c24fb4236fc2674 Required"],
+            ),
+            (
+                "Dockerfile",
+                container,
+                vec![
+                    "pkg:docker/acme/base@sha256:00ff?repository_url=ghcr.io Required",
+                    "pkg:docker/rust@1.89.0-slim Required",
+                ],
+            ),
+        ] {
+            assert_eq!(packages(name, text), found, "{name}");
+        }
+
+        let Inventory(listing) = inventory(&[("widgets.gemspec", gem)], &[]).unwrap();
+        let range = ("meerkat:requirement", ">= 13, < 15".to_string());
+        assert!(listing.packages["pkg:gem/rake"].properties.contains(&range));
+
+        let variable = inventory(&[("Dockerfile", "FROM alpine:${VERSION}\n")], &[]).unwrap_err();
+        assert!(format!("{variable:#}").contains("alpine:${VERSION}"));
+    }
+
+    #[test]
+    fn the_files_of_a_project_are_found_by_their_names() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("subprojects")).unwrap();
+        for (name, text) in [
+            ("widgets.el", ";; Package-Requires: ((emacs \"29.1\"))\n"),
+            ("other.el", "(provide 'other)\n"),
+            ("widgets.nimble", ""),
+            ("uv.lock", ""),
+            ("pyproject.toml", ""),
+            ("flake.lock", ""),
+            ("subprojects/lua.wrap", ""),
+        ] {
+            fs::write(dir.path().join(name), text).unwrap();
+        }
+        let (release, dev) = Inventory::files_in(dir.path()).unwrap();
+        let expected = [
+            "uv.lock",
+            "widgets.nimble",
+            "widgets.el",
+            "subprojects/lua.wrap",
+        ];
+        assert_eq!(release, expected.map(|name| dir.path().join(name)));
+        assert_eq!(dev, [dir.path().join("flake.lock")]);
     }
 
     #[test]

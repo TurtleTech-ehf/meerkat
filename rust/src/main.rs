@@ -224,12 +224,11 @@ enum Commands {
     /// the same document.
     ExportSbom {
         /// Lock file or manifest of what goes into the release; can be repeated (default: the
-        /// files that [sbom] in the manifest names, or every Cargo.lock, uv.lock or
-        /// pyproject.toml, package-lock.json, bun.lock, pnpm-lock.yaml, build.zig.zon, fpm.toml,
-        /// Project.toml and subprojects/*.wrap that is here)
+        /// files that [sbom] in the manifest names, or every one here that has a known name)
         #[arg(long)]
         lockfile: Vec<PathBuf>,
-        /// The same for what only builds, tests or documents the project (default: pixi.lock)
+        /// The same for what only builds, tests or documents the project (default: pixi.lock and
+        /// flake.lock)
         #[arg(long)]
         dev_lockfile: Vec<PathBuf>,
         #[arg(long)]
