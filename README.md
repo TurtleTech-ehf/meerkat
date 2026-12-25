@@ -129,7 +129,7 @@ Install it with the extra `site`. Guide: [meerkat.turtletech.us/docs/sphinx-site
 
 ## Bills of materials
 
-`meerkat export-sbom` writes one CycloneDX 1.6 document from the lock files and manifests of Rust, Python, JavaScript, conda, Zig, Fortran, Julia and Meson projects. The action `TurtleTech-ehf/meerkat/setup` puts the program of a release on the `PATH` of a workflow. Guide: [meerkat.turtletech.us/docs/sbom.html](https://meerkat.turtletech.us/docs/sbom.html).
+`meerkat export-sbom` writes one CycloneDX 1.6 document from the lock files and manifests of Rust, Python, JavaScript, conda, Zig, Fortran, Julia, R, Nim, Ruby, Emacs Lisp and Meson projects. The action `TurtleTech-ehf/meerkat/setup` puts the program of a release on the `PATH` of a workflow. Guide: [meerkat.turtletech.us/docs/sbom.html](https://meerkat.turtletech.us/docs/sbom.html).
 
 ## Sphinx discoverability
 
