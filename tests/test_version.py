@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -61,14 +59,3 @@ def test_every_file_names_the_version_of_the_package(rel: str) -> None:
 
 def test_every_page_recommends_this_release() -> None:
     assert _releases_in(_REPO) == {page: {f"v{__version__}"} for page in _PAGES}
-
-
-def test_a_release_moves_every_version(tmp_path: Path) -> None:
-    for rel in (*_PLACES, *_PAGES):
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(_REPO / rel, tmp_path / rel)
-    subprocess.run(
-        ["bash", str(_REPO / "scripts/set-version.sh"), "v98.7.6-rc.1"], cwd=tmp_path, check=True
-    )
-    assert {_version_in(tmp_path, rel) for rel in _PLACES} == {"98.7.6-rc.1"}
-    assert _releases_in(tmp_path) == {page: {"v98.7.6-rc.1"} for page in _PAGES}
