@@ -12,6 +12,8 @@ Sections
 --------
 
 ``[project]``
+  Every command except ``export-sbom`` needs this table.
+
   * ``name`` -- Display title.
   * ``slug`` -- URL-safe identifier used in rollups.
   * ``docs_url`` -- Base URL of the documentation site.
@@ -34,6 +36,10 @@ Sections
 
 ``[sbom]``
   * ``lockfiles``, ``dev_lockfiles`` -- the files that :doc:`sbom` reads.
+
+``[version]``
+  * ``files`` -- the pages that name the version. The `release script
+    <https://github.com/stackhands/.github/tree/main/tools>`__ reads this table, and meerkat does not.
 
 ``[output]``
   * ``format`` -- ``org``, ``myst``, ``hugo``, or ``mkdocs``.
