@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -589,6 +591,25 @@ def test_the_program_for_rust_pages_has_the_version_of_its_package(
     first, second = sphinx_site._rustdocgen(), sphinx_site._rustdocgen()
     assert first == second == f"{tmp_path}/meerkat/sphinx-rustdocgen@1.3.0/bin/sphinx-rustdocgen"
     assert [command[-1] for command in runs] == ["sphinx-rustdocgen@1.3.0"]
+
+
+def test_a_download_waits_for_a_busy_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[int | bytes] = [503, 429, b"map"]
+    waits: list[int] = []
+
+    def urlopen(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            raise HTTPError(request.full_url, answer, "no answer", {}, None)
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(pins.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(pins.time, "sleep", waits.append)
+    assert pins._download("https://example.org/map.png") == b"map"
+    answers.append(404)
+    with pytest.raises(ExtensionError, match="404"):
+        pins._download("https://example.org/map.png")
+    assert waits == [2, 4]
 
 
 def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

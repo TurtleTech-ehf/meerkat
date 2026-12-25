@@ -17,6 +17,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
+from urllib.error import HTTPError
 
 from sphinx.errors import ExtensionError
 
@@ -24,7 +25,7 @@ from meerkat.http import DEFAULT_USER_AGENT
 
 _DATA_SET = re.compile(r"([\w-]+/[\w.-]+) ([0-9a-f]{40})")
 _ADDRESS = re.compile(r"[a-z]+://\S+/")
-_ATTEMPTS = 3
+_ATTEMPTS = 6
 
 
 def write_pinned(pin: Path, output: Path) -> None:
@@ -80,7 +81,8 @@ def _download(address: str) -> bytes:
             with urllib.request.urlopen(request, timeout=60) as answer:
                 return bytes(answer.read())
         except OSError as reason:
-            if attempt == _ATTEMPTS:
+            refused = isinstance(reason, HTTPError) and reason.code < 500
+            if attempt == _ATTEMPTS or (refused and reason.code not in (408, 429)):
                 raise ExtensionError(f"{address}: {reason}") from reason
             time.sleep(2**attempt)
     raise AssertionError("the last attempt returns or raises")
