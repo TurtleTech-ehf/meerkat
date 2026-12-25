@@ -160,8 +160,9 @@ The keywords above a block, such as its caption, belong to the picture then."
         (with-temp-buffer
           (insert (org-element-property :value block))
           (unless (eq 0 (call-process-region
-                         nil nil "dot" t t nil "-Tsvg" "-Gfontname=sans-serif"
-                         "-Nfontname=sans-serif" "-Efontname=sans-serif" "-o" picture))
+                         nil nil "dot" t t nil "-Tsvg" "-Gbgcolor=transparent"
+                         "-Gfontname=sans-serif" "-Nfontname=sans-serif"
+                         "-Efontname=sans-serif" "-o" picture))
             (error "Graphviz: %s" (string-trim (buffer-string)))))
         (goto-char (org-element-property :post-affiliated block))
         (delete-region (point) (save-excursion (re-search-forward "^[ \t]*#\\+end_src.*\n?")))
