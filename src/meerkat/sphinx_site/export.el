@@ -18,8 +18,14 @@
 ;;   [[man:bwrap(1)]]                   :manpage:`bwrap(1)`
 ;;   [[term:EESSI]]                     :term:`EESSI`
 ;;   [[ref:a-label]]                    :ref:`a-label`
+;;
+;; Citations write the roles of sphinxcontrib-bibtex, and #+print_bibliography: its list:
+;;
+;;   [cite:@one;@two]                   :cite:p:`one,two`
+;;   [cite/t:@one]                      :cite:t:`one`
 
 (require 'cl-lib)
+(require 'oc)
 (require 'org)
 (require 'ox)
 
@@ -74,6 +80,15 @@ A role holds no other markup, so TEXT loses its quotes."
             (meerkat-role (format role (match-string 1 path)) (match-string 2 path) text))
            ;; rust:anyhow::Error names no kind.
            (t (meerkat-role (format role "any") path text))))))
+
+(org-cite-register-processor 'meerkat
+  :cite-styles '(("text" "t") ("nil"))
+  :export-citation
+  (lambda (citation style _backend _info)
+    (format ":cite:%s:`%s`" (if (member (car style) '("text" "t")) "t" "p")
+            (string-join (org-cite-get-references citation t) ",")))
+  :export-bibliography (lambda (&rest _) ".. bibliography::\n   :all:\n"))
+(push '(rst meerkat) org-cite-export-processors)
 
 (defun meerkat-file-link (link text info)
   "The role of Sphinx for a LINK to a file, or nil when another link or an image is meant."

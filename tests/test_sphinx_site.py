@@ -301,6 +301,17 @@ def test_org_pages_become_pages_of_the_site(build: Build, tmp_path: Path) -> Non
 
 
 @needs_emacs
+def test_a_citation_names_the_entries_of_the_bibliography(tmp_path: Path) -> None:
+    page = "Rings [cite:@one;@two] follow [cite/t:@three].\n\n#+print_bibliography:\n"
+    (tmp_path / "org").mkdir()
+    (tmp_path / "org/rings.org").write_text(page, encoding="utf-8")
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/rings.rst").read_text(encoding="utf-8")
+    assert "Rings :cite:p:`one,two` follow :cite:t:`three`." in text
+    assert ".. bibliography::\n   :all:\n" in text
+
+
+@needs_emacs
 def test_only_changed_pages_are_written(tmp_path: Path) -> None:
     pages, output = tmp_path / "org", tmp_path / "rst"
     pages.mkdir()
