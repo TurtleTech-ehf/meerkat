@@ -3,6 +3,39 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.10.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.9.0..v0.10.0) - 2026-12-25
+The Sphinx set-up `meerkat.sphinx_site` writes more of a manual by itself.
+
+- The changelog of the project is a page of the manual.
+- Graphviz draws the dot blocks of Org pages.
+- The directive `hero` writes the title block of a front page.
+- A file `docs/NAME.pin` lists files on another server with their checksums. The build fetches them.
+- A page can print the numbers of `meerkat fetch`, such as `|github.release_count|`.
+- The typefaces and the script for diagrams come from the site itself. No page asks another server for them.
+- Org citations work with sphinxcontrib-bibtex. The generators of Rust and Doxygen pages are found.
+- An Org page has no contents list at its top. The theme shows the headings beside the page.
+
+Install the extra `site` again, because it needs `myst-parser` now.
+
+#### Features
+- (**sphinx-site**) serve pinned files and print the statistics - ([89533aa](https://github.com/TurtleTech-ehf/meerkat/commit/89533aa0b89298ed3ef3d9bb00d246d81da1c1c7)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) show the preview picture that a page names - ([2195cc5](https://github.com/TurtleTech-ehf/meerkat/commit/2195cc534d393cd4a9deada963fc027480d1e96a)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) draw the dot blocks of Org pages - ([504b65e](https://github.com/TurtleTech-ehf/meerkat/commit/504b65ef31c34ef29ef8bdc939786a8acccb660b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) write the citations of Org pages for sphinxcontrib-bibtex - ([289e5dc](https://github.com/TurtleTech-ehf/meerkat/commit/289e5dc020ceda585af5b5e78513587dc21a18ae)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) find the generators of Rust and Doxygen pages - ([14a5066](https://github.com/TurtleTech-ehf/meerkat/commit/14a50667e565111e922574e8a1d6cf4805bd9c41)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) add the title block of a front page - ([fe13567](https://github.com/TurtleTech-ehf/meerkat/commit/fe13567e4107721118e8da3adbb2d2439ec8e4f3)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) show the changelog, pinned pictures and the brand fonts - ([59cc09f](https://github.com/TurtleTech-ehf/meerkat/commit/59cc09f93d37a68c9e034df5cfcf93bbdc5524ac)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**sphinx-site**) wait longer for a busy server - ([ce9b46c](https://github.com/TurtleTech-ehf/meerkat/commit/ce9b46c6286bf4c57abb0768fbb2efd744ed370b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) draw a figure without a ground of its own - ([557588a](https://github.com/TurtleTech-ehf/meerkat/commit/557588a290ff86913d5bb296717c011a88e5a9e2)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) print no contents list when a page asks for one - ([aa0923f](https://github.com/TurtleTech-ehf/meerkat/commit/aa0923fd7490f33a7c422b63da4ca6ae2e46d8a8)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) keep the link of a picture that has a twin - ([cd0f974](https://github.com/TurtleTech-ehf/meerkat/commit/cd0f97428b4bf60f292b8e719e7c4429f806c3d9)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) give the citation extension a copy of the citation - ([d1601d3](https://github.com/TurtleTech-ehf/meerkat/commit/d1601d39331b73e0791266e9a4f8094f31a2961b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) build a manual that has no address of its own - ([21cc904](https://github.com/TurtleTech-ehf/meerkat/commit/21cc9044454784892b44ec54202fb68f4d706426)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- (**sphinx-site**) say plainly what cargo doc leaves out - ([c7ca1e2](https://github.com/TurtleTech-ehf/meerkat/commit/c7ca1e2fd1ce51fa383450f3f7f2144c36988f89)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.9.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.8.1..v0.9.0) - 2026-12-25
 The command `meerkat export-sbom` reads the manifests of more projects: R packages, Nim, Ruby, Emacs Lisp, Nix
 flakes and container files. The bill of materials then lists what these manifests ask for.
