@@ -3,6 +3,42 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.8.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.4..v0.8.0) - 2026-12-25
+`meerkat export-sbom` reads every lock file and manifest of a project: Rust, Python, JavaScript, conda, Zig, Fortran,
+Julia and Meson. Without options it describes the project in the current directory. Older versions read one
+`Cargo.lock`, and without options they gave the document the name and the repository of meerkat.
+
+- A package without a version or a source is an error, because the document would hide it.
+- The action `TurtleTech-ehf/meerkat/setup` puts the program of a release on the `PATH` of a workflow, after a check of
+  where it was built.
+- The workflow `stats.yml` refreshes the statistics of a repository each week and commits them, or opens a pull request.
+- `extensions = ["meerkat.sphinx_site"]` sets up a whole Sphinx manual from `CITATION.cff` and `meerkat.toml`. Install it
+  with the extra `site`.
+
+#### Features
+- (**ci**) refresh the statistics of any repository with one workflow - ([37193f9](https://github.com/TurtleTech-ehf/meerkat/commit/37193f9ad54400a58d5f0fdaee585cc4fc0f87b1)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sbom**) take the lock files from meerkat.toml, and install the program in a workflow - ([8bac32c](https://github.com/TurtleTech-ehf/meerkat/commit/8bac32c69b9cadf88481dfbc45a61c9973723b0c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sbom**) read every lock file and manifest of a project - ([b5600f0](https://github.com/TurtleTech-ehf/meerkat/commit/b5600f0e9b2e5eff0464fd0347bd3366dc37fa0b)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) bring the pages of cargo doc, Zig and Doxygen into a manual - ([a121641](https://github.com/TurtleTech-ehf/meerkat/commit/a121641124569385b8e9e78a6d772b76b43c6352)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) print the icons for phones and the size of the shared picture - ([937d655](https://github.com/TurtleTech-ehf/meerkat/commit/937d655831283235897f875318fff9607c54be93)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) let a manual add its own entries to the navigation - ([e85bcb3](https://github.com/TurtleTech-ehf/meerkat/commit/e85bcb3259f7b1f07423d4dcb18f1c5d5ff0958c)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) set up a documentation site from the files of its project - ([b72a0fa](https://github.com/TurtleTech-ehf/meerkat/commit/b72a0fa77ba76d19cb2e036e520290c1ba6df631)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**deps**) read the clock with jiff - ([262e958](https://github.com/TurtleTech-ehf/meerkat/commit/262e958ace9cad77cf456e7c66b20604a2c4864f)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx**) lead the menu to the first page of a part - ([53160ac](https://github.com/TurtleTech-ehf/meerkat/commit/53160acc40bf92a65e04652fdcfbe310574b8b2e)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- set up the manual with meerkat.sphinx_site - ([6b5f86b](https://github.com/TurtleTech-ehf/meerkat/commit/6b5f86b52ba22f915b43b3f6539f297e082ef970)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Build & Packaging
+- (**deps**) add yaml-rust2 to read the YAML lock files - ([b301a6e](https://github.com/TurtleTech-ehf/meerkat/commit/b301a6edd03cf88e29257f5a5f5b718415340b68)) - [@HaoZeke](https://github.com/HaoZeke)
+#### CI & Automation
+- (**docs**) build the manual on each push, with warnings as errors - ([7d87a7f](https://github.com/TurtleTech-ehf/meerkat/commit/7d87a7fc6d0b00e6a372b698e5c8b315bf042db2)) - [@HaoZeke](https://github.com/HaoZeke)
+- mark the repository as public - ([d1673a3](https://github.com/TurtleTech-ehf/meerkat/commit/d1673a3f5c48599dc25a50b1fd57f545e3656fd9)) - [@HaoZeke](https://github.com/HaoZeke)
+- follow the shared policy for repositories - ([6c417b6](https://github.com/TurtleTech-ehf/meerkat/commit/6c417b678d2ac803d261db6dc34e9bcfe0edb7b4)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Refactoring
+- (**sphinx**) read meerkat.toml in one place - ([d81b1eb](https://github.com/TurtleTech-ehf/meerkat/commit/d81b1eb31925b3ac9eb96514bd196bbf94e61b12)) - [@HaoZeke](https://github.com/HaoZeke)
+- say in names and docstrings what comments said - ([fdf1720](https://github.com/TurtleTech-ehf/meerkat/commit/fdf1720fb4785edf38bc452f2d8f7871155c92cd)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.7.4](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.3..v0.7.4) - 2026-12-23
 The binaries for Linux and macOS are attached to this release. 0.7.2 and 0.7.3 have none, because their release
 workflow failed. The program and the action are the same as in 0.7.3.
