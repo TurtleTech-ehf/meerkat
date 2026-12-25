@@ -9,6 +9,7 @@ before Sphinx looks for its sources. A value that ``conf.py`` sets itself wins.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -144,9 +145,8 @@ def _on_config_inited(app: Any, config: Any) -> None:
             write_pages(pages, source)
     repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
     app._meerkat_changelog = _write_changelog(config, root, source, repository)
-    for pin in (root / "docs/figures.pin", here / "figures.pin"):
-        if pin.is_file():
-            write_pinned(pin, source / "_figures")
+    for pin in sorted({*(root / "docs").glob("*.pin"), *here.glob("*.pin")}):
+        write_pinned(pin, source / f"_{pin.stem}")
     citation = root / "CITATION.cff"
     if "sphinx_ookcite" in config.extensions and citation.is_file():
         _copy(citation, source)  # the extension reads no file outside of the manual
@@ -158,7 +158,11 @@ def _on_config_inited(app: Any, config: Any) -> None:
     name = str(cff.get("title") or "").partition(":")[0]
     people = ", ".join(person_name(person) for person in cff.get("authors") or [])
     version = str(cff.get("version") or "")
-    antics = read_manifest(root / "meerkat.toml").get("antics", {})
+    manifest = read_manifest(root / "meerkat.toml")
+    antics = manifest.get("antics", {})
+    snapshot = root / manifest.get("output", {}).get("json", "docs/source/_static/stats.json")
+    if snapshot.is_file():
+        config.rst_epilog = f"{config.rst_epilog or ''}\n{_numbers(snapshot)}"
     found = {
         **_SETTINGS,
         "project": name,
@@ -216,6 +220,21 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "source_version": "main",
         **config.html_context,
     }
+
+
+def _numbers(snapshot: Path) -> str:
+    """A name for each number that ``meerkat fetch`` wrote, such as ``|github.release_count|``."""
+
+    def names(table: dict[str, Any], place: str) -> Iterator[str]:
+        for key, value in table.items():
+            if isinstance(value, dict):
+                yield from names(value, f"{place}{key}.")
+            elif isinstance(value, int | float):
+                yield f".. |{place}{key}| replace:: {value:,}\n"
+
+    table = json.loads(snapshot.read_text(encoding="utf-8"))
+    day = str(table.get("updated_utc"))[:10]
+    return f".. |updated_utc| replace:: {day}\n{''.join(names(table, ''))}"
 
 
 def _copy(path: Path, folder: Path) -> None:

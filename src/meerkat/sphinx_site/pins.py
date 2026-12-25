@@ -20,6 +20,8 @@ from pathlib import Path, PurePosixPath
 
 from sphinx.errors import ExtensionError
 
+from meerkat.http import DEFAULT_USER_AGENT
+
 _DATA_SET = re.compile(r"([\w-]+/[\w.-]+) ([0-9a-f]{40})")
 _ADDRESS = re.compile(r"[a-z]+://\S+/")
 _ATTEMPTS = 3
@@ -72,9 +74,10 @@ def pinned(address: str, digest: str) -> Path:
 
 
 def _download(address: str) -> bytes:
+    request = urllib.request.Request(address, headers={"User-Agent": DEFAULT_USER_AGENT})
     for attempt in range(1, _ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(address, timeout=60) as answer:
+            with urllib.request.urlopen(request, timeout=60) as answer:
                 return bytes(answer.read())
         except OSError as reason:
             if attempt == _ATTEMPTS:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -471,6 +472,27 @@ def test_the_link_around_a_picture_goes_with_it(build: Build) -> None:
         site.text("index.html"),
     )
     assert shown == [("light-only", "map"), ("dark-only", "map-dark")]
+
+
+def test_each_pin_file_fills_its_folder(build: Build, tmp_path: Path) -> None:
+    pin = _pin(tmp_path / "shop", {"v1/demo.txt": b"a program"})
+    site = build(
+        {"docs/source/index.rst": _page("A"), "docs/downloads.pin": pin.read_bytes()},
+        conf='html_extra_path = ["_downloads"]',
+    )
+    assert site.text("v1/demo.txt") == "a program"
+
+
+def test_a_page_prints_the_numbers_of_the_statistics(build: Build) -> None:
+    snapshot = {"updated_utc": "2026-12-19T14:04:19Z", "github": {"release_downloads": 12345}}
+    text = "On |updated_utc| there were |github.release_downloads| downloads."
+    site = build(
+        {
+            "docs/source/index.rst": _page("A", text),
+            "docs/source/_static/stats.json": json.dumps(snapshot),
+        }
+    )
+    assert "On 2026-12-19 there were 12,345 downloads." in site.text("index.html")
 
 
 def test_a_front_page_begins_with_a_title_block(build: Build) -> None:

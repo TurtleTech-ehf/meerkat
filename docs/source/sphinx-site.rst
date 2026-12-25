@@ -140,6 +140,13 @@ each file:
 The build puts the files into the folder ``_figures`` beside ``conf.py``, and a page shows
 ``/_figures/atlas/cage-web.png``. A file with another digest stops the build.
 
+Every other file ``docs/NAME.pin`` fills the folder ``_NAME`` in the same way. With
+``html_extra_path = ["_downloads"]`` in ``conf.py`` the site serves the files of
+``docs/downloads.pin`` under their own names.
+
+A page prints a number of the file that ``meerkat fetch`` writes by its place there.
+``|github.release_downloads|`` is one of them, and ``|updated_utc|`` gives the day.
+
 Pages of other generators
 -------------------------
 
