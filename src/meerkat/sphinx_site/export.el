@@ -120,10 +120,16 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
       (lambda (node) (unless (stringp node) (org-element-properties-resolve node t) nil))))
   tree)
 
+(defvar meerkat-description ""
+  "What the page is about, for search engines.")
+
 (defun meerkat-page (text _backend info)
-  "TEXT of a page, with the name of its source on top."
-  (format ".. Written by meerkat from %s\n\n%s"
-          (file-name-nondirectory (plist-get info :input-file)) text))
+  "TEXT of a page, with the name of its source on top and the description below."
+  (concat ".. Written by meerkat from "
+          (file-name-nondirectory (plist-get info :input-file))
+          "\n\n" text
+          (unless (string-empty-p meerkat-description)
+            (concat "\n.. meta::\n   :description: " meerkat-description "\n"))))
 
 (defun meerkat-export ()
   "Write the pages that the command line names."
@@ -146,7 +152,9 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
           (let ((rst (expand-file-name (concat (file-name-sans-extension page) ".rst") to)))
             (make-directory (file-name-directory rst) t)
             (with-current-buffer (find-file-noselect (expand-file-name page from))
-              (org-export-to-file 'rst rst)
+              (let ((meerkat-description
+                     (string-join (cdar (org-collect-keywords '("DESCRIPTION"))) " ")))
+                (org-export-to-file 'rst rst))
               (kill-buffer)))
         (error
          (cl-incf failed)

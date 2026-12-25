@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -17,7 +18,8 @@ pytest.importorskip("shibuya")
 from sphinx.errors import ExtensionError
 from sphinx.testing.util import SphinxTestApp
 
-from meerkat.sphinx_site import org
+from meerkat import sphinx_site
+from meerkat.sphinx_site import changelog, org, pins
 
 _CFF = """\
 cff-version: 1.2.0
@@ -43,6 +45,24 @@ _TABLE = """
 _PNG_1200_BY_630 = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x02\x76"
 
 Build = Callable[..., SimpleNamespace]
+
+
+@pytest.fixture(autouse=True)
+def fonts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pin of one small file on this disk, in place of the fonts of every site."""
+    monkeypatch.setattr(sphinx_site, "_FONTS", _pin(tmp_path / "store", {"demo@1/a.css": b"a{}"}))
+
+
+def _pin(store: Path, files: dict[str, bytes]) -> Path:
+    """Write ``files``, and the pin file that names them with their digests."""
+    lines = [f"{store.as_uri()}/"]
+    for name, text in files.items():
+        (store / name).parent.mkdir(parents=True, exist_ok=True)
+        (store / name).write_bytes(text)
+        lines.append(f"{hashlib.sha256(text).hexdigest()}  {name}")
+    pin = store.with_suffix(".pin")
+    pin.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return pin
 
 
 @pytest.fixture
@@ -232,6 +252,7 @@ echo unseen
 """
 _GUIDE = """\
 #+title: The guide
+#+description: Where the kit ends.
 
 * The end
 :PROPERTIES:
@@ -272,6 +293,8 @@ def test_org_pages_become_pages_of_the_site(build: Build, tmp_path: Path) -> Non
     assert "ran.txt" in article and "unseen" not in article
     assert not list(tmp_path.rglob("ran.txt"))
     assert "2026-12-24" not in article
+    guide = site.text("guide.html")
+    assert re.search(r'<meta (?=[^>]*"description")[^>]*"Where the kit ends\."', guide)
     assert "https://github.com/example/demo.kit/blob/main/docs/orgmode/index.org" in home
     assert "The name =EESSI_USER_INSTALL= stands" in site.text("llms-full.txt")
     assert not (source / "gone.rst").exists() and (source / "kept.rst").exists()
@@ -314,9 +337,125 @@ def test_a_missing_emacs_and_a_changed_converter_are_named(
     with pytest.raises(ExtensionError, match="Emacs is needed"):
         org.write_pages(tmp_path, tmp_path / "rst")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    converter = tmp_path / "meerkat" / f"ox-rst-{org._OX_RST_SHA256[:12]}.el"
+    converter = tmp_path / "meerkat" / f"{org._OX_RST_SHA256[:16]}-ox-rst.el"
     converter.parent.mkdir()
     converter.write_text("changed", encoding="utf-8")
     with pytest.raises(ExtensionError, match="SHA-256"):
-        org._converter()
+        pins.pinned(org._OX_RST, org._OX_RST_SHA256)
     assert not converter.exists()
+
+
+_CHANGELOG = """\
+# Changelog
+
+All notable changes. The [guide](docs/guide.md) and [the site](https://demo.example) say more.
+
+- - -
+## v1.4.2 - 2026-12-01
+<!-- a note -->
+#### Features
+- a thing
+
+```sh
+# no heading
+```
+
+- - -
+## v1.4.1 - 2026-11-01
+### Upgrade
+#### From 1.3
+"""
+
+
+def test_the_changelog_is_a_page_of_the_manual(build: Build, tmp_path: Path) -> None:
+    files = {"CITATION.cff": _CFF, "CHANGELOG.md": _CHANGELOG, "docs/source/index.rst": _page("A")}
+    site = build(files, tracked=".")
+    page = site.text("changelog.html")
+    article = page.partition("<article")[2].partition("</article>")[0]
+    assert re.findall(r"<h([1-6])>([^<]+)", article) == [
+        ("1", "Changelog"),
+        ("2", "v1.4.2 - 2026-12-01"),
+        ("3", "Features"),
+        ("2", "v1.4.1 - 2026-11-01"),
+        ("3", "Upgrade"),
+        ("4", "From 1.3"),
+    ]
+    assert "# no heading" in page
+    for link in ("docs/guide.md", "CHANGELOG.md"):
+        assert f'href="https://github.com/example/demo.kit/blob/main/{link}"' in page
+    assert 'href="https://demo.example"' in page
+    assert "changelog" in site.text("llms.txt")
+    assert site.warnings == ""
+
+
+def test_a_manual_keeps_its_own_changelog(build: Build, tmp_path: Path) -> None:
+    history = ":orphan:\n\n" + _page("History")
+    files = {"docs/source/index.rst": _page("A"), "docs/source/changelog.rst": history}
+    site = build({"CHANGELOG.md": _CHANGELOG, **files})
+    assert "History" in site.text("changelog.html")
+    assert not (tmp_path / "docs/source/changelog.md").exists()
+
+
+def test_a_changelog_without_a_title_gets_one() -> None:
+    text = "# demo 2\n\n### Added\n\nTitle\n---\n\n# demo 1\n"
+    page = "# Changelog\n\n## demo 2\n\n### Added\n\nTitle\n---\n\n## demo 1\n"
+    assert changelog._as_page(text, "") == page
+
+
+def test_a_picture_for_the_other_theme_stands_beside_its_twin(build: Build) -> None:
+    pictures = {f"docs/source/{name}.png": _PNG_1200_BY_630 for name in ("map", "map-dark", "sky")}
+    figures = "\n\n".join(f".. figure:: {name}.png\n   :alt: {name}" for name in ("map", "sky"))
+    site = build({"docs/source/index.rst": _page("A", figures), **pictures})
+    shown = re.findall(
+        r'<img alt="(\w+)"(?: class="([\w-]+)")? src="_images/([\w-]+)\.png"',
+        site.text("index.html"),
+    )
+    assert shown == [
+        ("map", "light-only", "map"),
+        ("map", "dark-only", "map-dark"),
+        ("sky", "", "sky"),
+    ]
+
+
+def test_a_site_brings_its_fonts(build: Build) -> None:
+    site = build({"docs/source/index.rst": _page("A")})
+    assert "_static/fonts/demo@1/a.css" in site.text("index.html").replace("%40", "@")
+    assert site.text("_static/fonts/demo@1/a.css") == "a{}"
+    assert "googleapis" not in site.text("index.html")
+
+
+def test_a_site_brings_the_script_for_its_diagrams(
+    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("sphinxcontrib.mermaid")
+    script = {"mermaid@1/dist/mermaid.min.js": b"globalThis.mermaid = 1;\n"}
+    monkeypatch.setattr(sphinx_site, "_MERMAID", _pin(tmp_path / "npm", script))
+    site = build(
+        {"docs/source/index.rst": _page("A", ".. mermaid::\n\n   graph LR; a --> b")},
+        conf='extensions.append("sphinxcontrib.mermaid")\n',
+    )
+    assert "cdn.jsdelivr.net" not in site.text("index.html")
+    name = "_static/mermaid/mermaid@1/dist/mermaid.mjs"
+    assert name in site.text("index.html").replace("%40", "@")
+    assert site.text(name).endswith("export default globalThis.mermaid;\n")
+
+
+def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    pin = _pin(tmp_path / "figures", {"atlas/map.png": b"map", "sky.png": b"sky"})
+    output = tmp_path / "output"
+    pins.write_pinned(pin, output)
+    assert (output / "atlas/map.png").read_bytes() == b"map"
+    (output / "sky.png").write_bytes(b"changed")
+    pins.write_pinned(pin, output)
+    assert (output / "sky.png").read_bytes() == b"sky"
+
+    text = pin.read_text(encoding="utf-8")
+    for changed, reason in (
+        (text.replace(hashlib.sha256(b"sky").hexdigest(), "0" * 64), "SHA-256"),
+        (text.replace("sky.png", "../sky.png"), "no pin"),
+        ("plot-docs main\n", "no data set"),
+    ):
+        pin.write_text(changed, encoding="utf-8")
+        with pytest.raises(ExtensionError, match=reason):
+            pins.write_pinned(pin, tmp_path / "other")

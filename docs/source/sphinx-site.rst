@@ -41,7 +41,7 @@ What the project files give
   * ``apple-touch-icon.png`` and ``site.webmanifest``: the icons on a phone. The folder
     ``favicons`` can hold them, and the icon, too.
   * ``logo-light.svg`` and ``logo-dark.svg``: the logo, when both are there.
-  * ``og-card.png`` or ``og.png``: the picture that a shared link shows.
+  * ``og-card.png``, ``og-image.png`` or ``og.png``: the picture that a shared link shows.
   * ``custom.css``: the style of the project.
 
 What each page gets
@@ -56,8 +56,51 @@ What each page gets
 * Four badges at the foot. The one about statistics leads to the ``stats`` page of the
   manual, and the one about citations to its ``citation`` page. A manual without them leads to
   the report of the project on SciMap.
+* The fonts Atkinson Hyperlegible Next and JetBrains Mono, from the site itself. A build
+  downloads them once. A project with its own ``partials/webfonts.html`` keeps its fonts.
 * An error page that works at every address, ``llms.txt`` with the title, address and
   description of every page, and ``llms-full.txt`` with their sources.
+
+Extensions of a manual
+----------------------
+
+A manual lists the extensions that only it needs beside ``meerkat.sphinx_site``. Four of them get
+settings here:
+
+* ``sphinxcontrib.mermaid`` takes its script from the site itself, as the pages do with the fonts.
+* ``sphinxcontrib.bibtex`` reads the file ``references.bib`` beside ``conf.py``.
+* ``sphinxcontrib_rust`` writes its pages to the folder ``crates`` beside ``conf.py`` in each build,
+  and a path in ``rust_crates`` is relative to ``conf.py``.
+* ``sphinx_ookcite`` stops the build when it cannot read a collection within 25 seconds.
+
+The changelog
+-------------
+
+The file ``CHANGELOG.md`` of the repository is the page ``changelog`` of the manual. Add
+``changelog`` to a table of contents to show it there. ``meerkat_changelog_page`` in ``conf.py``
+gives it another name, such as ``reference/changelog``, and an empty name leaves it out. A manual
+that has a page of that name keeps its own page.
+
+Links from the changelog to files of the repository lead to these files on GitHub. Name the
+written ``changelog.md`` in ``.gitignore``.
+
+Pictures
+--------
+
+A picture ``map.png`` with a ``map-dark.png`` beside it is the one for the light theme, and the
+page shows ``map-dark.png`` in the dark theme. With ``map-light.png`` it is the other way round.
+
+Pictures can live in a data set on Hugging Face instead of the repository. The file
+``docs/figures.pin`` names the data set and its commit, and then the SHA-256 and the path of
+each file:
+
+.. code-block:: text
+
+   HaoZeke/plot-docs 0cc7d58384298b6cac2f0075db8b708b24813ce3
+   17a889f7d903cb310f40593ec714eb7ecbdff8442316d225cb30b7b7e4da56b2  atlas/cage-web.png
+
+The build puts the files into the folder ``_figures`` beside ``conf.py``, and a page shows
+``/_figures/atlas/cage-web.png``. A file with another digest stops the build.
 
 Pages of other generators
 -------------------------
@@ -81,6 +124,8 @@ The pages below ``docs/orgmode`` are written as reStructuredText beside ``conf.p
 Sphinx looks for its sources. A page that has not changed is not written again, and a page whose
 Org file is gone goes too. A file without the line ``Written by meerkat`` on top stays as it is.
 Name the written pages in ``.gitignore``. They need Emacs 29 or newer.
+
+A line ``#+description:`` gives the description of the page for search engines and ``llms.txt``.
 
 The conversion runs no source block, and prints no date, author or table of contents. A name
 such as ``EESSI_USER_INSTALL`` needs no quoting: only ``a_{b}`` and ``a^{b}`` lower or raise a
