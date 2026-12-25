@@ -21,6 +21,7 @@ pub mod model;
 mod paths;
 pub mod render;
 pub mod rollup;
+pub mod sbom;
 pub mod standards;
 pub mod sustainability;
 pub mod svg;
