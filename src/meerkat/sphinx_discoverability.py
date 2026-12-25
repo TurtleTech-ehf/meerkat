@@ -12,9 +12,11 @@ Canonical URLs and sitemap ``<loc>`` values share :func:`canonical_url`.
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import re
+import struct
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -722,7 +724,8 @@ def _on_html_page_context(
     if cff_authors and isinstance(cff_authors[0], dict):
         author_name = person_name(cff_authors[0])
     same_as = _merge_same_as(facts[2], cff, getattr(config, "meerkat_extra_same_as", []) or [])
-    image = _absolute_url(base, str(getattr(config, "meerkat_og_image", "") or ""))
+    picture = str(getattr(config, "meerkat_og_image", "") or "")
+    image = _absolute_url(base, picture)
     image_alt = str(getattr(config, "meerkat_og_image_alt", "") or "")
     language = str(getattr(config, "language", "") or "en")
     jsonld = build_jsonld_graph(
@@ -760,6 +763,7 @@ def _on_html_page_context(
         title=title,
         site_name=site_name,
         image=image,
+        image_size=_png_size(Path(getattr(app, "confdir", "."), picture)),
         image_alt=image_alt,
         jsonld=jsonld,
     )
@@ -876,6 +880,16 @@ def _attr(value: str) -> str:
     return html.escape(value, quote=True)
 
 
+@functools.cache
+def _png_size(path: Path) -> tuple[int, ...]:
+    """The width and the height that the first lines of a PNG file state."""
+    if path.suffix != ".png" or not path.is_file():
+        return ()
+    with path.open("rb") as file:
+        start = file.read(24)
+    return struct.unpack(">II", start[16:]) if start.startswith(b"\x89PNG") else ()
+
+
 def _head_tags(
     *,
     description: str,
@@ -883,6 +897,7 @@ def _head_tags(
     title: str,
     site_name: str,
     image: str,
+    image_size: tuple[int, ...],
     image_alt: str,
     jsonld: str,
 ) -> str:
@@ -903,6 +918,8 @@ def _head_tags(
         tags.append(f'<meta property="og:site_name" content="{_attr(site_name)}" />')
     if image:
         tags.append(f'<meta property="og:image" content="{_attr(image)}" />')
+        for side, pixels in zip(("width", "height"), image_size):
+            tags.append(f'<meta property="og:image:{side}" content="{pixels}" />')
         tags.append(f'<meta name="twitter:image" content="{_attr(image)}" />')
         tags.append('<meta name="twitter:card" content="summary_large_image" />')
         if image_alt:

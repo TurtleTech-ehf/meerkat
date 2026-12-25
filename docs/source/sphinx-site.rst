@@ -38,6 +38,8 @@ What the project files give
 
 ``docs/source/_static``
   * ``favicon.svg``, ``favicon.ico`` or ``favicon.png`` -- the icon.
+  * ``apple-touch-icon.png`` and ``site.webmanifest`` -- the icons on a phone. The folder
+    ``favicons`` can hold them, and the icon, too.
   * ``logo-light.svg`` and ``logo-dark.svg`` -- the logo, when both are there.
   * ``og-card.png`` or ``og.png`` -- the picture that a shared link shows.
   * ``custom.css`` -- the style of the project.

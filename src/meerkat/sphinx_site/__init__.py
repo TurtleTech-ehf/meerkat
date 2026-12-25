@@ -111,9 +111,8 @@ def _on_config_inited(app: Any, config: Any) -> None:
             write_pages(pages, source)
 
     def static(*names: str) -> str:
-        return next(
-            (f"_static/{name}" for name in names if (here / "_static" / name).is_file()), ""
-        )
+        places = (f"_static/{folder}{name}" for name in names for folder in ("", "favicons/"))
+        return next((place for place in places if (here / place).is_file()), "")
 
     name = str(cff.get("title") or "").partition(":")[0]
     people = ", ".join(person_name(person) for person in cff.get("authors") or [])
@@ -133,12 +132,18 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "templates_path": [name for name in ["_templates"] if (here / name).is_dir()],
         "html_static_path": [name for name in ["_static"] if (here / name).is_dir()],
         "meerkat_og_image": static("og-card.png", "og.png"),
+        "meerkat_og_image_alt": str(cff.get("title") or ""),
         "meerkat_antics_token": str(antics.get("site_token") or ""),
     }
     for setting, value in found.items():
         if value != "" and not user_set(config, setting):
             setattr(config, setting, value)
 
+    icons = {
+        "apple-touch-icon": static("apple-touch-icon.png"),
+        "manifest": static("site.webmanifest"),
+    }
+    app._meerkat_icons = {rel: path for rel, path in icons.items() if path}
     config.templates_path = [*config.templates_path, str(_HERE / "templates")]
     config.html_static_path = [*config.html_static_path, str(_HERE / "static")]
     repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
@@ -216,6 +221,13 @@ def _on_page_context(
         else None
     )
     context["edit_source_link"] = lambda _filename: link
+
+    icons = "".join(
+        f'<link rel="{rel}" href="{context["pathto"](path, 1)}" />\n'
+        for rel, path in app._meerkat_icons.items()
+    )
+    if "meerkat_head_tags" in context:
+        context["metatags"] = context["meerkat_head_tags"] = context["metatags"] + icons
 
     project = read_manifest(root / "meerkat.toml").get("project", {})
     slug = str(project.get("slug") or options["source_repo"]).replace(".", "-")

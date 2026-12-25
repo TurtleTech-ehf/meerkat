@@ -40,6 +40,9 @@ _TABLE = """
      - two
 """
 
+# The start of a PNG file of 1200 by 630 points.
+_PICTURE = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x02\x76"
+
 Build = Callable[..., SimpleNamespace]
 
 
@@ -48,12 +51,14 @@ def build(tmp_path: Path) -> Iterator[Build]:
     """Build the site of a project with these files, of which Git knows the ``tracked`` ones."""
     apps: list[SphinxTestApp] = []
 
-    def run(files: dict[str, str], tracked: str = "docs", conf: str = "") -> SimpleNamespace:
+    def run(
+        files: dict[str, str | bytes], tracked: str = "docs", conf: str = ""
+    ) -> SimpleNamespace:
         conf = f'extensions = ["meerkat.sphinx_site"]\n{conf}'
         for name, text in {"docs/source/conf.py": conf, **files}.items():
             path = tmp_path / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_bytes(text if isinstance(text, bytes) else text.encode())
         for command in (["init", "-q"], ["add", tracked]):
             subprocess.run(["git", "-C", tmp_path, *command], check=True)
         app = SphinxTestApp(srcdir=tmp_path / "docs/source", freshenv=True)
@@ -87,6 +92,9 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
             "docs/source/howto/index.rst": _page("How to use it"),
             "docs/source/stats.rst": _page("Statistics"),
             "docs/source/_static/custom.css": "",
+            "docs/source/_static/og-card.png": _PICTURE,
+            "docs/source/_static/apple-touch-icon.png": _PICTURE,
+            "docs/source/_static/favicons/site.webmanifest": "{}",
         },
         tracked="docs/source/index.rst",
     )
@@ -103,6 +111,11 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     assert '<link rel="canonical" href="https://demo.example/"' in home
     assert "custom.css" in home and "meerkat-site.css" in home
     assert 'data-token="abc123"' in home and "sembr.js" in home
+    assert '<meta property="og:image:width" content="1200" />' in home
+    assert '<meta property="og:image:height" content="630" />' in home
+    assert '<meta property="og:image:alt" content="demokit: a kit to show" />' in home
+    assert home.count('<link rel="apple-touch-icon" href="_static/apple-touch-icon.png" />') == 1
+    assert '<link rel="manifest" href="../_static/favicons/site.webmanifest" />' in howto
 
     # The navigation bar has the part that the manual has, and the other sites.
     assert re.search(r'<a href="howto/index\.html">How-to</a>', home)
