@@ -449,7 +449,18 @@ fn sbom_files(
     Ok(files)
 }
 
-pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
+fn sbom_config(raw: &toml::Table, manifest: &Path, root: &Path) -> Result<SbomConfig> {
+    let empty_table = toml::Table::new();
+    let table = raw.get("sbom").and_then(|v| v.as_table());
+    let table = table.unwrap_or(&empty_table);
+    Ok(SbomConfig {
+        lockfiles: sbom_files(table, "lockfiles", manifest, root)?,
+        dev_lockfiles: sbom_files(table, "dev_lockfiles", manifest, root)?,
+    })
+}
+
+/// The tables of a manifest and the folder that holds it.
+fn read_manifest(path: &Path) -> Result<(toml::Table, PathBuf)> {
     if !path.exists() {
         bail!("config not found: {}", path.display());
     }
@@ -464,23 +475,51 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    Ok((raw, root_dir))
+}
 
-    let proj = raw
-        .get("project")
-        .and_then(|v| v.as_table())
-        .with_context(|| format!("{}: missing [project] table", path.display()))?;
+/// The name of a project and the short one for files and addresses.
+fn project_names(proj: &toml::Table, path: &Path) -> Result<(String, String)> {
     let name = str_field(proj, "name");
     if name.is_empty() {
         bail!("{}: [project].name is required", path.display());
     }
-    let slug = {
-        let s = str_field(proj, "slug");
-        if s.is_empty() {
-            name.to_lowercase().replace(' ', "-")
-        } else {
-            s
-        }
+    let slug = str_field(proj, "slug");
+    if slug.is_empty() {
+        let slug = name.to_lowercase().replace(' ', "-");
+        return Ok((name, slug));
+    }
+    Ok((name, slug))
+}
+
+/// What a manifest says about the bill of materials of its project. Each table is optional.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SbomManifest {
+    pub slug: Option<String>,
+    pub repo: String,
+    pub files: SbomConfig,
+}
+
+pub fn load_sbom_manifest(path: &Path) -> Result<SbomManifest> {
+    let (raw, root_dir) = read_manifest(path)?;
+    let mut manifest = SbomManifest {
+        files: sbom_config(&raw, path, &root_dir)?,
+        ..Default::default()
     };
+    if let Some(proj) = raw.get("project").and_then(|v| v.as_table()) {
+        manifest.slug = Some(project_names(proj, path)?.1);
+        manifest.repo = str_field(proj, "repo");
+    }
+    Ok(manifest)
+}
+
+pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
+    let (raw, root_dir) = read_manifest(path)?;
+    let proj = raw
+        .get("project")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("{}: missing [project] table", path.display()))?;
+    let (name, slug) = project_names(proj, path)?;
     let docs_url = str_field(proj, "docs_url")
         .trim_end_matches('/')
         .to_string();
@@ -497,14 +536,7 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
     };
 
     let empty_table = toml::Table::new();
-    let bill = raw
-        .get("sbom")
-        .and_then(|v| v.as_table())
-        .unwrap_or(&empty_table);
-    let sbom = SbomConfig {
-        lockfiles: sbom_files(bill, "lockfiles", path, &root_dir)?,
-        dev_lockfiles: sbom_files(bill, "dev_lockfiles", path, &root_dir)?,
-    };
+    let sbom = sbom_config(&raw, path, &root_dir)?;
     let reg = raw
         .get("registries")
         .and_then(|v| v.as_table())
@@ -1376,6 +1408,26 @@ mod tests {
 
         let err = load("\"../Cargo.lock\"").unwrap_err();
         assert!(format!("{err:#}").contains("[sbom].lockfiles"), "{err:#}");
+    }
+
+    #[test]
+    fn a_bill_of_materials_needs_no_table_in_the_manifest() {
+        let dir = TempDir::new().unwrap();
+        let load = |text: &str| load_sbom_manifest(&manifest(dir.path(), text));
+        let empty = SbomManifest::default();
+        assert_eq!(load("[version]\nfiles = [\"README.md\"]\n").unwrap(), empty);
+
+        let unnamed = load("[sbom]\ndev_lockfiles = [\"docs/uv.lock\"]\n").unwrap();
+        assert_eq!(unnamed.slug, None);
+        assert_eq!(
+            unnamed.files.dev_lockfiles,
+            [dir.path().join("docs/uv.lock")]
+        );
+
+        let named = load("[project]\nname = \"Big Demo\"\nrepo = \"acme/demo\"\n").unwrap();
+        assert_eq!(named.slug.as_deref(), Some("big-demo"));
+        assert_eq!(named.repo, "acme/demo");
+        assert!(load("[project]\nslug = \"demo\"\n").is_err());
     }
 
     #[test]

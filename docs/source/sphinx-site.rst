@@ -14,7 +14,7 @@ It loads the `Shibuya <https://shibuya.lepture.com/>`_ theme, the extensions of 
 
 .. code-block:: bash
 
-   pip install "meerkat-stats[site] @ git+https://github.com/TurtleTech-ehf/meerkat@v0.8.1"
+   pip install "meerkat-stats[site] @ git+https://github.com/TurtleTech-ehf/meerkat@v0.9.0"
 
 A value that ``conf.py`` sets itself wins, and ``html_theme_options`` and ``html_context`` are
 merged with the ones below.

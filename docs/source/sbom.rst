@@ -29,11 +29,23 @@ It reads the files of the current directory that it knows:
      - ``fpm.toml``
    * - Julia
      - ``Project.toml``
+   * - R
+     - ``DESCRIPTION``
+   * - Nim
+     - ``*.nimble``
+   * - Ruby
+     - ``*.gemspec``
+   * - Emacs Lisp
+     - ``*.el`` with the header ``Package-Requires``
    * - Meson
      - ``subprojects/*.wrap``
+   * - Nix
+     - ``flake.lock``
+   * - Containers
+     - ``Dockerfile``, ``Containerfile``
 
-The packages of ``pixi.lock`` build and test the project and are no part of it, so they have the
-scope ``excluded``. A project with its lock files elsewhere names them in ``meerkat.toml``:
+The packages of ``pixi.lock`` and ``flake.lock`` build and test the project and are no part of it, so
+they have the scope ``excluded``. A project with its lock files elsewhere names them in ``meerkat.toml``:
 
 .. code-block:: toml
 
@@ -57,5 +69,5 @@ about where the program was built, and downloads nothing else:
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat/setup@v0.8.1
+   - uses: TurtleTech-ehf/meerkat/setup@v0.9.0
    - run: meerkat export-sbom --out project.cdx.json

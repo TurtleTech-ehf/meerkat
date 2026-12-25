@@ -91,7 +91,7 @@
         { text: 'jobs:', type: 'flag' as const },
         { text: '  statistics:', type: 'flag' as const },
         { text: '    permissions: {contents: write, pull-requests: write}', type: 'flag' as const },
-        { text: '    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.8.1', type: 'cmd' as const },
+        { text: '    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.9.0', type: 'cmd' as const },
       ],
     },
     {
