@@ -8,7 +8,7 @@
 //! - FAIR-IMPACT Metrics for Automated FAIR Software Assessment (FRSM v1.0)
 //! - OpenSSF Scorecard API (`https://api.securityscorecards.dev/`)
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -101,7 +101,7 @@ pub fn parse_git_chaoss_log(all_log: &str, now_ts: i64) -> (u32, u32, u32) {
 /// The figures from the history of a checkout, or `None` when it does not hold all of it.
 fn compute_git_chaoss(root_dir: &Path) -> Option<(u32, u32, u32)> {
     let log = full_history(root_dir, "%ct\t%ae")?;
-    Some(parse_git_chaoss_log(&log, Utc::now().timestamp()))
+    Some(parse_git_chaoss_log(&log, Timestamp::now().as_second()))
 }
 
 #[derive(Deserialize)]
@@ -212,7 +212,7 @@ struct IndexEntry {
     vers: String,
     #[serde(default)]
     yanked: bool,
-    pubtime: Option<DateTime<Utc>>,
+    pubtime: Option<Timestamp>,
 }
 
 /// The document that lists the versions of a crate.
@@ -265,7 +265,7 @@ fn lag(package: &LockedPackage, fetcher: &dyn HttpFetcher) -> Option<Lag> {
     match newest {
         Some((order, newest)) if order > precedence(&used.vers)? => {
             // A fix for an old series can be younger than the highest release.
-            let seconds = (newest.pubtime? - used.pubtime?).num_seconds().max(0);
+            let seconds = (newest.pubtime? - used.pubtime?).as_secs().max(0);
             Some(Lag {
                 years: seconds as f64 / (365.25 * 86_400.0),
                 outdated: true,

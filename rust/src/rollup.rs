@@ -2,7 +2,6 @@
 //! `stats.json` snapshots with automatic cross-paper DOI deduplication.
 
 use anyhow::Result;
-use chrono::Utc;
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -268,7 +267,7 @@ pub fn update_rollup(
 ) -> Result<Updated<PortfolioRollup>> {
     let now = now_utc
         .map(str::to_string)
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        .unwrap_or_else(crate::model::now);
 
     let json_abs = cfg.root_dir.join(&cfg.json_path);
     let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));

@@ -1,7 +1,6 @@
 //! Native Rust CLI for `TurtleTech-ehf/meerkat`.
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashMap;
 use std::fs;
@@ -447,7 +446,7 @@ fn main() -> Result<ExitCode> {
             svg,
             name,
         } => {
-            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let now = meerkat::model::now();
             let exclude = meerkat::config::CodebaseConfig::default().exclude;
             let (cb, gh) = rayon::join(
                 || scan_codebase(&path, &[PathBuf::from(".")], &exclude, &now),
@@ -782,7 +781,7 @@ fn main() -> Result<ExitCode> {
             );
         }
         Commands::FairCheck { path, config, json } => {
-            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let now = meerkat::model::now();
             let cfg_opt = if config.exists() {
                 Some(load_project_config(&config)?)
             } else {
@@ -903,7 +902,7 @@ fn main() -> Result<ExitCode> {
                     });
                 }
             }
-            let year = Utc::now().format("%Y").to_string();
+            let year = meerkat::model::now()[..4].to_string();
             if let Some(p) = cff {
                 ensure_parent(&p)?;
                 fs::write(

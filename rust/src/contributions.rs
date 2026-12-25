@@ -20,7 +20,6 @@
 //! back gracefully to the GitHub REST API and cached snapshots.
 
 use anyhow::Result;
-use chrono::Utc;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -759,10 +758,8 @@ fn discover_via_graphql(
     tok: Option<&str>,
     fetcher: &dyn HttpFetcher,
 ) -> Option<Discovered> {
-    let end_year: u32 = now
-        .get(..4)
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or_else(|| Utc::now().format("%Y").to_string().parse().unwrap_or(2026));
+    let year = |time: &str| time.get(..4)?.parse::<u32>().ok();
+    let end_year = year(now).or_else(|| year(&crate::model::now()))?;
     if end_year < GITHUB_LAUNCH_YEAR {
         return None;
     }
@@ -935,7 +932,7 @@ pub fn discover_external_repos(
     curated_repos: &HashSet<String>,
     fetcher: &dyn HttpFetcher,
 ) -> Vec<ContributionSpec> {
-    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now = crate::model::now();
     discover_projects(handle, discovery, &[], curated_repos, &[], &now, fetcher).found
 }
 
@@ -1262,7 +1259,7 @@ pub fn update_contributions(
 ) -> Result<Updated<ContributionsSnapshot>> {
     let now = now_utc
         .map(str::to_string)
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        .unwrap_or_else(crate::model::now);
 
     let json_abs = cfg.root_dir.join(&cfg.json_path);
     let capnp_abs = cfg.capnp_path.as_ref().map(|p| cfg.root_dir.join(p));
