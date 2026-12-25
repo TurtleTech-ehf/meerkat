@@ -35,6 +35,9 @@ jobs:
       - name: Run Python test suite (v1 compatibility + codegen smoke tests)
         run: pytest -v
 
+      - name: Build the manual
+        run: sphinx-build -W --keep-going -b html docs/source "$RUNNER_TEMP/manual"
+
       - name: Write a manifest that needs no network
         run: |
           mkdir "$RUNNER_TEMP/demo"

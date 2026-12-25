@@ -66,7 +66,7 @@ jobs:
 
       - name: Install Python and Sphinx docs dependencies
         run: |
-          pip install -e . sphinx shibuya myst-parser sphinx-sitemap
+          pip install -e '.[site]' myst-parser
 
       - name: Build landing page, docs, and assemble site
         if: steps.ui.outputs.available == 'true'
@@ -86,13 +86,13 @@ jobs:
           npm --prefix "$TTECH_UI_DIR" run build:svelte
           npm run build
           cd ..
-          sphinx-build -b html docs/source docs/build
+          sphinx-build -W -b html docs/source docs/build
           bash scripts/assemble_site.sh
 
       - name: Build docs only (no ttech-ui secret)
         if: steps.ui.outputs.available != 'true'
         run: |
-          sphinx-build -b html docs/source docs/build
+          sphinx-build -W -b html docs/source docs/build
           mkdir -p dist
           cp -r docs/build dist/docs
 
