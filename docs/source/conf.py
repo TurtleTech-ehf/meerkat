@@ -1,9 +1,8 @@
-"""The manual of meerkat, which the package that it describes sets up."""
+"""The manual of meerkat, which the package of this checkout sets up, not an installed one."""
 
 import sys
 from pathlib import Path
 
-# The version of this checkout writes the manual, whichever one is installed.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 extensions = ["meerkat.sphinx_site", "myst_parser"]

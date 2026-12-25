@@ -60,7 +60,6 @@ _THEME = {
     "globaltoc_expand_depth": 1,
     "show_ai_links": False,
 }
-# The parts of a manual in the navigation bar, and the pages that each can begin with.
 _PARTS = {
     "Get started": ("getting-started", "get-started", "quickstart"),
     "Tutorials": ("tutorials/index", "tutorials", "tutorial"),
@@ -68,7 +67,6 @@ _PARTS = {
     "Reference": ("reference/index", "reference"),
     "Explanation": ("explanation/index", "explanation"),
 }
-# The badges at the foot of a page: the file, its words and its width.
 _BADGES = (
     ("antics", "Stats by Antics", 172),
     ("meerkat", "Tracked with Meerkat", 188),
@@ -91,12 +89,10 @@ def setup(app: Any) -> dict[str, Any]:
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
     app.add_config_value("meerkat_nav_links", [], "html")
-    # Sphinx itself looks at the settings after this.
     app.connect("config-inited", _on_config_inited, priority=100)
     app.connect("builder-inited", _on_builder_inited)
     app.connect("doctree-resolved", _on_doctree_resolved)
     app.connect("html-collect-pages", _on_collect_pages)
-    # The head of the page, with the address of the statistics, comes first.
     app.connect("html-page-context", _on_page_context, priority=700)
     app.connect("build-finished", _on_build_finished)
     app.add_css_file("meerkat-site.css")
@@ -104,6 +100,7 @@ def setup(app: Any) -> dict[str, Any]:
 
 
 def _on_config_inited(app: Any, config: Any) -> None:
+    """Fill in the settings before Sphinx itself looks at them."""
     root, cff, _ = project_facts(app)
     source, here = Path(app.srcdir), Path(app.confdir)
     for pages in (root / "docs/orgmode", root / "doc/orgmode"):
@@ -180,11 +177,11 @@ def _parts(source: Path) -> list[dict[str, Any]]:
 
 
 def _on_builder_inited(app: Any) -> None:
+    """Learn what Git tracks: a reader cannot change the source of a page that a tool writes."""
     root = project_facts(app)[0]
     listed = subprocess.run(
         ["git", "-C", root, "ls-files", "-z"], check=False, capture_output=True, text=True
     )
-    # A page that a tool writes has no source that a reader could change.
     app._meerkat_tracked = frozenset(listed.stdout.split("\0"))
 
 
@@ -211,6 +208,7 @@ def _on_collect_pages(app: Any) -> Iterator[tuple[str, dict[str, Any], str]]:
 def _on_page_context(
     app: Any, pagename: str, templatename: str, context: dict[str, Any], doctree: Any
 ) -> None:
+    """Add the icons and the links of the foot, once the head and the share address are there."""
     root = project_facts(app)[0]
     options = app.config.html_context
     sources = [path for path in source_candidates(root, pagename) if path in app._meerkat_tracked]
@@ -253,10 +251,10 @@ def _on_page_context(
 
 
 def _on_build_finished(app: Any, exception: BaseException | None) -> None:
+    """Write the text files, and make the error page work at an address of any depth."""
     if exception is not None or app.builder.name not in {"html", "dirhtml"}:
         return
     _write_texts(app)
-    # A server sends this page for every address it does not have, at any depth.
     page = Path(app.outdir) / "404.html"
     text = page.read_text(encoding="utf-8")
     if app.config.html_baseurl and "<base " not in text:

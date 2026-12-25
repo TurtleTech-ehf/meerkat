@@ -141,7 +141,6 @@ impl Inventory {
             "fpm.toml",
             "Project.toml",
         ]);
-        // The lock file says all that the manifest says, and more.
         release.extend(there(&["uv.lock", "pyproject.toml"]).into_iter().take(1));
         if let Ok(entries) = fs::read_dir(dir.join("subprojects")) {
             let mut wraps = Vec::new();
@@ -295,7 +294,6 @@ pub fn export_cyclonedx_sbom(input: &SbomInput<'_>) -> Value {
         .keys()
         .map(String::as_str)
         .collect();
-    // The compiler brings this library along, so no lock file names it.
     if input.target.is_some_and(|target| target.contains("musl")) {
         let by = input.toolchain.unwrap_or("the toolchain");
         components.push(json!({
@@ -421,7 +419,6 @@ fn source_tree(name: &str, url: &str, revision: &str, hash: Option<String>) -> (
             package,
         );
     };
-    // `archive/refs/tags/v1.2.tar.gz`, `-/archive/1.2/x-1.2.tar.gz`, `releases/download/v1/x.zip`
     let steps = file.trim_start_matches("/-").trim_start_matches('/');
     let tagged = ["archive/refs/tags/", "archive/", "releases/download/"]
         .into_iter()
@@ -509,7 +506,6 @@ fn cargo_lock(text: &str) -> Result<Listing> {
             (purl, row)
         })
         .collect();
-    // `name`, and where that names several, `name version` or `name version (source)`
     let find = |need: &str| {
         let mut words = need.splitn(3, ' ');
         let name = words.next()?;
@@ -616,7 +612,6 @@ fn uv_lock(text: &str) -> Result<Listing> {
         }
     }
     for (purl, row) in &packages {
-        // The extras of another package are here only because something asks for them.
         let needs = rows(row, "dependencies").iter().filter_map(find);
         let needs = needs.chain(groups(row, "optional-dependencies"));
         let file = row.get("sdist").or_else(|| rows(row, "wheels").first());
@@ -675,7 +670,6 @@ fn pyproject(text: &str) -> Result<Listing> {
 
     let mut out = Listing::default();
     for (row, scope) in asked {
-        // A group can include another one, which is here itself.
         let Some(requirement) = row.as_str() else {
             continue;
         };
@@ -748,7 +742,6 @@ fn npm_needs(at: &Value, of_project: bool, find: impl Fn(&str) -> Option<String>
         ("optionalDependencies", Scope::Optional),
         ("devDependencies", Scope::Excluded),
     ] {
-        // The tools of another package are not installed.
         if key == "devDependencies" && !of_project {
             continue;
         }
@@ -784,7 +777,6 @@ fn package_lock(text: &str) -> Result<Listing> {
             Some((path.as_str(), npm(name, text("version"), text("integrity"))))
         })
         .collect();
-    // The nearest `node_modules` upwards from `from` that has the package
     let find = |from: &str, name: &str| {
         let mut base = from;
         loop {
@@ -824,8 +816,8 @@ fn package_lock(text: &str) -> Result<Listing> {
     Ok(out)
 }
 
+/// `bun.lock` is JSON with commas behind the last entries, which YAML allows.
 fn bun_lock(text: &str) -> Result<Listing> {
-    // JSON with commas behind the last entries, which YAML allows
     let doc = to_json(&first_document(text)?);
     let all = doc["packages"]
         .as_object()
@@ -839,7 +831,6 @@ fn bun_lock(text: &str) -> Result<Listing> {
                 .then(|| (key.as_str(), npm(name, version, integrity)))
         })
         .collect();
-    // A key is the way to a package: `parent/name`, or `name` for the one at the top
     let find = |from: &str, name: &str| {
         let mut base = from;
         while !base.is_empty() {
@@ -880,7 +871,6 @@ fn pnpm_lock(text: &str) -> Result<Listing> {
     let all = doc["packages"]
         .as_object()
         .context("there is no `packages`")?;
-    // `1.2.3(peer@4)`, or `other@1.2.3` where the name stands for another package
     let key = |name: &str, version: &str| {
         let version = version.split('(').next().unwrap_or_default();
         if version.get(1..).is_some_and(|rest| rest.contains('@')) {
@@ -961,7 +951,7 @@ fn pixi_lock(text: &str) -> Result<Listing> {
         } else if let Some(url) = row["pypi"].as_str() {
             let (Some(name), Some(version)) = (row["name"].as_str(), row["version"].as_str())
             else {
-                continue; // a package of the project itself
+                continue;
             };
             let name = pypi_name(name);
             let (purl, url) = if url.starts_with("git+") {
@@ -1032,7 +1022,6 @@ fn build_zig_zon(text: &str) -> Result<Listing> {
             let value = entry.split_once(&format!(".{name}"))?.1.split_once('"')?.1;
             value.split('"').next()
         };
-        // One with a path is a part of the project.
         if let Some(url) = field("url") {
             let (address, commit) = url.rsplit_once('#').unwrap_or((url, ""));
             let tag = address.split_once("?ref=").map(|(_, tag)| tag);
@@ -1121,7 +1110,6 @@ fn fpm(text: &str) -> Result<Listing> {
                 let (purl, package) = source_tree(name, git, pin, None);
                 out.ask(purl, scope, package);
             } else if about.get("path").is_none() {
-                // From the registry of fpm, or one that the compiler has, as `openmp = "*"`
                 let requirement = about
                     .as_str()
                     .map_or_else(|| about.to_string(), str::to_string);
@@ -1180,7 +1168,6 @@ fn meson_wrap(name: &str, text: &str) -> Result<Listing> {
         bail!("it names no source");
     };
     let hash = field("source_hash").map(str::to_string);
-    // The directory of an archive is `name-version`.
     let version = field("directory").and_then(|directory| directory.strip_prefix(name));
     let version = version
         .map(|rest| rest.trim_start_matches('-'))
@@ -1620,10 +1607,8 @@ packages:
                 assert!(refs.contains(&text(need)), "{entry}");
             }
         }
-        // The crate `syn` and the Python package `syn` are not the same
         let named = |name: &str| components.iter().filter(|c| c["name"] == name).count();
         assert_eq!((named("syn"), named("numpy"), named("musl")), (3, 2, 1));
-        // What only the tools of the project need is marked
         let excluded: Vec<&Value> = components
             .iter()
             .filter(|c| c["scope"] == "excluded")

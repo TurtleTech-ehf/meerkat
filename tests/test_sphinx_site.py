@@ -40,8 +40,7 @@ _TABLE = """
      - two
 """
 
-# The start of a PNG file of 1200 by 630 points.
-_PICTURE = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x02\x76"
+_PNG_1200_BY_630 = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x02\x76"
 
 Build = Callable[..., SimpleNamespace]
 
@@ -92,8 +91,8 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
             "docs/source/howto/index.rst": _page("How to use it"),
             "docs/source/stats.rst": _page("Statistics"),
             "docs/source/_static/custom.css": "",
-            "docs/source/_static/og-card.png": _PICTURE,
-            "docs/source/_static/apple-touch-icon.png": _PICTURE,
+            "docs/source/_static/og-card.png": _PNG_1200_BY_630,
+            "docs/source/_static/apple-touch-icon.png": b"",
             "docs/source/_static/favicons/site.webmanifest": "{}",
         },
         tracked="docs/source/index.rst",
@@ -117,16 +116,12 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     assert home.count('<link rel="apple-touch-icon" href="_static/apple-touch-icon.png" />') == 1
     assert '<link rel="manifest" href="../_static/favicons/site.webmanifest" />' in howto
 
-    # The navigation bar has the part that the manual has, and the other sites.
     assert re.search(r'<a href="howto/index\.html">How-to</a>', home)
     assert ">Tutorials<" not in home and "Ecosystem" in home
-    # A name of a table stands on the page once.
     assert home.count('id="measured"') == 1
-    # Only a page that is in the repository can be changed there.
     assert "https://github.com/example/demo.kit/blob/main/docs/source/index.rst" in home
     assert "/blob/main/" not in howto
 
-    # The manual has a page with statistics and none about citations.
     assert "https://antics.turtletech.us/share/f00-ba4" in home
     assert re.search(r'<a href="\.\./stats\.html">\s*<img src="\.\./_static/badges/meerkat', howto)
     report = "https://scimap.rgoswami.me/reports/demo-kit"

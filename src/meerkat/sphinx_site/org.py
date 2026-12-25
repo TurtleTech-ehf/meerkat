@@ -13,14 +13,12 @@ from sphinx.errors import ExtensionError
 from sphinx.util import logging
 
 _EXPORTER = Path(__file__).with_name("export.el")
-# The converter has another license than this package, so it is fetched when it is needed.
 _OX_RST = (
     "https://raw.githubusercontent.com/msnoigrs/ox-rst/"
     "b73eff187eebac24b457688bfd27f09eff434860/ox-rst.el"
 )
 _OX_RST_SHA256 = "17ac300861f22e62166785a8ac1b97d32bb8a131ee5ba1b7a9db8977b07e7ede"
-# The first words of every page that export.el writes.
-_MARK = b".. Written by meerkat from "
+_FIRST_WORDS = b".. Written by meerkat from "
 
 _log = logging.getLogger(__name__)
 
@@ -29,7 +27,8 @@ def write_pages(source: Path, output: Path) -> None:
     """Bring the pages below ``output`` up to date with the Org files below ``source``.
 
     Other files, such as images, are copied to the same place. A page that was written here
-    and has no Org file any more is removed. Files that begin with a dot are left out.
+    and has no Org file any more is removed. Files that begin with a dot are left out. A page
+    that includes another file is written each time.
     """
     files = [
         path.relative_to(source)
@@ -50,7 +49,6 @@ def write_pages(source: Path, output: Path) -> None:
         page
         for page in pages
         if _older(output / page.with_suffix(".rst"), source / page, _EXPORTER)
-        # What such a page includes may be newer than the page.
         or b"#+include:" in (source / page).read_bytes().lower()
     ]
     if stale:
@@ -76,7 +74,10 @@ def _export(source: Path, output: Path, pages: list[Path]) -> None:
 
 
 def _converter() -> Path:
-    """The path of ox-rst, which is downloaded once and checked each time."""
+    """The path of ox-rst, which is downloaded once and checked each time.
+
+    It has another license than this package.
+    """
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     path = cache / "meerkat" / f"ox-rst-{_OX_RST_SHA256[:12]}.el"
     if not path.is_file():
@@ -102,4 +103,4 @@ def _older(path: Path, *sources: Path) -> bool:
 
 def _is_written_here(path: Path) -> bool:
     with path.open("rb") as page:
-        return page.read(len(_MARK)) == _MARK
+        return page.read(len(_FIRST_WORDS)) == _FIRST_WORDS

@@ -124,7 +124,6 @@ _SKIP_ANCESTORS = {
     "system_message",
 }
 _ORG_MARKERS = ("ehf", "foundation", "inc", "institute", "lab", "llc", "ltd", "university")
-# The sources of a manual. A page that is written from an Org file comes after that file.
 _DOC_ROOTS = (
     "docs/orgmode",
     "doc/orgmode",
@@ -1139,6 +1138,7 @@ def _git_lastmod(repo_root: Path, pagename: str) -> str | None:
 
 
 def source_candidates(repo_root: Path, pagename: str) -> list[str]:
+    """The files that a page can come from: an Org file before the page that is written from it."""
     pages = [pagename]
     if not pagename.endswith("/index"):
         pages.append(f"{pagename}/index")
