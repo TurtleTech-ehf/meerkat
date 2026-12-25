@@ -462,6 +462,17 @@ def test_a_picture_for_the_other_theme_stands_beside_its_twin(build: Build) -> N
     ]
 
 
+def test_the_link_around_a_picture_goes_with_it(build: Build) -> None:
+    figure = ".. figure:: map.png\n   :alt: map\n   :target: https://example.org/map.pdf"
+    pictures = {f"docs/source/{name}.png": _PNG_1200_BY_630 for name in ("map", "map-dark")}
+    site = build({"docs/source/index.rst": _page("A", figure), **pictures})
+    shown = re.findall(
+        r'<a class="([\w-]+) reference [^>]*><img alt="map" src="_images/([\w-]+)\.png"',
+        site.text("index.html"),
+    )
+    assert shown == [("light-only", "map"), ("dark-only", "map-dark")]
+
+
 def test_a_front_page_begins_with_a_title_block(build: Build) -> None:
     index = _page(
         "A",
