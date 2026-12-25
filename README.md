@@ -77,12 +77,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.8.0
+    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.8.1
 ```
 
 When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The workflow commits the files and fails after that, so that the gap is seen.
 
-Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.8.0`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
+Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.8.1`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
 
 ## Method-Aware Runtime Citations (`citations.toml`)
 

@@ -3,6 +3,22 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.8.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.8.0..v0.8.1) - 2026-12-25
+The action `TurtleTech-ehf/meerkat/setup` works on macOS too. The action of 0.8.0 stops there, so take 0.8.1.
+
+A release has one bill of materials for all its files, `meerkat-0.8.1.cdx.json`. Older releases have one for each
+program.
+
+#### Bug Fixes
+- (**setup**) read the version with the tools of macOS too - ([da7dd7e](https://github.com/TurtleTech-ehf/meerkat/commit/da7dd7e2357848b2980b5cf46295f6d7bfccb37d)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- put a full stop or a colon where a dash stood - ([3d6cbd4](https://github.com/TurtleTech-ehf/meerkat/commit/3d6cbd422caf5b5db5192f58e4a4e4d6f697abcc)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Build & Packaging
+- (**release**) set the version with the shared script - ([6227b2e](https://github.com/TurtleTech-ehf/meerkat/commit/6227b2e1969c28469ac946b57253546be8945140)) - [@HaoZeke](https://github.com/HaoZeke)
+#### CI & Automation
+- (**release**) check, sign and publish with the shared steps - ([f23bf5a](https://github.com/TurtleTech-ehf/meerkat/commit/f23bf5a2e1f90e209c86041b4283cbe14d3a7d6a)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.8.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.7.4..v0.8.0) - 2026-12-25
 `meerkat export-sbom` reads every lock file and manifest of a project: Rust, Python, JavaScript, conda, Zig, Fortran,
 Julia and Meson. Without options it describes the project in the current directory. Older versions read one
