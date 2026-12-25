@@ -112,7 +112,7 @@ for page in (
     "docs/source/sphinx-site.rst",
     "site-svelte/src/routes/+page.svelte",
 ):
-    update_text(page, r'(TurtleTech-ehf/meerkat(?:\.git|/setup)?@v)[0-9A-Za-z.+-]*[0-9A-Za-z]()')
+    update_text(page, r'(TurtleTech-ehf/meerkat(?:\.git|/setup|/\.github/workflows/stats\.yml)?@v)[0-9A-Za-z.+-]*[0-9A-Za-z]()')
 
 print(f"Updated version to {version} in: {', '.join(updated)}")
 PY

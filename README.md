@@ -62,19 +62,27 @@ svg_doc_path = "/_static/adoption_summary.svg"
 page = "docs/orgmode/stats.org"
 ```
 
-Add this step to a job in `.github/workflows/update_stats.yml`. It writes the files named under `[output]` into the checkout and commits nothing, so the job has to commit or deploy them afterwards.
+Save this as `.github/workflows/update_stats.yml`. Each week it refreshes the files named under `[output]` and commits them. With `pull-request: true` under `with:` it opens a pull request instead, for a main branch that takes no push.
 
 ```yaml
-- uses: TurtleTech-ehf/meerkat@v0.7.4
-  with:
-    config: meerkat.toml
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+name: statistics
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  statistics:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.7.4
 ```
 
-When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The action turns that into a warning and sets its output `complete` to `false`, so that a later step can still commit the files. Set `fail-on-incomplete: true` to make it an error.
+When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The workflow commits the files and fails after that, so that the gap is seen.
 
-The Rust program also reads the Git history. In a shallow clone, which `actions/checkout` makes by default, it leaves out the figures about commits, authors and tags. With `fetch-depth: 0` in that step they are there.
+Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.7.4`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
 
 ## Method-Aware Runtime Citations (`citations.toml`)
 

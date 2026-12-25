@@ -1,0 +1,110 @@
+name: statistics
+
+# Refresh the public adoption statistics of a repository, and commit the files that meerkat
+# wrote. This is the whole workflow of a caller:
+#
+#   name: statistics
+#   on:
+#     schedule:
+#       - cron: "0 6 * * 1"
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     statistics:
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#       uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@<commit> # <version>
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to meerkat.toml
+        required: false
+        type: string
+        default: meerkat.toml
+      pull-request:
+        description: Open a pull request, for a repository whose main branch takes no push
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statistics
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The figures of the codebase count its commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch meerkat at the version of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .meerkat
+          persist-credentials: false
+
+      - name: Keep it out of the commit
+        run: echo "/.meerkat/" >> .git/info/exclude
+
+      - uses: ./.meerkat/setup
+
+      # Exit code 3: the files are written, but a source did not answer. Its last figures are kept
+      # and dated, so they are committed, and the last step reports the gap.
+      - name: Fetch public adoption metrics
+        id: fetch
+        env:
+          CONFIG: ${{ inputs.config }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          meerkat fetch --config "$CONFIG" || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+
+      - name: Commit the new figures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ inputs.pull-request }}
+        run: |
+          set -euo pipefail
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The published figures are current."
+            exit 0
+          fi
+          title="chore(stats): refresh public adoption metrics"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$title"
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          if [ "$PULL_REQUEST" != true ]; then
+            git push "$remote" "HEAD:$GITHUB_REF"
+            exit 0
+          fi
+          git push --force "$remote" HEAD:refs/heads/chore/update-stats
+          if [ -z "$(gh pr list --head chore/update-stats --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base "$GITHUB_REF_NAME" --head chore/update-stats --title "$title" \
+              --body "Weekly refresh of the public adoption statistics."
+          fi
+
+      - name: Report an incomplete run
+        if: steps.fetch.outputs.status == '3'
+        run: |
+          echo "::error::A source did not answer. See the log of the fetch step for its name."
+          exit 1

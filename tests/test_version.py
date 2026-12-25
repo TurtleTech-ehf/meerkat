@@ -29,7 +29,9 @@ _PAGES = (
     "docs/source/sphinx-site.rst",
     "site-svelte/src/routes/+page.svelte",
 )
-_RELEASE = re.compile(r"TurtleTech-ehf/meerkat(?:\.git|/setup)?@([0-9A-Za-z.+-]*[0-9A-Za-z])")
+_RELEASE = re.compile(
+    r"TurtleTech-ehf/meerkat(?:\.git|/setup|/\.github/workflows/stats\.yml)?@([0-9A-Za-z.+-]*[0-9A-Za-z])"
+)
 
 
 def _version_in(root: Path, rel: str) -> str:
