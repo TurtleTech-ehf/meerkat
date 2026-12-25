@@ -27,6 +27,15 @@ workflow_path = ".github/workflows/update_stats.yml"
 stats_json_url = "https://meerkat.turtletech.us/docs/_static/stats.json"
 stats_capnp_url = "https://meerkat.turtletech.us/docs/_static/stats.capnp.bin"
 
+[version]
+files = [
+  "README.md",
+  "docs/source/quickstart.rst",
+  "docs/source/sbom.rst",
+  "docs/source/sphinx-site.rst",
+  "site-svelte/src/routes/+page.svelte",
+]
+
 [codebase]
 enabled = true
 git_health = true
