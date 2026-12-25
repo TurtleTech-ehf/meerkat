@@ -1,0 +1,274 @@
+"""A documentation site that takes its set-up from the files of the project."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("sphinx_design")
+pytest.importorskip("shibuya")
+
+from sphinx.errors import ExtensionError
+from sphinx.testing.util import SphinxTestApp
+
+from meerkat.sphinx_site import org
+
+_CFF = """\
+cff-version: 1.2.0
+title: "demokit: a kit to show"
+version: "1.4.2"
+abstract: What the demonstration kit is for.
+repository-code: "https://github.com/example/demo.kit"
+url: "https://demo.example"
+authors:
+  - family-names: Lovelace
+    given-names: Ada
+"""
+_TOML = '[project]\nname = "demokit"\n[antics]\nsite_token = "abc123"\nshare_token = "f00-ba4"\n'
+_TABLE = """
+.. _measured:
+
+.. list-table::
+
+   * - one
+     - two
+"""
+
+Build = Callable[..., SimpleNamespace]
+
+
+@pytest.fixture
+def build(tmp_path: Path) -> Iterator[Build]:
+    """Build the site of a project with these files, of which Git knows the ``tracked`` ones."""
+    apps: list[SphinxTestApp] = []
+
+    def run(files: dict[str, str], tracked: str = "docs", conf: str = "") -> SimpleNamespace:
+        conf = f'extensions = ["meerkat.sphinx_site"]\n{conf}'
+        for name, text in {"docs/source/conf.py": conf, **files}.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        for command in (["init", "-q"], ["add", tracked]):
+            subprocess.run(["git", "-C", tmp_path, *command], check=True)
+        app = SphinxTestApp(srcdir=tmp_path / "docs/source", freshenv=True)
+        apps.append(app)
+        app.build()
+        assert app.statuscode == 0
+        return SimpleNamespace(
+            config=app.config,
+            warnings=app.warning.getvalue(),
+            text=lambda name: (Path(app.outdir) / name).read_text(encoding="utf-8"),
+        )
+
+    yield run
+    for app in apps:
+        app.cleanup()
+
+
+def _page(title: str, text: str = "What this page is about.") -> str:
+    return f"{title}\n{'=' * len(title)}\n\n{text}\n"
+
+
+def test_the_project_files_set_up_the_site(build: Build) -> None:
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page(
+                "Demo kit",
+                f"What the kit does.\n{_TABLE}\n.. toctree::\n\n   howto/index\n   stats\n",
+            ),
+            "docs/source/howto/index.rst": _page("How to use it"),
+            "docs/source/stats.rst": _page("Statistics"),
+            "docs/source/_static/custom.css": "",
+        },
+        tracked="docs/source/index.rst",
+    )
+    assert site.warnings == ""
+    config = site.config
+    assert (config.project, config.html_title, config.author) == (
+        "demokit",
+        "demokit",
+        "Ada Lovelace",
+    )
+    assert re.fullmatch(r"\d{4}, Ada Lovelace", config.copyright)
+    assert (config.release, config.html_theme) == ("1.4.2", "shibuya")
+    home, howto = site.text("index.html"), site.text("howto/index.html")
+    assert '<link rel="canonical" href="https://demo.example/"' in home
+    assert "custom.css" in home and "meerkat-site.css" in home
+    assert 'data-token="abc123"' in home and "sembr.js" in home
+
+    # The navigation bar has the part that the manual has, and the other sites.
+    assert re.search(r'<a href="howto/index\.html">How-to</a>', home)
+    assert ">Tutorials<" not in home and "Ecosystem" in home
+    # A name of a table stands on the page once.
+    assert home.count('id="measured"') == 1
+    # Only a page that is in the repository can be changed there.
+    assert "https://github.com/example/demo.kit/blob/main/docs/source/index.rst" in home
+    assert "/blob/main/" not in howto
+
+    # The manual has a page with statistics and none about citations.
+    assert "https://antics.turtletech.us/share/f00-ba4" in home
+    assert re.search(r'<a href="\.\./stats\.html">\s*<img src="\.\./_static/badges/meerkat', howto)
+    report = "https://scimap.rgoswami.me/reports/demo-kit"
+    assert f"{report}#citation" in home and f"{report}#adoption" not in home
+    assert f"{report}#adoption" in site.text("stats.html")
+
+    assert '<base href="https://demo.example/">' in site.text("404.html")
+    assert "- [Demo kit](https://demo.example/): What the kit does." in site.text("llms.txt")
+    assert "Address: https://demo.example/stats.html" in site.text("llms-full.txt")
+
+
+def test_conf_py_wins(build: Build) -> None:
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "docs/source/index.rst": _page("Demo kit"),
+            "docs/source/404.rst": ":orphan:\n\n" + _page("Lost"),
+            "docs/source/llms.txt": "by hand",
+        },
+        conf=(
+            'html_title = "Another title"\nhtml_extra_path = ["llms.txt"]\n'
+            'html_theme_options = {"accent_color": "gold"}\n'
+        ),
+    )
+    home = site.text("index.html")
+    assert "<title>Another title</title>" in home
+    assert 'data-accent-color="gold"' in home
+    assert "Lost" in site.text("404.html")
+    assert site.text("llms.txt") == "by hand"
+
+
+def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> None:
+    home = build({"docs/source/index.rst": _page("Demo kit")}).text("index.html")
+    assert "scimap.rgoswami.me/reports" not in home
+    assert "Read with Snapper" in home
+
+
+needs_emacs = pytest.mark.skipif(shutil.which("emacs") is None, reason="Emacs is not installed")
+
+_ORG = """\
+#+title: Demo kit
+#+options: toc:nil
+#+date: 2026-12-24
+
+See [[file:guide.org][the ~guide~]], [[file:guide.org::#deep][its end]],
+[[file:data.json][the data]], [[https://example.org/a][here]] and [[https://example.org/b][here]],
+[[py:json.loads][loads]] and [[man:bwrap(1)]].
+
+The name =EESSI_USER_INSTALL= stands beside EESSI_USER_INSTALL and =*.log=,
+and 10^{-3} m of CO_{2}-rich gas at 10^{5}
+Pa.
+
+| only | 10^{-3} m |
+
+#+begin_src sh :exports code
+echo ran > ran.txt
+#+end_src
+
+#+begin_src sh :exports none
+echo unseen
+#+end_src
+
+#+begin_export rst
+.. toctree::
+
+   guide
+#+end_export
+"""
+_GUIDE = """\
+#+title: The guide
+
+* The end
+:PROPERTIES:
+:CUSTOM_ID: deep
+:END:
+
+It ends here.
+"""
+
+
+@needs_emacs
+def test_org_pages_become_pages_of_the_site(build: Build, tmp_path: Path) -> None:
+    source = tmp_path / "docs/source"
+    files = {
+        "CITATION.cff": _CFF,
+        "docs/orgmode/index.org": _ORG,
+        "docs/orgmode/guide.org": _GUIDE,
+        "docs/orgmode/data.json": "{}",
+        "docs/source/gone.rst": ".. Written by meerkat from gone.org\n\nOld\n===\n",
+        "docs/source/kept.rst": ":orphan:\n\nBy hand\n=======\n",
+    }
+    site = build(files, conf='nitpick_ignore = [("py:obj", "json.loads")]\n')
+    assert site.warnings == ""
+    home = site.text("index.html")
+    article = re.sub(r"\s+", " ", home.split("<article")[1])
+    assert (
+        '<a class="reference internal" href="guide.html"><span class="doc">the guide</span></a>'
+        in article
+    )
+    assert re.search(r'href="guide\.html#deep"><span class="std std-ref">its end<', article)
+    assert "https://example.org/a" in article and "https://example.org/b" in article
+    assert '<span class="pre">loads</span>' in article
+    assert '<em class="manpage">bwrap(1)</em>' in article
+    assert "stands beside EESSI_USER_INSTALL and" in article
+    assert '<span class="pre">*.log</span>' in article
+    assert "10<sup>-3</sup> m of CO<sub>2</sub>-rich gas at 10<sup>5</sup> Pa." in article
+    assert "<td><p>only</p></td> <td><p>10<sup>-3</sup> m</p></td>" in article
+    assert "ran.txt" in article and "unseen" not in article
+    assert not list(tmp_path.rglob("ran.txt"))
+    assert "2026-12-24" not in article
+    assert "https://github.com/example/demo.kit/blob/main/docs/orgmode/index.org" in home
+    assert "The name =EESSI_USER_INSTALL= stands" in site.text("llms-full.txt")
+    assert not (source / "gone.rst").exists() and (source / "kept.rst").exists()
+
+
+@needs_emacs
+def test_only_changed_pages_are_written(tmp_path: Path) -> None:
+    pages, output = tmp_path / "org", tmp_path / "rst"
+    pages.mkdir()
+    for name in ("one", "two"):
+        (pages / f"{name}.org").write_text(f"#+title: {name}\n", encoding="utf-8")
+    org.write_pages(pages, output)
+    before = (output / "two.rst").stat().st_mtime_ns
+    (output / "one.rst").unlink()
+    org.write_pages(pages, output)
+    assert (
+        (output / "one.rst")
+        .read_text(encoding="utf-8")
+        .startswith(".. Written by meerkat from one.org")
+    )
+    assert (output / "two.rst").stat().st_mtime_ns == before
+
+
+@needs_emacs
+def test_a_page_that_cannot_be_written_stops_the_build(tmp_path: Path) -> None:
+    pages = tmp_path / "org"
+    pages.mkdir()
+    (pages / "good.org").write_text("Fine.\n", encoding="utf-8")
+    (pages / "bad.org").write_text("[[#nowhere][lost]]\n", encoding="utf-8")
+    with pytest.raises(ExtensionError, match=r"bad\.org: .*nowhere"):
+        org.write_pages(pages, tmp_path / "rst")
+    assert (tmp_path / "rst/good.rst").is_file()
+
+
+def test_a_missing_emacs_and_a_changed_converter_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "page.org").write_text("Text.\n", encoding="utf-8")
+    monkeypatch.setattr(org.shutil, "which", lambda _name: None)
+    with pytest.raises(ExtensionError, match="Emacs is needed"):
+        org.write_pages(tmp_path, tmp_path / "rst")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    converter = tmp_path / "meerkat" / f"ox-rst-{org._OX_RST_SHA256[:12]}.el"
+    converter.parent.mkdir()
+    converter.write_text("changed", encoding="utf-8")
+    with pytest.raises(ExtensionError, match="SHA-256"):
+        org._converter()
+    assert not converter.exists()

@@ -1,0 +1,271 @@
+"""One Sphinx set-up for every documentation site.
+
+    extensions = ["meerkat.sphinx_site"]
+
+``CITATION.cff`` gives the name, the people, the version and the addresses of a project, and
+``meerkat.toml`` its statistics. The pages below ``docs/orgmode`` are written beside ``conf.py``
+before Sphinx looks for its sources. A value that ``conf.py`` sets itself wins.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from docutils import nodes
+
+from meerkat import __version__
+from meerkat.sphinx_discoverability import (
+    canonical_url,
+    clip_description,
+    ecosystem_nav_links,
+    extract_page_description,
+    person_name,
+    project_facts,
+    read_manifest,
+    source_candidates,
+    user_set,
+)
+from meerkat.sphinx_site.org import write_pages
+
+_HERE = Path(__file__).resolve().parent
+_REPORTS = "https://scimap.rgoswami.me/reports"
+
+_EXTENSIONS = (
+    "sphinx.ext.intersphinx",
+    "sphinx.ext.mathjax",
+    "sphinx_copybutton",
+    "sphinx_design",
+    "sphinx_sitemap",
+    "meerkat.sphinx_discoverability",
+)
+_SETTINGS = {
+    "html_theme": "shibuya",
+    "html_show_sourcelink": False,
+    "html_sidebars": {
+        "**": ["sidebars/localtoc.html", "sidebars/repo-stats.html", "sidebars/edit-this-page.html"]
+    },
+    "copybutton_prompt_text": r"\$ |>>> |\.\.\. ",
+    "copybutton_prompt_is_regexp": True,
+    "smartquotes_action": "qe",
+    "meerkat_snapper_enable": True,
+    "meerkat_snapper_engine": "wasm",
+}
+_THEME = {
+    "accent_color": "teal",
+    "dark_code": True,
+    "globaltoc_expand_depth": 1,
+    "show_ai_links": False,
+}
+# The parts of a manual in the navigation bar, and the pages that each can begin with.
+_PARTS = {
+    "Get started": ("getting-started", "get-started", "quickstart"),
+    "Tutorials": ("tutorials/index", "tutorials", "tutorial"),
+    "How-to": ("howto/index", "howto"),
+    "Reference": ("reference/index", "reference"),
+    "Explanation": ("explanation/index", "explanation"),
+}
+# The badges at the foot of a page: the file, its words and its width.
+_BADGES = (
+    ("antics", "Stats by Antics", 172),
+    ("meerkat", "Tracked with Meerkat", 188),
+    ("ookcite", "Cite with OokCite", 172),
+    ("snapper", "Read with Snapper", 172),
+)
+_STATISTICS = ("stats", "reference/stats")
+_CITATION = (
+    "citation",
+    "citing",
+    "howto/cite",
+    "reference/citation",
+    "reference/citing",
+    "explanation/citation",
+)
+
+
+def setup(app: Any) -> dict[str, Any]:
+    """Load the extensions of every site, and fill in what the project files say."""
+    for extension in _EXTENSIONS:
+        app.setup_extension(extension)
+    # Sphinx itself looks at the settings after this.
+    app.connect("config-inited", _on_config_inited, priority=100)
+    app.connect("builder-inited", _on_builder_inited)
+    app.connect("doctree-resolved", _on_doctree_resolved)
+    app.connect("html-collect-pages", _on_collect_pages)
+    # The head of the page, with the address of the statistics, comes first.
+    app.connect("html-page-context", _on_page_context, priority=700)
+    app.connect("build-finished", _on_build_finished)
+    app.add_css_file("meerkat-site.css")
+    return {"version": __version__, "parallel_read_safe": True, "parallel_write_safe": True}
+
+
+def _on_config_inited(app: Any, config: Any) -> None:
+    root, cff, _ = project_facts(app)
+    source, here = Path(app.srcdir), Path(app.confdir)
+    for pages in (root / "docs/orgmode", root / "doc/orgmode"):
+        if pages.is_dir():
+            write_pages(pages, source)
+
+    def static(*names: str) -> str:
+        return next(
+            (f"_static/{name}" for name in names if (here / "_static" / name).is_file()), ""
+        )
+
+    name = str(cff.get("title") or "").partition(":")[0]
+    people = ", ".join(person_name(person) for person in cff.get("authors") or [])
+    version = str(cff.get("version") or "")
+    antics = read_manifest(root / "meerkat.toml").get("antics", {})
+    found = {
+        **_SETTINGS,
+        "project": name,
+        "html_title": name,
+        "author": people,
+        "copyright": people and f"%Y, {people}",
+        "version": version,
+        "release": version,
+        "html_baseurl": str(cff.get("url") or ""),
+        "html_favicon": static("favicon.svg", "favicon.ico", "favicon.png"),
+        "html_css_files": [Path(name).name for name in [static("custom.css")] if name],
+        "templates_path": [name for name in ["_templates"] if (here / name).is_dir()],
+        "html_static_path": [name for name in ["_static"] if (here / name).is_dir()],
+        "meerkat_og_image": static("og-card.png", "og.png"),
+        "meerkat_antics_token": str(antics.get("site_token") or ""),
+    }
+    for setting, value in found.items():
+        if value != "" and not user_set(config, setting):
+            setattr(config, setting, value)
+
+    config.templates_path = [*config.templates_path, str(_HERE / "templates")]
+    config.html_static_path = [*config.html_static_path, str(_HERE / "static")]
+    repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
+    owner, _, repo = urlsplit(repository).path.strip("/").partition("/")
+    logos = {"light_logo": static("logo-light.svg"), "dark_logo": static("logo-dark.svg")}
+    config.html_theme_options = {
+        **_THEME,
+        **(logos if all(logos.values()) else {}),
+        "github_url": repository,
+        "nav_links": _navigation(source, config.html_baseurl),
+        **config.html_theme_options,
+    }
+    config.html_context = {
+        "source_type": "github",
+        "source_user": owner,
+        "source_repo": repo,
+        "source_version": "main",
+        **config.html_context,
+    }
+
+
+def _navigation(source: Path, address: str) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    for title, pages in _PARTS.items():
+        for page in pages:
+            if any((source / f"{page}{kind}").is_file() for kind in (".rst", ".md")):
+                links.append({"title": title, "url": page})
+                break
+    return [*links, ecosystem_nav_links(exclude={address or ""})]
+
+
+def _on_builder_inited(app: Any) -> None:
+    root = project_facts(app)[0]
+    listed = subprocess.run(
+        ["git", "-C", root, "ls-files", "-z"], check=False, capture_output=True, text=True
+    )
+    # A page that a tool writes has no source that a reader could change.
+    app._meerkat_tracked = frozenset(listed.stdout.split("\0"))
+
+
+def _on_doctree_resolved(app: Any, doctree: nodes.document, docname: str) -> None:
+    """Take back the names that Shibuya copies to the scroll box around a table or an equation.
+
+    A name that stands twice on a page is not valid, and a link would lead to the box.
+    """
+    for box in doctree.findall(nodes.container):
+        if len(box) == 1 and isinstance(box[0], nodes.table | nodes.math_block):
+            box["ids"] = [name for name in box["ids"] if name not in box[0]["ids"]]
+
+
+def _on_collect_pages(app: Any) -> Iterator[tuple[str, dict[str, Any], str]]:
+    if "404" not in app.env.found_docs:
+        context = {
+            "title": "Page not found",
+            "body": "<h1>Page not found</h1>\n<p>There is no page at this address.</p>",
+            "meta": {"layout": "404"},
+        }
+        yield "404", context, "page.html"
+
+
+def _on_page_context(
+    app: Any, pagename: str, templatename: str, context: dict[str, Any], doctree: Any
+) -> None:
+    root = project_facts(app)[0]
+    options = app.config.html_context
+    sources = [path for path in source_candidates(root, pagename) if path in app._meerkat_tracked]
+    link = (
+        "https://github.com/{source_user}/{source_repo}/blob/{source_version}/".format(**options)
+        + sources[0]
+        if sources and options["source_repo"]
+        else None
+    )
+    context["edit_source_link"] = lambda _filename: link
+
+    project = read_manifest(root / "meerkat.toml").get("project", {})
+    slug = str(project.get("slug") or options["source_repo"]).replace(".", "-")
+
+    def place(pages: tuple[str, ...], part: str) -> str:
+        """The first of ``pages`` that the manual has, or else a part of the SciMap report."""
+        for page in pages:
+            if page in app.env.found_docs and page != pagename:
+                return context["pathto"](page)
+        return slug and f"{_REPORTS}/{slug}#{part}"
+
+    links = {
+        "antics": context.get("meerkat_antics_share_url"),
+        "meerkat": place(_STATISTICS, "adoption"),
+        "ookcite": place(_CITATION, "citation"),
+        "snapper": "https://snapper.turtletech.us/community/",
+    }
+    context["meerkat_services"] = [
+        {"url": links[badge], "badge": badge, "words": words, "width": width}
+        for badge, words, width in _BADGES
+        if links[badge]
+    ]
+
+
+def _on_build_finished(app: Any, exception: BaseException | None) -> None:
+    if exception is not None or app.builder.name not in {"html", "dirhtml"}:
+        return
+    _write_texts(app)
+    # A server sends this page for every address it does not have, at any depth.
+    page = Path(app.outdir) / "404.html"
+    text = page.read_text(encoding="utf-8")
+    if app.config.html_baseurl and "<base " not in text:
+        base = f'<head>\n  <base href="{canonical_url(app.config.html_baseurl, "index")}">'
+        page.write_text(text.replace("<head>", base, 1), encoding="utf-8")
+
+
+def _write_texts(app: Any) -> None:
+    """Write ``llms.txt``, which names every page, and ``llms-full.txt``, which holds them all."""
+    config, env = app.config, app.env
+    root, cff, _ = project_facts(app)
+    summary = config.meerkat_site_description or clip_description(str(cff.get("abstract") or ""))
+    names = [f"# {config.project}", f"> {summary}" if summary else "", "## Pages"]
+    texts = names[:2]
+    pages = []
+    for page in sorted(env.found_docs - {"404"}, key=lambda page: (page != "index", page)):
+        title = env.titles[page].astext()
+        address = canonical_url(config.html_baseurl or "", page, config.meerkat_clean_urls)
+        known = str(env.metadata[page].get("description") or "")
+        about = extract_page_description(page, title, env.get_doctree(page), "", known)
+        pages.append(f"- [{title}]({address})" + (f": {about}" if about else ""))
+        for source in source_candidates(root, page)[:1]:
+            text = (root / source).read_text(encoding="utf-8").strip()
+            texts.append(f"---\nTitle: {title}\nAddress: {address}\n\n{text}")
+    own = {Path(path).name for path in config.html_extra_path}
+    for name, parts in (("llms.txt", [*names, "\n".join(pages)]), ("llms-full.txt", texts)):
+        if name not in own:
+            text = "\n\n".join(part for part in parts if part)
+            (Path(app.outdir) / name).write_text(text + "\n", encoding="utf-8")

@@ -1,0 +1,154 @@
+;;; export.el --- Write Org pages as reStructuredText for Sphinx -*- lexical-binding: t; -*-
+
+;; org.py runs this file:
+;;
+;;   emacs -Q --batch --load export.el --funcall meerkat-export OX-RST FROM TO PAGE...
+;;
+;; OX-RST is the file of the converter.  A PAGE is the path of an Org file below the
+;; directory FROM, and its text goes to the same path below the directory TO.  A page that
+;; fails does not stop the others, but it fails the run.
+;;
+;; Links between pages are Org file links.  These link types write the roles of Sphinx:
+;;
+;;   [[py:json.loads]]                  :py:obj:`json.loads`
+;;   [[rust:struct:eb_stack::Plan]]     :rust:struct:`eb_stack::Plan`
+;;   [[zig:zig_common.proc.run]]        :zig:obj:`zig_common.proc.run`
+;;   [[autodoc:zig_common.proc]]        :zig:autodoc:`zig_common.proc`
+;;   [[site:eb-local:howto/index]]      :external+eb-local:doc:`howto/index`
+;;   [[man:bwrap(1)]]                   :manpage:`bwrap(1)`
+;;   [[term:EESSI]]                     :term:`EESSI`
+;;   [[ref:a-label]]                    :ref:`a-label`
+
+(require 'cl-lib)
+(require 'org)
+(require 'ox)
+
+(set-language-environment "UTF-8")
+(setq enable-local-variables :safe
+      org-export-with-author nil
+      org-export-with-date nil
+      org-export-with-section-numbers nil
+      org-export-with-toc nil
+      ;; EESSI_USER_INSTALL is a name.  Only a_{b} and a^{b} raise or lower a text.
+      org-export-with-sub-superscripts '{})
+;; Source blocks are shown as their header arguments say, and never run.
+(push '(:eval . "never-export") org-babel-default-header-args)
+(push '(:eval . "never-export") org-babel-default-inline-header-args)
+
+;; The converter calls functions of Org 9.7, and Emacs 29 comes with Org 9.6.
+(pcase-dolist
+    (`(,name . ,definition)
+     `((org-element-type-p
+        . ,(lambda (node types) (and (memq (org-element-type node) (ensure-list types)) t)))
+       (org-element-parent . ,(lambda (node) (org-element-property :parent node)))
+       (org-element-begin . ,(lambda (node) (org-element-property :begin node)))
+       (org-element-parent-element
+        . ,(lambda (node) (org-element-lineage node org-element-all-elements)))
+       (org-element-extract . org-element-extract-element)))
+  (unless (fboundp name) (defalias name definition)))
+(when (version< (org-version) "9.7")
+  (advice-add 'org-element-lineage :filter-args
+              (lambda (args)
+                (if (cadr args) `(,(car args) ,(ensure-list (cadr args)) ,@(cddr args)) args))))
+
+(defun meerkat-role (role target text)
+  "The Sphinx ROLE for TARGET, with TEXT to show when there is one.
+A role holds no other markup, so TEXT loses its quotes."
+  (let ((text (replace-regexp-in-string "``" "" (or text ""))))
+    (if (member text (list "" target))
+        (format ":%s:`%s`" role target)
+      (format ":%s:`%s <%s>`" role text target))))
+
+(pcase-dolist
+    (`(,type . ,role)
+     '(("py" . "py:obj") ("zig" . "zig:obj") ("autodoc" . "zig:autodoc")
+       ("man" . "manpage") ("term" . "term") ("ref" . "ref")
+       ;; The path begins with the kind of the item, or with the site that has the page.
+       ("rust" . "rust:%s") ("site" . "external+%s:doc")))
+  (org-link-set-parameters
+   type :export
+   (lambda (path text _backend &optional _info)
+     (cond ((not (string-search "%s" role))
+            (meerkat-role role path text))
+           ((string-match "\\`\\([^:]+\\):\\([^:].*\\)\\'" path)
+            (meerkat-role (format role (match-string 1 path)) (match-string 2 path) text))
+           ;; rust:anyhow::Error names no kind.
+           (t (meerkat-role (format role "any") path text))))))
+
+(defun meerkat-file-link (link text info)
+  "The role of Sphinx for a LINK to a file, or nil when another link or an image is meant."
+  (when (and (equal (org-element-property :type link) "file")
+             (not (org-export-inline-image-p link (plist-get info :rst-inline-image-rules))))
+    (let* ((path (org-element-property :path link))
+           (place (org-element-property :search-option link))
+           (kind (file-name-extension path)))
+      (cond ((and place (string-prefix-p "#" place))
+             (meerkat-role "ref" (substring place 1) text))
+            ((member kind '("org" "md" "rst"))
+             (meerkat-role "doc" (file-name-sans-extension path) text))
+            ((and kind (not (equal kind "html")))
+             (meerkat-role "download" path text))))))
+
+(defun meerkat-anonymous-link (link)
+  "LINK with an address and without a name, so that two pages of one name do not clash."
+  (if (and link (string-suffix-p ">`_" link)) (concat link "_") link))
+
+(defun meerkat-raised-text (write part contents info)
+  "Let WRITE put a raised or lowered PART into the text, and keep the blank behind it.
+ox-rst ends a part with a backslash, so that a letter can follow at once.  It would hide a
+blank or a line break as well."
+  (let ((text (funcall write part contents info))
+        (next (org-export-get-next-element part info)))
+    (if (or (< 0 (or (org-element-property :post-blank part) 0))
+            (and (stringp next) (string-match-p "\\`[ \n]" next)))
+        (replace-regexp-in-string "\\\\\\'" "" text)
+      text)))
+
+(defun meerkat-table-row (write row contents info)
+  "Let WRITE put a ROW into the table that is the only one there.
+A row between two borders counts as a rule in ox-rst, and a rule has no cells."
+  (let ((borders (symbol-function 'org-export-table-cell-borders)))
+    (cl-letf (((symbol-function 'org-export-table-cell-borders)
+               (lambda (cell info)
+                 (if cell (remq 'bottom (funcall borders cell info)) '(top bottom)))))
+      (funcall write row contents info))))
+
+(defun meerkat-resolve (tree _backend _info)
+  "TREE with the texts that Org 9.7 reads only when asked for."
+  (when (fboundp 'org-element-properties-resolve)
+    (org-element-map tree t
+      (lambda (node) (unless (stringp node) (org-element-properties-resolve node t) nil))))
+  tree)
+
+(defun meerkat-page (text _backend info)
+  "TEXT of a page, with the name of its source on top."
+  (format ".. Written by meerkat from %s\n\n%s"
+          (file-name-nondirectory (plist-get info :input-file)) text))
+
+(defun meerkat-export ()
+  "Write the pages that the command line names."
+  (pcase-let ((`(,ox-rst ,from ,to . ,pages) command-line-args-left)
+              (failed 0))
+    ;; The name of the file without a suffix would load an old compiled one.
+    (load (expand-file-name ox-rst) nil t t)
+    ;; A literal of reStructuredText shows a backslash, so nothing in it is escaped.
+    (setq org-rst-text-markup-alist
+          (append '((code . "``%s``") (verbatim . "``%s``")) org-rst-text-markup-alist))
+    (advice-add 'org-rst-link :before-until #'meerkat-file-link)
+    (advice-add 'org-rst-link :filter-return #'meerkat-anonymous-link)
+    (advice-add 'org-rst-math-block :around #'meerkat-raised-text)
+    (advice-add 'org-rst-table-row :around #'meerkat-table-row)
+    (add-to-list 'org-export-filter-parse-tree-functions #'meerkat-resolve)
+    (add-to-list 'org-export-filter-final-output-functions #'meerkat-page)
+    (message "Org %s" (org-version))
+    (dolist (page pages)
+      (condition-case reason
+          (let ((rst (expand-file-name (concat (file-name-sans-extension page) ".rst") to)))
+            (make-directory (file-name-directory rst) t)
+            (with-current-buffer (find-file-noselect (expand-file-name page from))
+              (org-export-to-file 'rst rst)
+              (kill-buffer)))
+        (error
+         (cl-incf failed)
+         (message "%s: %s" page (error-message-string reason)))))
+    (kill-emacs (min failed 1))))
