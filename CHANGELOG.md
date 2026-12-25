@@ -3,6 +3,18 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.9.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.8.1..v0.9.0) - 2026-12-25
+The command `meerkat export-sbom` reads the manifests of more projects: R packages, Nim, Ruby, Emacs Lisp, Nix
+flakes and container files. The bill of materials then lists what these manifests ask for.
+
+A `meerkat.toml` without the table `[project]` is enough for it.
+
+#### Features
+- (**sbom**) read the manifests of R, Nim, Ruby, Emacs Lisp, Nix and containers - ([35e0b26](https://github.com/TurtleTech-ehf/meerkat/commit/35e0b266ebe3da52ebb943ba2cf35c4287fe76d4)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**sbom**) read a manifest that has no project table - ([cb4a4eb](https://github.com/TurtleTech-ehf/meerkat/commit/cb4a4eb134962ebf22a43ce17fc356faf386073b)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.8.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.8.0..v0.8.1) - 2026-12-25
 The action `TurtleTech-ehf/meerkat/setup` works on macOS too. The action of 0.8.0 stops there, so take 0.8.1.
 
