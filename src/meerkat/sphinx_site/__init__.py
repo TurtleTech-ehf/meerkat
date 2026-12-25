@@ -147,6 +147,9 @@ def _on_config_inited(app: Any, config: Any) -> None:
     for pin in (root / "docs/figures.pin", here / "figures.pin"):
         if pin.is_file():
             write_pinned(pin, source / "_figures")
+    citation = root / "CITATION.cff"
+    if "sphinx_ookcite" in config.extensions and citation.is_file():
+        _copy(citation, source)  # the extension reads no file outside of the manual
 
     def static(*names: str) -> str:
         places = (f"_static/{folder}{name}" for name in names for folder in ("", "favicons/"))
@@ -213,6 +216,13 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "source_version": "main",
         **config.html_context,
     }
+
+
+def _copy(path: Path, folder: Path) -> None:
+    """Copy a file, unless the copy is equal: a new date makes Sphinx read its pages again."""
+    copy, content = folder / path.name, path.read_bytes()
+    if not copy.is_file() or copy.read_bytes() != content:
+        copy.write_bytes(content)
 
 
 def _rustdocgen() -> str:

@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -507,6 +508,24 @@ def test_a_site_brings_the_script_for_its_diagrams(
     name = "_static/mermaid/mermaid@1/dist/mermaid.mjs"
     assert name in site.text("index.html").replace("%40", "@")
     assert site.text(name).endswith("export default globalThis.mermaid;\n")
+
+
+def test_the_citation_extension_gets_a_copy_of_the_citation(
+    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sphinx_ookcite", SimpleNamespace(setup=lambda app: {}))
+    files = {"CITATION.cff": _CFF, "docs/source/index.rst": _page("Demo kit")}
+    copy = tmp_path / "docs/source/CITATION.cff"
+
+    build(files)
+    assert not copy.exists()
+
+    build(files, conf='extensions.append("sphinx_ookcite")\n')
+    written = copy.stat().st_mtime_ns
+    assert copy.read_text(encoding="utf-8") == _CFF
+
+    build(files, conf='extensions.append("sphinx_ookcite")\n')
+    assert copy.stat().st_mtime_ns == written
 
 
 def test_the_program_for_rust_pages_has_the_version_of_its_package(
