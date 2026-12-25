@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://meerkat.turtletech.us"><img src="branding/meerkat-badge.svg" alt="Tracked with Meerkat" /></a>
+  <a href="https://meerkat.turtletech.us"><img src="src/meerkat/sphinx_site/static/badges/meerkat-badge.svg" alt="Tracked with Meerkat" /></a>
 </p>
 
 **Meerkat** stands lookout over your open-source ecosystem -- aggregating public download counts, GitHub community metrics, scholarly citations, Zenodo downloads, and cookieless [Antics](https://antics.turtletech.us) documentation traffic without putting a single line of telemetry in your binaries or libraries.

@@ -12,5 +12,8 @@ site-svelte/static/meerkat_logo.png
 site-svelte/static/og-card.png
 site-svelte/static/apple-touch-icon.png
 site-svelte/static/favicon.ico
-site-svelte/static/meerkat-badge.svg
+site-svelte/static/*-badge.svg
+site-svelte/static/stats.json
+site-svelte/static/stats.capnp.bin
+site-svelte/static/codebase_languages.svg
 target/

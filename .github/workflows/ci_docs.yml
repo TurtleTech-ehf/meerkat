@@ -74,7 +74,7 @@ jobs:
           TTECH_UI_DIR: ${{ github.workspace }}/ttech-ui
           CAPNP_TS_DIR: ${{ github.workspace }}/capnp-ts
         run: |
-          cp branding/* site-svelte/static/
+          cp branding/* src/meerkat/sphinx_site/static/badges/{meerkat,ookcite}-badge.svg site-svelte/static/
           cp docs/source/_static/stats.capnp.bin docs/source/_static/stats.json docs/source/_static/codebase_languages.svg site-svelte/static/
           cd site-svelte
           npm install --no-package-lock --legacy-peer-deps --no-audit --no-fund
