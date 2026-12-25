@@ -162,7 +162,18 @@ Name the written pages in ``.gitignore``. They need Emacs 29 or newer.
 
 A line ``#+description:`` gives the description of the page for search engines and ``llms.txt``.
 
-The conversion runs no source block, and prints no date, author or table of contents. A name
+A block of dot code with a file name becomes a picture, which Graphviz draws during the build.
+The dark theme shows it with light lines. The page needs no other mention of the file:
+
+.. code-block:: org
+
+   #+caption: Who asks whom
+   #+attr_rst: :alt The reader asks the server.
+   #+begin_src dot :file who.svg
+   digraph { rankdir=LR; reader -> server }
+   #+end_src
+
+The conversion runs no other block, and prints no date, author or table of contents. A name
 such as ``EESSI_USER_INSTALL`` needs no quoting: only ``a_{b}`` and ``a^{b}`` lower or raise a
 text. A link to another page is a file link, and these link types give the roles of Sphinx:
 

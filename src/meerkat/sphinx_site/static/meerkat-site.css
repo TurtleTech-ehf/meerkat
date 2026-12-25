@@ -26,6 +26,10 @@ article figure figcaption {
   margin: 0.75rem auto;
   line-height: 1.55;
 }
+/* Graphviz draws dark lines on a clear ground, which the dark theme turns round. */
+.dark .yue img.drawing {
+  filter: invert(1) hue-rotate(180deg);
+}
 /* The title block of a front page. */
 .yue .meerkat-hero {
   --line: color-mix(in srgb, var(--sy-c-link) 28%, transparent);

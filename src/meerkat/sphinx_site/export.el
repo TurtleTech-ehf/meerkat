@@ -23,6 +23,9 @@
 ;;
 ;;   [cite:@one;@two]                   :cite:p:`one,two`
 ;;   [cite/t:@one]                      :cite:t:`one`
+;;
+;; A block of dot code with a :file header argument is drawn by Graphviz, and the page shows
+;; the picture.
 
 (require 'cl-lib)
 (require 'oc)
@@ -37,7 +40,8 @@
       org-export-with-toc nil
       ;; EESSI_USER_INSTALL is a name.  Only a_{b} and a^{b} raise or lower a text.
       org-export-with-sub-superscripts '{})
-;; Source blocks are shown as their header arguments say, and never run.
+;; Source blocks are shown as their header arguments say, and never run.  Only Graphviz
+;; draws what it can, see `meerkat-draw'.
 (push '(:eval . "never-export") org-babel-default-header-args)
 (push '(:eval . "never-export") org-babel-default-inline-header-args)
 
@@ -135,6 +139,30 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
       (lambda (node) (unless (stringp node) (org-element-properties-resolve node t) nil))))
   tree)
 
+(defvar meerkat-output nil "The directory of the written pages.")
+(defvar meerkat-place "" "The directory of the page below it, with a slash at the end.")
+
+(defun meerkat-draw (_backend)
+  "Draw the dot blocks that name a file, and show the picture in their place.
+The keywords above a block, such as its caption, belong to the picture then."
+  (goto-char (point-min))
+  (let ((case-fold-search t))
+    (while (re-search-forward "^[ \t]*#\\+begin_src +dot .*:file +\\([^ \n]+\\)" nil t)
+      (let* ((name (concat "_figures/" meerkat-place (file-name-base (match-string 1)) ".svg"))
+             (picture (expand-file-name name meerkat-output))
+             (block (org-element-at-point)))
+        (org-babel-remove-result)
+        (make-directory (file-name-directory picture) t)
+        (with-temp-buffer
+          (insert (org-element-property :value block))
+          (unless (eq 0 (call-process-region
+                         nil nil "dot" t t nil "-Tsvg" "-Gfontname=sans-serif"
+                         "-Nfontname=sans-serif" "-Efontname=sans-serif" "-o" picture))
+            (error "Graphviz: %s" (string-trim (buffer-string)))))
+        (goto-char (org-element-property :post-affiliated block))
+        (delete-region (point) (save-excursion (re-search-forward "^[ \t]*#\\+end_src.*\n?")))
+        (insert "#+attr_rst: :class drawing\n[[file:/" name "]]\n")))))
+
 (defvar meerkat-description ""
   "What the page is about, for search engines.")
 
@@ -159,6 +187,7 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
     (advice-add 'org-rst-link :filter-return #'meerkat-anonymous-link)
     (advice-add 'org-rst-math-block :around #'meerkat-raised-text)
     (advice-add 'org-rst-table-row :around #'meerkat-table-row)
+    (add-to-list 'org-export-before-processing-functions #'meerkat-draw)
     (add-to-list 'org-export-filter-parse-tree-functions #'meerkat-resolve)
     (add-to-list 'org-export-filter-final-output-functions #'meerkat-page)
     (message "Org %s" (org-version))
@@ -168,7 +197,9 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
             (make-directory (file-name-directory rst) t)
             (with-current-buffer (find-file-noselect (expand-file-name page from))
               (let ((meerkat-description
-                     (string-join (cdar (org-collect-keywords '("DESCRIPTION"))) " ")))
+                     (string-join (cdar (org-collect-keywords '("DESCRIPTION"))) " "))
+                    (meerkat-output (expand-file-name to))
+                    (meerkat-place (or (file-name-directory page) "")))
                 (org-export-to-file 'rst rst))
               (kill-buffer)))
         (error

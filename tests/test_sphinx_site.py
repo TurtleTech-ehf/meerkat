@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -309,6 +310,31 @@ def test_a_citation_names_the_entries_of_the_bibliography(tmp_path: Path) -> Non
     text = (tmp_path / "rst/rings.rst").read_text(encoding="utf-8")
     assert "Rings :cite:p:`one,two` follow :cite:t:`three`." in text
     assert ".. bibliography::\n   :all:\n" in text
+
+
+@needs_emacs
+def test_a_dot_block_becomes_a_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dot = tmp_path / "bin/dot"
+    dot.parent.mkdir()
+    dot.write_text('#!/bin/sh\nfor last; do :; done\ncat > "$last"\n', encoding="utf-8")
+    dot.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{dot.parent}:{os.environ['PATH']}")
+    page = tmp_path / "org/howto/who.org"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "#+caption: Who asks whom\n#+attr_rst: :alt The reader asks.\n"
+        "#+begin_src dot :file ../images/who.png :exports results\ndigraph { a -> b }\n#+end_src\n\n"
+        "#+RESULTS:\n[[file:../images/who.png]]\n\nThe end.\n",
+        encoding="utf-8",
+    )
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/howto/who.rst").read_text(encoding="utf-8")
+    assert text.count("who.svg") == 1 and "digraph" not in text and "who.png" not in text
+    figure = text.partition(".. figure:: /_figures/howto/who.svg\n")[2].partition("The end.")[0]
+    assert ":alt: The reader asks." in figure and ":class: drawing" in figure
+    assert "Who asks whom" in figure
+    drawn = tmp_path / "rst/_figures/howto/who.svg"
+    assert drawn.read_text(encoding="utf-8").strip() == "digraph { a -> b }"
 
 
 @needs_emacs
