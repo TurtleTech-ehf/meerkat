@@ -23,7 +23,7 @@ runs:
             exit 1
             ;;
         esac
-        version=$(sed -nE '0,/^version = /s/^version = "([^"]+)"/\1/p' "$GITHUB_ACTION_PATH/../Cargo.toml")
+        version=$(awk -F '"' '/^version = /{ print $2; exit }' "$GITHUB_ACTION_PATH/../Cargo.toml")
         bin="$RUNNER_TEMP/meerkat-$version"
         mkdir -p "$bin"
         gh release download "v$version" --repo TurtleTech-ehf/meerkat \

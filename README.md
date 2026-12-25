@@ -12,7 +12,7 @@
   <a href="https://meerkat.turtletech.us"><img src="src/meerkat/sphinx_site/static/badges/meerkat-badge.svg" alt="Tracked with Meerkat" /></a>
 </p>
 
-**Meerkat** stands lookout over your open-source ecosystem -- aggregating public download counts, GitHub community metrics, scholarly citations, Zenodo downloads, and cookieless [Antics](https://antics.turtletech.us) documentation traffic without putting a single line of telemetry in your binaries or libraries.
+**Meerkat** stands lookout over your open-source ecosystem. It aggregates public download counts, GitHub community metrics, scholarly citations, Zenodo downloads, and cookieless [Antics](https://antics.turtletech.us) documentation traffic, and puts no telemetry in your binaries or libraries.
 
 Pair it with a single `citations.toml` to generate **zero-dependency C++20, Rust, and Python** runtime citation registries (`please_cite`) so users automatically receive exact BibTeX for the methods they actually invoked.
 
@@ -26,7 +26,7 @@ Pair it with a single `citations.toml` to generate **zero-dependency C++20, Rust
 - **Load-safe Antics integration**: Weekly build-time snapshots (`1 HTTP GET/project/week`) into static `stats.json` + native HTML/SVG by default; optional embeds only accept zero-JS, non-polling `/d/{token}/widget` endpoints.
 - **Single-source `citations.toml`**: Drives compile-time C++20/Rust/Python codegen, synced docs "How to Cite" pages, and automatic `own = true` DOI citation tracking without inflating counts with upstream method references (`own = false`).
 - **Scoped portfolio rollups**: Combine per-project `stats.json` snapshots into lab, personal, or company overview pages with automatic DOI deduplication across shared papers.
-- **Upstream contributions & verifiable CV components**: Track merged PRs authored, peer reviews of others' PRs (self-reviews excluded via `reviewed-by:{handle} -author:{handle}`), committer rank (`#N committer`), and upstream package reach — kept strictly separate from owned totals — and export drop-in LaTeX, Typst, Org-mode, Markdown, JSON Resume, HTML5, prose, and grouped dual-bar SVG artifacts.
+- **Upstream contributions & verifiable CV components**: Track merged PRs authored, peer reviews of others' PRs (self-reviews excluded via `reviewed-by:{handle} -author:{handle}`), committer rank (`#N committer`), and upstream package reach, kept strictly separate from owned totals. Export drop-in LaTeX, Typst, Org-mode, Markdown, JSON Resume, HTML5, prose, and grouped dual-bar SVG artifacts.
 - **Zero third-party Python dependencies + Native Rust / Cap'n Proto engine**: Pure Python 3.11+ stdlib (`tomllib`, `urllib.request`, `json`, `argparse`) alongside a native Rust CLI (`meerkat`) with packed Cap'n Proto snapshots, `tokei` codebase analytics, FAIR4RS checks, CHAOSS sustainability metrics, and CycloneDX 1.6 SBOMs.
 
 ## Quickstart (GitHub Action)
@@ -77,12 +77,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.8.0
+    uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.8.1
 ```
 
 When a source does not answer, its last figures stay on the page with the date they are from, and one that never answered shows `n/a` instead of a zero. `meerkat fetch`, `rollup` and `contributions` then write all files and end with exit code 3. The workflow commits the files and fails after that, so that the gap is seen.
 
-Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.8.0`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
+Another job can run meerkat as a step with `uses: TurtleTech-ehf/meerkat@v0.8.1`. That action writes the files and commits nothing. A source that did not answer is a warning there, and sets the output `complete` to `false`.
 
 ## Method-Aware Runtime Citations (`citations.toml`)
 
@@ -112,10 +112,10 @@ Live example: [research.rgoswami.me/software/stats/#upstream-contributions](http
 
 ## Part of the TurtleTech Research Stack
 
-- **[Antics](https://antics.turtletech.us)** -- Cookieless, privacy-respecting web analytics for your documentation sites.
-- **[OokCite](https://ookcite.turtletech.us)** -- Instant DOI resolution, BibTeX formatting, and bibliography auditing.
-- **[Snapper](https://snapper.turtletech.us)** -- Format-aware semantic line breaks for clean academic git diffs.
-- **[Ridley](https://ridley.turtletech.us)** -- Local-first research paper library and PDF annotator.
+- **[Antics](https://antics.turtletech.us)**: Cookieless, privacy-respecting web analytics for your documentation sites.
+- **[OokCite](https://ookcite.turtletech.us)**: Instant DOI resolution, BibTeX formatting, and bibliography auditing.
+- **[Snapper](https://snapper.turtletech.us)**: Format-aware semantic line breaks for clean academic git diffs.
+- **[Ridley](https://ridley.turtletech.us)**: Local-first research paper library and PDF annotator.
 
 ## Documentation sites
 
@@ -174,4 +174,4 @@ html_theme_options = {
 
 ## License
 
-MIT License -- Copyright (c) TurtleTech ehf.
+MIT License. Copyright (c) TurtleTech ehf.

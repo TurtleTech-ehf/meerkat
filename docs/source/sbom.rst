@@ -47,8 +47,7 @@ licence, and the last tag the version. The options ``--name``, ``--repo``, ``--l
 ``--version`` replace them, and ``--binary``, ``--target``, ``--commit`` and ``--toolchain`` tie the
 document to one built program.
 
-A file that names a package without a version or a source is an error, because the document would
-hide it.
+A package without a version or a source stops the export, so that no document leaves it out.
 
 In a workflow
 -------------
@@ -58,5 +57,5 @@ about where the program was built, and downloads nothing else:
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat/setup@v0.8.0
+   - uses: TurtleTech-ehf/meerkat/setup@v0.8.1
    - run: meerkat export-sbom --out project.cdx.json
