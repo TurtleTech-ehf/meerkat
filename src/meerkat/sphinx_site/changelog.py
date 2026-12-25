@@ -16,6 +16,8 @@ _RELATIVE_LINK = re.compile(
     r"(\]\(|^ {0,3}\[[^\]\n]+\]:[ \t]+)(?![a-z][a-z0-9+.-]*:|[#/<])(?:\./)?(?=[^\s)])",
     re.IGNORECASE | re.MULTILINE,
 )
+_REF_DEF = re.compile(r"^ {0,3}\[([^\]\n]+)\]:[ \t]+\S")
+_CODE_OR_BARE_REF = re.compile(r"(`+[^`]*`+)|(?<!\\)\[([^\]\n]+)\](?![(\[])")
 
 
 def write_changelog(source: Path, page: Path, repository: str) -> None:
@@ -39,6 +41,11 @@ def _as_page(text: str, repository: str) -> str:
     lines = _COMMENT.sub("", text).splitlines()
     prose = list(_prose(lines))
     marks = {number: mark[1] for number in prose if (mark := _HEADING.match(lines[number]))}
+    defined = {
+        match[1].strip().casefold()
+        for number in prose
+        if (match := _REF_DEF.match(lines[number]))
+    }
     levels = [len(mark) for mark in marks.values()]
     titled = bool(levels) and levels[0] == min(levels) and levels.count(levels[0]) == 1
     above = [] if titled else [0]
@@ -50,6 +57,12 @@ def _as_page(text: str, repository: str) -> str:
                 above.pop()
             above.append(level)
             line = "#" * len(above) + line[level:]
+            line = _CODE_OR_BARE_REF.sub(
+                lambda match: match[1]
+                if match[1] is not None
+                else (match[0] if match[2].strip().casefold() in defined else rf"\[{match[2]}\]"),
+                line,
+            )
         elif _RULE.match(line) and not (number and lines[number - 1].strip()):
             line = ""
         if repository:
