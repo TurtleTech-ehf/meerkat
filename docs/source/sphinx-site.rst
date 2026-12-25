@@ -42,6 +42,7 @@ What the project files give
     ``favicons`` can hold them, and the icon, too.
   * ``logo-light.svg`` and ``logo-dark.svg``: the logo, when both are there.
   * ``og-card.png``, ``og-image.png`` or ``og.png``: the picture that a shared link shows.
+    A page shows its own with the field ``:cover:`` and the address of a picture.
   * ``custom.css``: the style of the project.
 
 What each page gets

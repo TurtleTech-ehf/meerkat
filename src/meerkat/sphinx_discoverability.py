@@ -742,9 +742,11 @@ def _on_html_page_context(
     if cff_authors and isinstance(cff_authors[0], dict):
         author_name = person_name(cff_authors[0])
     same_as = _merge_same_as(facts[2], cff, getattr(config, "meerkat_extra_same_as", []) or [])
-    picture = str(getattr(config, "meerkat_og_image", "") or "")
+    # The theme gives a page its own preview picture with the field "cover".
+    cover = str(meta.get("cover") or "")
+    picture = cover or str(getattr(config, "meerkat_og_image", "") or "")
     image = _absolute_url(base, picture)
-    image_alt = str(getattr(config, "meerkat_og_image_alt", "") or "")
+    image_alt = title if cover else str(getattr(config, "meerkat_og_image_alt", "") or "")
     language = str(getattr(config, "language", "") or "en")
     jsonld = build_jsonld_graph(
         pagename=pagename,

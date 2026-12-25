@@ -111,7 +111,8 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
                 "   howto/index\n   reference/units\n   reference/names\n   stats\n",
             ),
             "docs/source/howto/index.rst": _page("How to use it"),
-            "docs/source/reference/names.rst": _page("Names"),
+            "docs/source/reference/names.rst": ":cover: https://demo.example/names.png\n\n"
+            + _page("Names"),
             "docs/source/reference/units.rst": _page("Units"),
             "docs/source/stats.rst": _page("Statistics"),
             "docs/source/_static/custom.css": "",
@@ -137,6 +138,10 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     assert '<meta property="og:image:width" content="1200" />' in home
     assert '<meta property="og:image:height" content="630" />' in home
     assert '<meta property="og:image:alt" content="demokit: a kit to show" />' in home
+    names = site.text("reference/names.html")
+    assert '<meta property="og:image" content="https://demo.example/names.png" />' in names
+    assert '<meta property="og:image:alt" content="Names" />' in names
+    assert "og:image:width" not in names
     assert home.count('<link rel="apple-touch-icon" href="_static/apple-touch-icon.png" />') == 1
     assert '<link rel="manifest" href="../_static/favicons/site.webmanifest" />' in howto
 
