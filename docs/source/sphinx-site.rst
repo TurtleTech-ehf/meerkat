@@ -159,8 +159,8 @@ Pages of other generators
 
 ``api`` is the folder in the site, and ``target/doc`` the folder in the repository that the other
 program has written before Sphinx runs. Each page gets the statistics script, the reader and the
-four badges. A folder without an ``index.html``, which is what ``cargo doc`` leaves, gets a
-start page that names every crate in it.
+four badges. ``cargo doc`` leaves no ``index.html``. Such a folder gets a start page with a link
+to every crate in it.
 
 Pages in Org
 ------------
