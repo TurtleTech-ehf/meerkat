@@ -223,9 +223,10 @@ enum Commands {
     /// Export a CycloneDX 1.6 SBOM of the project in the current directory. The same files give
     /// the same document.
     ExportSbom {
-        /// Lock file or manifest of what goes into the release; can be repeated (default: every
-        /// Cargo.lock, uv.lock or pyproject.toml, package-lock.json, bun.lock, pnpm-lock.yaml,
-        /// build.zig.zon, fpm.toml, Project.toml and subprojects/*.wrap that is here)
+        /// Lock file or manifest of what goes into the release; can be repeated (default: the
+        /// files that [sbom] in the manifest names, or every Cargo.lock, uv.lock or
+        /// pyproject.toml, package-lock.json, bun.lock, pnpm-lock.yaml, build.zig.zon, fpm.toml,
+        /// Project.toml and subprojects/*.wrap that is here)
         #[arg(long)]
         lockfile: Vec<PathBuf>,
         /// The same for what only builds, tests or documents the project (default: pixi.lock)
@@ -856,6 +857,7 @@ fn main() -> Result<ExitCode> {
                     ecosystems: Vec::new(),
                     antics: None,
                     codebase: meerkat::config::CodebaseConfig::default(),
+                    sbom: meerkat::config::SbomConfig::default(),
                     output: meerkat::config::OutputConfig {
                         format: "org".into(),
                         json_path: PathBuf::from("stats.json"),
@@ -962,23 +964,22 @@ fn main() -> Result<ExitCode> {
             out,
         } => {
             let here = Path::new(".");
-            let (found, found_dev) = Inventory::files_in(Path::new(""))?;
-            let release = if lockfile.is_empty() { found } else { lockfile };
-            let dev = if dev_lockfile.is_empty() {
-                found_dev
-            } else {
-                dev_lockfile
-            };
-            let dev: Vec<PathBuf> = dev
-                .into_iter()
-                .filter(|dev| !release.contains(dev))
-                .collect();
-            let inventory = Inventory::read(&release, &dev)?;
             let project = if config.exists() {
                 Some(load_project_config(&config)?)
             } else {
                 None
             };
+            let named = project.as_ref().map(|project| project.sbom.clone());
+            let named = named.unwrap_or_default();
+            let (found, found_dev) = Inventory::files_in(Path::new(""))?;
+            let first = |lists: [Vec<PathBuf>; 3]| {
+                let mut lists = lists.into_iter();
+                lists.find(|files| !files.is_empty()).unwrap_or_default()
+            };
+            let release = first([lockfile, named.lockfiles, found]);
+            let mut dev = first([dev_lockfile, named.dev_lockfiles, found_dev]);
+            dev.retain(|file| !release.contains(file));
+            let inventory = Inventory::read(&release, &dev)?;
             let name = name.or_else(|| project.as_ref().map(|project| project.slug.clone()));
             let name = name.with_context(|| {
                 format!(
