@@ -334,6 +334,24 @@ def test_a_page_has_no_list_of_its_headings(tmp_path: Path) -> None:
 
 
 @needs_emacs
+def test_a_source_block_keeps_percent_tokens_in_its_body(tmp_path: Path) -> None:
+    (tmp_path / "org").mkdir()
+    page = (
+        "#+title: Fortran\n\n"
+        "#+begin_src fortran\n"
+        "  call plan%eval_jacobian(molecule, features, jacobian, status)\n"
+        "  call plan%lang_name(out)\n"
+        "#+end_src\n"
+    )
+    (tmp_path / "org/fortran.org").write_text(page, encoding="utf-8")
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/fortran.rst").read_text(encoding="utf-8")
+    assert "call plan%eval_jacobian(molecule, features, jacobian, status)" in text
+    assert "call plan%lang_name(out)" in text
+    assert "never-export" not in text
+
+
+@needs_emacs
 def test_a_dot_block_becomes_a_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dot = tmp_path / "bin/dot"
     dot.parent.mkdir()
@@ -458,6 +476,30 @@ def test_a_changelog_without_a_title_gets_one() -> None:
     text = "# demo 2\n\n### Added\n\nTitle\n---\n\n# demo 1\n"
     page = "# Changelog\n\n## demo 2\n\n### Added\n\nTitle\n---\n\n## demo 1\n"
     assert changelog._as_page(text, "") == page
+
+
+def test_changelog_headings_escape_undefined_bracket_versions(build: Build) -> None:
+    text = (
+        "# Changelog\n\n"
+        "## [0.4.4] - 2026-12-24\n\n"
+        "### Added\n\n- `arr[0]` note.\n\n"
+        "## [0.4.3] - 2026-12-23\n\n"
+        "### Fixed\n\n- Item.\n\n"
+        "## `arr[0]` helper\n\n"
+        "[0.4.3]: https://example.org/releases/v0.4.3\n"
+    )
+    rendered = changelog._as_page(text, "https://github.com/example/demo.kit")
+    assert r"## \[0.4.4\] - 2026-12-24" in rendered
+    assert "## [0.4.3] - 2026-12-23" in rendered
+    assert "## `arr[0]` helper" in rendered
+    site = build(
+        {"CITATION.cff": _CFF, "CHANGELOG.md": text, "docs/source/index.rst": _page("A")},
+        tracked=".",
+    )
+    assert site.warnings == ""
+    page = site.text("changelog.html")
+    assert "[0.4.4] - 2026-12-24" in page
+    assert 'href="https://example.org/releases/v0.4.3"' in page
 
 
 def test_a_picture_for_the_other_theme_stands_beside_its_twin(build: Build) -> None:

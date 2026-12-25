@@ -136,6 +136,23 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
   "OPTIONS of a page without a list of its headings, which the theme shows beside the page."
   (plist-put options :with-toc nil))
 
+(defun meerkat-fill-template (template alist)
+  "Fill `%key' placeholders in TEMPLATE from ALIST in one pass.
+`org-fill-template' replaces one key at a time, so a literal `%eval' inside a
+source block body (such as Fortran `plan%eval_jacobian') is rewritten by the
+`:eval' header argument."
+  (let* ((case-fold-search nil)
+         (entries (sort (copy-sequence alist)
+                        (lambda (a b) (> (length (car a)) (length (car b))))))
+         (re (and entries (concat "%" (regexp-opt (mapcar #'car entries))))))
+    (if re
+        (replace-regexp-in-string
+         re
+         (lambda (match)
+           (or (cdr (assoc (substring match 1) entries)) ""))
+         template t t)
+      template)))
+
 (defun meerkat-resolve (tree _backend _info)
   "TREE with the texts that Org 9.7 reads only when asked for."
   (when (fboundp 'org-element-properties-resolve)
@@ -188,6 +205,7 @@ The keywords above a block, such as its caption, belong to the picture then."
     ;; A literal of reStructuredText shows a backslash, so nothing in it is escaped.
     (setq org-rst-text-markup-alist
           (append '((code . "``%s``") (verbatim . "``%s``")) org-rst-text-markup-alist))
+    (advice-add 'org-fill-template :override #'meerkat-fill-template)
     (advice-add 'org-rst-link :before-until #'meerkat-file-link)
     (advice-add 'org-rst-link :filter-return #'meerkat-anonymous-link)
     (advice-add 'org-rst-math-block :around #'meerkat-raised-text)
