@@ -122,7 +122,17 @@ _SKIP_ANCESTORS = {
     "system_message",
 }
 _ORG_MARKERS = ("ehf", "foundation", "inc", "institute", "lab", "llc", "ltd", "university")
-_DOC_ROOTS = ("docs/source", "docs", "doc/source", "doc", "site/content", "content")
+# The sources of a manual. A page that is written from an Org file comes after that file.
+_DOC_ROOTS = (
+    "docs/orgmode",
+    "doc/orgmode",
+    "docs/source",
+    "docs",
+    "doc/source",
+    "doc",
+    "site/content",
+    "content",
+)
 _DOC_EXTS = (".rst", ".md", ".org", ".txt")
 _UTILITY_PAGES = {"404", "genindex", "search"}
 
@@ -292,13 +302,19 @@ def parse_citation_cff(path: Path) -> dict[str, Any]:
     return _parse_cff_fallback(text)
 
 
+def read_manifest(path: Path) -> dict[str, Any]:
+    """The tables of a ``meerkat.toml``, or none when there is no such file."""
+    path = Path(path)
+    return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
 def registry_same_as_from_meerkat_toml(path: Path) -> list[str]:
     """Canonical registry URLs named by a ``meerkat.toml`` file.
 
     Covers crates.io, PyPI, conda-forge, npm, CRAN, Zenodo DOIs, and the
     GitHub repository in ``[project].repo``.
     """
-    raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    raw = read_manifest(path)
     urls: list[str] = []
 
     registries = raw.get("registries")
@@ -499,14 +515,10 @@ def antics_share_url_from_meerkat_toml(path: Path) -> str:
     ``https://antics.turtletech.us/share/{share_token}`` when ``share_token``
     is set. A missing file, a missing table, or invalid TOML yields ``""``.
     """
-    file = Path(path)
-    if not file.is_file():
-        return ""
     try:
-        raw = tomllib.loads(file.read_text(encoding="utf-8"))
+        antics = read_manifest(path).get("antics")
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         return ""
-    antics = raw.get("antics")
     if not isinstance(antics, dict):
         return ""
     dashboard = str(antics.get("dashboard_url") or "").strip()
@@ -682,7 +694,7 @@ def _on_html_page_context(
     if builder is not None and getattr(builder, "name", "html") not in {"html", "dirhtml"}:
         return None
     config = app.config
-    facts = _project_facts(app)
+    facts = project_facts(app)
     cff = facts[1]
     base = _normalize_base(str(getattr(config, "html_baseurl", "") or cff.get("url") or ""))
     clean = bool(getattr(config, "meerkat_clean_urls", False))
@@ -708,7 +720,7 @@ def _on_html_page_context(
     cff_authors = cff.get("authors") if isinstance(cff.get("authors"), list) else []
     author_name = ""
     if cff_authors and isinstance(cff_authors[0], dict):
-        author_name = _author_name(cff_authors[0])
+        author_name = person_name(cff_authors[0])
     same_as = _merge_same_as(facts[2], cff, getattr(config, "meerkat_extra_same_as", []) or [])
     image = _absolute_url(base, str(getattr(config, "meerkat_og_image", "") or ""))
     image_alt = str(getattr(config, "meerkat_og_image_alt", "") or "")
@@ -786,7 +798,7 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
     sitemap = outdir / "sitemap.xml"
     if not sitemap.is_file():
         return
-    facts = _project_facts(app)
+    facts = project_facts(app)
     stamp_sitemap_lastmod(
         sitemap,
         facts[0],
@@ -795,15 +807,14 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
     )
 
 
-def _project_facts(app: Any) -> tuple[Path, dict[str, Any], tuple[str, ...]]:
+def project_facts(app: Any) -> tuple[Path, dict[str, Any], tuple[str, ...]]:
     cached = getattr(app, "_meerkat_discoverability", None)
     if cached is not None:
         return cached
     root = _discover_repo_root(app)
     cff_path = root / "CITATION.cff"
     cff = parse_citation_cff(cff_path) if cff_path.is_file() else {}
-    toml_path = root / "meerkat.toml"
-    same = tuple(registry_same_as_from_meerkat_toml(toml_path) if toml_path.is_file() else ())
+    same = tuple(registry_same_as_from_meerkat_toml(root / "meerkat.toml"))
     facts = (root, cff, same)
     app._meerkat_discoverability = facts
     return facts
@@ -924,7 +935,7 @@ def _author_nodes(
         push(_node_for_name(author_name))
 
     for entry in cff_authors or ():
-        name = _author_name(entry)
+        name = person_name(entry)
         if not name:
             continue
         if _is_rohit(name):
@@ -980,7 +991,7 @@ def _scholarly_article(citation: Mapping[str, Any] | None) -> dict[str, Any] | N
         author_nodes: list[dict[str, Any]] = []
         for item in raw_authors:
             if isinstance(item, Mapping):
-                author_nodes.extend(_author_nodes(_author_name(item), "", [item]))
+                author_nodes.extend(_author_nodes(person_name(item), "", [item]))
             elif str(item).strip():
                 author_nodes.extend(_author_nodes(str(item).strip(), "", []))
         if author_nodes:
@@ -1103,14 +1114,14 @@ def _infer_base(url: str) -> str:
 def _git_lastmod(repo_root: Path, pagename: str) -> str | None:
     if not pagename:
         return _git_time(repo_root, [])
-    rels = _source_candidates(repo_root, pagename)
+    rels = source_candidates(repo_root, pagename)
     stamp = _git_time(repo_root, rels)
     if stamp:
         return stamp
     return _git_time(repo_root, [])
 
 
-def _source_candidates(repo_root: Path, pagename: str) -> list[str]:
+def source_candidates(repo_root: Path, pagename: str) -> list[str]:
     pages = [pagename]
     if not pagename.endswith("/index"):
         pages.append(f"{pagename}/index")
@@ -1654,7 +1665,7 @@ def _node_for_name(name: str) -> dict[str, Any]:
     return {"@type": kind, "name": name}
 
 
-def _author_name(entry: Mapping[str, Any]) -> str:
+def person_name(entry: Mapping[str, Any]) -> str:
     if str(entry.get("name") or "").strip():
         return str(entry["name"]).strip()
     given = str(entry.get("given-names") or "").strip()
@@ -1724,7 +1735,7 @@ def _first_github(urls: Sequence[str]) -> str:
 
 
 def _apply_unset_default(config: Any, name: str, default: Any, unset: tuple[Any, ...]) -> None:
-    if _user_set(config, name):
+    if user_set(config, name):
         _materialize_config(config, name)
         return
     if _peek_config(config, name) in unset:
@@ -1750,7 +1761,7 @@ def _materialize_config(config: Any, name: str) -> None:
             setattr(config, name, raw[name])
 
 
-def _user_set(config: Any, name: str) -> bool:
+def user_set(config: Any, name: str) -> bool:
     raw = getattr(config, "_raw_config", None)
     overrides = getattr(config, "_overrides", None)
     if isinstance(raw, dict) and name in raw:
