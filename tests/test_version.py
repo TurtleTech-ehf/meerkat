@@ -44,8 +44,9 @@ def _releases_in(root: Path) -> dict[str, set[str]]:
     for folder in ("docs", "examples", "site-svelte/src"):
         files += (path for path in (root / folder).rglob("*") if path.is_file())
     found = {}
+    written = root / "docs/source/changelog.md"  # by the build of the manual, from CHANGELOG.md
     for path in files:
-        if path.suffix in {".md", ".org", ".rst", ".svelte", ".toml", ".ts", ".yml"} and path.exists():
+        if path != written and path.suffix in {".md", ".org", ".rst", ".svelte", ".toml", ".ts", ".yml"} and path.exists():
             releases = set(_RELEASE.findall(path.read_text(encoding="utf-8")))
             if releases:
                 found[path.relative_to(root).as_posix()] = releases

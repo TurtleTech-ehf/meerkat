@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +21,8 @@ pytest.importorskip("shibuya")
 from sphinx.errors import ExtensionError
 from sphinx.testing.util import SphinxTestApp
 
-from meerkat.sphinx_site import org
+from meerkat import sphinx_site
+from meerkat.sphinx_site import changelog, org, pins
 
 _CFF = """\
 cff-version: 1.2.0
@@ -43,6 +48,24 @@ _TABLE = """
 _PNG_1200_BY_630 = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x02\x76"
 
 Build = Callable[..., SimpleNamespace]
+
+
+@pytest.fixture(autouse=True)
+def fonts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pin of one small file on this disk, in place of the fonts of every site."""
+    monkeypatch.setattr(sphinx_site, "_FONTS", _pin(tmp_path / "store", {"demo@1/a.css": b"a{}"}))
+
+
+def _pin(store: Path, files: dict[str, bytes]) -> Path:
+    """Write ``files``, and the pin file that names them with their digests."""
+    lines = [f"{store.as_uri()}/"]
+    for name, text in files.items():
+        (store / name).parent.mkdir(parents=True, exist_ok=True)
+        (store / name).write_bytes(text)
+        lines.append(f"{hashlib.sha256(text).hexdigest()}  {name}")
+    pin = store.with_suffix(".pin")
+    pin.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return pin
 
 
 @pytest.fixture
@@ -90,7 +113,8 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
                 "   howto/index\n   reference/units\n   reference/names\n   stats\n",
             ),
             "docs/source/howto/index.rst": _page("How to use it"),
-            "docs/source/reference/names.rst": _page("Names"),
+            "docs/source/reference/names.rst": ":cover: https://demo.example/names.png\n\n"
+            + _page("Names"),
             "docs/source/reference/units.rst": _page("Units"),
             "docs/source/stats.rst": _page("Statistics"),
             "docs/source/_static/custom.css": "",
@@ -116,6 +140,10 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     assert '<meta property="og:image:width" content="1200" />' in home
     assert '<meta property="og:image:height" content="630" />' in home
     assert '<meta property="og:image:alt" content="demokit: a kit to show" />' in home
+    names = site.text("reference/names.html")
+    assert '<meta property="og:image" content="https://demo.example/names.png" />' in names
+    assert '<meta property="og:image:alt" content="Names" />' in names
+    assert "og:image:width" not in names
     assert home.count('<link rel="apple-touch-icon" href="_static/apple-touch-icon.png" />') == 1
     assert '<link rel="manifest" href="../_static/favicons/site.webmanifest" />' in howto
 
@@ -161,9 +189,11 @@ def test_conf_py_wins(build: Build) -> None:
 
 
 def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> None:
-    home = build({"docs/source/index.rst": _page("Demo kit")}).text("index.html")
+    site = build({"docs/source/index.rst": _page("Demo kit")})
+    home = site.text("index.html")
     assert "scimap.rgoswami.me/reports" not in home
     assert "Read with Snapper" in home
+    assert site.warnings == ""
 
 
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
@@ -232,6 +262,7 @@ echo unseen
 """
 _GUIDE = """\
 #+title: The guide
+#+description: Where the kit ends.
 
 * The end
 :PROPERTIES:
@@ -272,9 +303,47 @@ def test_org_pages_become_pages_of_the_site(build: Build, tmp_path: Path) -> Non
     assert "ran.txt" in article and "unseen" not in article
     assert not list(tmp_path.rglob("ran.txt"))
     assert "2026-12-24" not in article
+    guide = site.text("guide.html")
+    assert re.search(r'<meta (?=[^>]*"description")[^>]*"Where the kit ends\."', guide)
     assert "https://github.com/example/demo.kit/blob/main/docs/orgmode/index.org" in home
     assert "The name =EESSI_USER_INSTALL= stands" in site.text("llms-full.txt")
     assert not (source / "gone.rst").exists() and (source / "kept.rst").exists()
+
+
+@needs_emacs
+def test_a_citation_names_the_entries_of_the_bibliography(tmp_path: Path) -> None:
+    page = "Rings [cite:@one;@two] follow [cite/t:@three].\n\n#+print_bibliography:\n"
+    (tmp_path / "org").mkdir()
+    (tmp_path / "org/rings.org").write_text(page, encoding="utf-8")
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/rings.rst").read_text(encoding="utf-8")
+    assert "Rings :cite:p:`one,two` follow :cite:t:`three`." in text
+    assert ".. bibliography::\n   :all:\n" in text
+
+
+@needs_emacs
+def test_a_dot_block_becomes_a_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dot = tmp_path / "bin/dot"
+    dot.parent.mkdir()
+    dot.write_text('#!/bin/sh\nfor last; do :; done\ncat > "$last"\n', encoding="utf-8")
+    dot.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{dot.parent}:{os.environ['PATH']}")
+    page = tmp_path / "org/howto/who.org"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "#+caption: Who asks whom\n#+attr_rst: :alt The reader asks.\n"
+        "#+begin_src dot :file ../images/who.png :exports results\ndigraph { a -> b }\n#+end_src\n\n"
+        "#+RESULTS:\n[[file:../images/who.png]]\n\nThe end.\n",
+        encoding="utf-8",
+    )
+    org.write_pages(tmp_path / "org", tmp_path / "rst")
+    text = (tmp_path / "rst/howto/who.rst").read_text(encoding="utf-8")
+    assert text.count("who.svg") == 1 and "digraph" not in text and "who.png" not in text
+    figure = text.partition(".. figure:: /_figures/howto/who.svg\n")[2].partition("The end.")[0]
+    assert ":alt: The reader asks." in figure and ":class: drawing" in figure
+    assert "Who asks whom" in figure
+    drawn = tmp_path / "rst/_figures/howto/who.svg"
+    assert drawn.read_text(encoding="utf-8").strip() == "digraph { a -> b }"
 
 
 @needs_emacs
@@ -314,9 +383,220 @@ def test_a_missing_emacs_and_a_changed_converter_are_named(
     with pytest.raises(ExtensionError, match="Emacs is needed"):
         org.write_pages(tmp_path, tmp_path / "rst")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    converter = tmp_path / "meerkat" / f"ox-rst-{org._OX_RST_SHA256[:12]}.el"
+    converter = tmp_path / "meerkat" / f"{org._OX_RST_SHA256[:16]}-ox-rst.el"
     converter.parent.mkdir()
     converter.write_text("changed", encoding="utf-8")
     with pytest.raises(ExtensionError, match="SHA-256"):
-        org._converter()
+        pins.pinned(org._OX_RST, org._OX_RST_SHA256)
     assert not converter.exists()
+
+
+_CHANGELOG = """\
+# Changelog
+
+All notable changes. The [guide](docs/guide.md) and [the site](https://demo.example) say more.
+
+- - -
+## v1.4.2 - 2026-12-01
+<!-- a note -->
+#### Features
+- a thing
+
+```sh
+# no heading
+```
+
+- - -
+## v1.4.1 - 2026-11-01
+### Upgrade
+#### From 1.3
+"""
+
+
+def test_the_changelog_is_a_page_of_the_manual(build: Build, tmp_path: Path) -> None:
+    files = {"CITATION.cff": _CFF, "CHANGELOG.md": _CHANGELOG, "docs/source/index.rst": _page("A")}
+    site = build(files, tracked=".")
+    page = site.text("changelog.html")
+    article = page.partition("<article")[2].partition("</article>")[0]
+    assert re.findall(r"<h([1-6])>([^<]+)", article) == [
+        ("1", "Changelog"),
+        ("2", "v1.4.2 - 2026-12-01"),
+        ("3", "Features"),
+        ("2", "v1.4.1 - 2026-11-01"),
+        ("3", "Upgrade"),
+        ("4", "From 1.3"),
+    ]
+    assert "# no heading" in page
+    for link in ("docs/guide.md", "CHANGELOG.md"):
+        assert f'href="https://github.com/example/demo.kit/blob/main/{link}"' in page
+    assert 'href="https://demo.example"' in page
+    assert "changelog" in site.text("llms.txt")
+    assert site.warnings == ""
+
+
+def test_a_manual_keeps_its_own_changelog(build: Build, tmp_path: Path) -> None:
+    history = ":orphan:\n\n" + _page("History")
+    files = {"docs/source/index.rst": _page("A"), "docs/source/changelog.rst": history}
+    site = build({"CHANGELOG.md": _CHANGELOG, **files})
+    assert "History" in site.text("changelog.html")
+    assert not (tmp_path / "docs/source/changelog.md").exists()
+
+
+def test_a_changelog_without_a_title_gets_one() -> None:
+    text = "# demo 2\n\n### Added\n\nTitle\n---\n\n# demo 1\n"
+    page = "# Changelog\n\n## demo 2\n\n### Added\n\nTitle\n---\n\n## demo 1\n"
+    assert changelog._as_page(text, "") == page
+
+
+def test_a_picture_for_the_other_theme_stands_beside_its_twin(build: Build) -> None:
+    pictures = {f"docs/source/{name}.png": _PNG_1200_BY_630 for name in ("map", "map-dark", "sky")}
+    figures = "\n\n".join(f".. figure:: {name}.png\n   :alt: {name}" for name in ("map", "sky"))
+    site = build({"docs/source/index.rst": _page("A", figures), **pictures})
+    shown = re.findall(
+        r'<img alt="(\w+)"(?: class="([\w-]+)")? src="_images/([\w-]+)\.png"',
+        site.text("index.html"),
+    )
+    assert shown == [
+        ("map", "light-only", "map"),
+        ("map", "dark-only", "map-dark"),
+        ("sky", "", "sky"),
+    ]
+
+
+def test_the_link_around_a_picture_goes_with_it(build: Build) -> None:
+    figure = ".. figure:: map.png\n   :alt: map\n   :target: https://example.org/map.pdf"
+    pictures = {f"docs/source/{name}.png": _PNG_1200_BY_630 for name in ("map", "map-dark")}
+    site = build({"docs/source/index.rst": _page("A", figure), **pictures})
+    shown = re.findall(
+        r'<a class="([\w-]+) reference [^>]*><img alt="map" src="_images/([\w-]+)\.png"',
+        site.text("index.html"),
+    )
+    assert shown == [("light-only", "map"), ("dark-only", "map-dark")]
+
+
+def test_each_pin_file_fills_its_folder(build: Build, tmp_path: Path) -> None:
+    pin = _pin(tmp_path / "shop", {"v1/demo.txt": b"a program"})
+    site = build(
+        {"docs/source/index.rst": _page("A"), "docs/downloads.pin": pin.read_bytes()},
+        conf='html_extra_path = ["_downloads"]',
+    )
+    assert site.text("v1/demo.txt") == "a program"
+
+
+def test_a_page_prints_the_numbers_of_the_statistics(build: Build) -> None:
+    snapshot = {"updated_utc": "2026-12-19T14:04:19Z", "github": {"release_downloads": 12345}}
+    text = "On |updated_utc| there were |github.release_downloads| downloads."
+    site = build(
+        {
+            "docs/source/index.rst": _page("A", text),
+            "docs/source/_static/stats.json": json.dumps(snapshot),
+        }
+    )
+    assert "On 2026-12-19 there were 12,345 downloads." in site.text("index.html")
+
+
+def test_a_front_page_begins_with_a_title_block(build: Build) -> None:
+    index = _page(
+        "A",
+        """\
+.. hero:: What it does in *few* words
+
+   Who uses it, and what for.
+
+   * No server
+   * :doc:`Get started <first>`
+   * `Source <https://github.com/example/demo.kit>`__
+""",
+    )
+    pages = {"docs/source/index.rst": index, "docs/source/first.rst": _page("First")}
+    site = build({**pages, "docs/source/_static/mark.svg": "<svg/>"})
+    block = site.text("index.html").partition('<div class="meerkat-hero')[2].partition("</div>")[0]
+    assert re.search(r'<img alt="" class="meerkat-hero-mark" src="[^"]*mark\.svg"', block)
+    assert '<p class="meerkat-hero-line">What it does in <em>few</em> words</p>' in block
+    assert re.findall(r"<li><p>(.*?)</p></li>", block) == ["No server"]
+    buttons = re.findall(r'<a class="([^"]*)" href="([^"]*)">', block)
+    assert [link for _, link in buttons] == ["first.html", "https://github.com/example/demo.kit"]
+    assert "sd-btn-primary" in buttons[0][0].split()
+    assert "sd-btn-outline-primary" in buttons[1][0].split()
+
+
+def test_a_site_brings_its_fonts(build: Build) -> None:
+    site = build({"docs/source/index.rst": _page("A")})
+    assert "_static/fonts/demo@1/a.css" in site.text("index.html").replace("%40", "@")
+    assert site.text("_static/fonts/demo@1/a.css") == "a{}"
+    assert "googleapis" not in site.text("index.html")
+
+
+def test_a_site_brings_the_script_for_its_diagrams(
+    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("sphinxcontrib.mermaid")
+    script = {"mermaid@1/dist/mermaid.min.js": b"globalThis.mermaid = 1;\n"}
+    monkeypatch.setattr(sphinx_site, "_MERMAID", _pin(tmp_path / "npm", script))
+    site = build(
+        {"docs/source/index.rst": _page("A", ".. mermaid::\n\n   graph LR; a --> b")},
+        conf='extensions.append("sphinxcontrib.mermaid")\n',
+    )
+    assert "cdn.jsdelivr.net" not in site.text("index.html")
+    name = "_static/mermaid/mermaid@1/dist/mermaid.mjs"
+    assert name in site.text("index.html").replace("%40", "@")
+    assert site.text(name).endswith("export default globalThis.mermaid;\n")
+
+
+def test_the_citation_extension_gets_a_copy_of_the_citation(
+    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sphinx_ookcite", SimpleNamespace(setup=lambda app: {}))
+    files = {"CITATION.cff": _CFF, "docs/source/index.rst": _page("Demo kit")}
+    copy = tmp_path / "docs/source/CITATION.cff"
+
+    build(files)
+    assert not copy.exists()
+
+    build(files, conf='extensions.append("sphinx_ookcite")\n')
+    written = copy.stat().st_mtime_ns
+    assert copy.read_text(encoding="utf-8") == _CFF
+
+    build(files, conf='extensions.append("sphinx_ookcite")\n')
+    assert copy.stat().st_mtime_ns == written
+
+
+def test_the_program_for_rust_pages_has_the_version_of_its_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[list[str]] = []
+
+    def cargo(command: list[str], check: bool) -> None:
+        runs.append(command)
+        program = Path(command[command.index("--root") + 1], "bin", "sphinx-rustdocgen")
+        program.parent.mkdir(parents=True)
+        program.touch()
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(sphinx_site.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(sphinx_site.metadata, "version", lambda _name: "1.3.0")
+    monkeypatch.setattr(sphinx_site.subprocess, "run", cargo)
+    first, second = sphinx_site._rustdocgen(), sphinx_site._rustdocgen()
+    assert first == second == f"{tmp_path}/meerkat/sphinx-rustdocgen@1.3.0/bin/sphinx-rustdocgen"
+    assert [command[-1] for command in runs] == ["sphinx-rustdocgen@1.3.0"]
+
+
+def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    pin = _pin(tmp_path / "figures", {"atlas/map.png": b"map", "sky.png": b"sky"})
+    output = tmp_path / "output"
+    pins.write_pinned(pin, output)
+    assert (output / "atlas/map.png").read_bytes() == b"map"
+    (output / "sky.png").write_bytes(b"changed")
+    pins.write_pinned(pin, output)
+    assert (output / "sky.png").read_bytes() == b"sky"
+
+    text = pin.read_text(encoding="utf-8")
+    for changed, reason in (
+        (text.replace(hashlib.sha256(b"sky").hexdigest(), "0" * 64), "SHA-256"),
+        (text.replace("sky.png", "../sky.png"), "no pin"),
+        ("plot-docs main\n", "no data set"),
+    ):
+        pin.write_text(changed, encoding="utf-8")
+        with pytest.raises(ExtensionError, match=reason):
+            pins.write_pinned(pin, tmp_path / "other")

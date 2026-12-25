@@ -9,11 +9,14 @@ before Sphinx looks for its sources. A value that ``conf.py`` sets itself wins.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
+from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,17 +39,24 @@ from meerkat.sphinx_discoverability import (
     source_candidates,
     user_set,
 )
+from meerkat.sphinx_site.changelog import is_written_here, write_changelog
+from meerkat.sphinx_site.figures import pair_pictures
+from meerkat.sphinx_site.hero import Hero
 from meerkat.sphinx_site.org import write_pages
+from meerkat.sphinx_site.pins import cache, write_pinned
 
 _HERE = Path(__file__).resolve().parent
+_FONTS = _HERE / "fonts.pin"
+_MERMAID = _HERE / "mermaid.pin"
+_FONT_TEMPLATE = "partials/webfonts.html"
 _REPORTS = "https://scimap.rgoswami.me/reports"
+_DOXYREST = Path(sys.prefix, "share", "doxyrest", "sphinx")
 
 _EXTENSIONS = (
     "sphinx.ext.intersphinx",
     "sphinx.ext.mathjax",
     "sphinx_copybutton",
     "sphinx_design",
-    "sphinx_sitemap",
     "meerkat.sphinx_discoverability",
 )
 _SETTINGS = {
@@ -58,8 +68,14 @@ _SETTINGS = {
     "copybutton_prompt_text": r"\$ |>>> |\.\.\. ",
     "copybutton_prompt_is_regexp": True,
     "smartquotes_action": "qe",
+    "intersphinx_timeout": 30,
     "meerkat_snapper_enable": True,
     "meerkat_snapper_engine": "wasm",
+}
+_FOR_EXTENSION = {
+    "sphinx_ookcite": {"ookcite_strict": True, "ookcite_timeout": 25.0},
+    "sphinxcontrib.bibtex": {"bibtex_bibfiles": ["references.bib"]},
+    "sphinxcontrib_rust": {"rust_generate_mode": "always"},
 }
 _THEME = {
     "accent_color": "teal",
@@ -94,17 +110,28 @@ _REDIRECT = re.compile(r"""<meta\b[^>]*http-equiv=["']?refresh\b""", re.IGNORECA
 
 def setup(app: Any) -> dict[str, Any]:
     """Load the extensions of every site, and fill in what the project files say."""
+    if _DOXYREST.is_dir():  # doxyrest and cpplexer, which no Python package holds
+        sys.path.append(str(_DOXYREST))
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
+    if app.config.html_baseurl or project_facts(app)[1].get("url"):
+        app.setup_extension("sphinx_sitemap")
+    if "myst_nb" not in app.config.extensions:  # which reads Markdown itself
+        app.setup_extension("myst_parser")
+    app.add_directive("hero", Hero)
     app.add_config_value("meerkat_nav_links", [], "html")
     app.add_config_value("meerkat_api_pages", {}, "html")
+    app.add_config_value("meerkat_changelog_page", "changelog", "env", str)
     app.connect("config-inited", _on_config_inited, priority=100)
     app.connect("builder-inited", _on_builder_inited)
+    app.connect("doctree-read", pair_pictures, priority=100)  # before the images are collected
     app.connect("doctree-resolved", _on_doctree_resolved)
     app.connect("html-collect-pages", _on_collect_pages)
     app.connect("html-page-context", _on_page_context, priority=700)
     app.connect("build-finished", _on_build_finished)
     app.add_css_file("meerkat-site.css")
+    if "sphinx_ookcite" in app.config.extensions:
+        app.add_css_file("meerkat-ookcite.css")
     app.add_css_file("meerkat-services.css")
     return {"version": __version__, "parallel_read_safe": True, "parallel_write_safe": True}
 
@@ -116,6 +143,13 @@ def _on_config_inited(app: Any, config: Any) -> None:
     for pages in (root / "docs/orgmode", root / "doc/orgmode"):
         if pages.is_dir():
             write_pages(pages, source)
+    repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
+    app._meerkat_changelog = _write_changelog(config, root, source, repository)
+    for pin in sorted({*(root / "docs").glob("*.pin"), *here.glob("*.pin")}):
+        write_pinned(pin, source / f"_{pin.stem}")
+    citation = root / "CITATION.cff"
+    if "sphinx_ookcite" in config.extensions and citation.is_file():
+        _copy(citation, source)  # the extension reads no file outside of the manual
 
     def static(*names: str) -> str:
         places = (f"_static/{folder}{name}" for name in names for folder in ("", "favicons/"))
@@ -124,7 +158,11 @@ def _on_config_inited(app: Any, config: Any) -> None:
     name = str(cff.get("title") or "").partition(":")[0]
     people = ", ".join(person_name(person) for person in cff.get("authors") or [])
     version = str(cff.get("version") or "")
-    antics = read_manifest(root / "meerkat.toml").get("antics", {})
+    manifest = read_manifest(root / "meerkat.toml")
+    antics = manifest.get("antics", {})
+    snapshot = root / manifest.get("output", {}).get("json", "docs/source/_static/stats.json")
+    if snapshot.is_file():
+        config.rst_epilog = f"{config.rst_epilog or ''}\n{_numbers(snapshot)}"
     found = {
         **_SETTINGS,
         "project": name,
@@ -138,10 +176,19 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "html_css_files": [Path(name).name for name in [static("custom.css")] if name],
         "templates_path": [name for name in ["_templates"] if (here / name).is_dir()],
         "html_static_path": [name for name in ["_static"] if (here / name).is_dir()],
-        "meerkat_og_image": static("og-card.png", "og.png"),
+        "meerkat_og_image": static("og-card.png", "og-image.png", "og.png"),
         "meerkat_og_image_alt": str(cff.get("title") or ""),
         "meerkat_antics_token": str(antics.get("site_token") or ""),
     }
+    for extension, settings in _FOR_EXTENSION.items():
+        if extension in config.extensions:
+            found.update(settings)
+    if "sphinxcontrib_rust" in config.extensions:
+        found["rust_doc_dir"] = str(source / "crates")
+        found["rust_rustdocgen"] = _rustdocgen()
+        config.rust_crates = {
+            crate: str((here / path).resolve()) for crate, path in config.rust_crates.items()
+        }
     for setting, value in found.items():
         if value != "" and not user_set(config, setting):
             setattr(config, setting, value)
@@ -153,7 +200,6 @@ def _on_config_inited(app: Any, config: Any) -> None:
     app._meerkat_icons = {rel: path for rel, path in icons.items() if path}
     config.templates_path = [*config.templates_path, str(_HERE / "templates")]
     config.html_static_path = [*config.html_static_path, str(_HERE / "static")]
-    repository = str(cff.get("repository-code") or "").removesuffix("/").removesuffix(".git")
     owner, _, repo = urlsplit(repository).path.strip("/").partition("/")
     logos = {"light_logo": static("logo-light.svg"), "dark_logo": static("logo-dark.svg")}
     app._meerkat_own_menu = "nav_links" in config.html_theme_options
@@ -176,6 +222,57 @@ def _on_config_inited(app: Any, config: Any) -> None:
     }
 
 
+def _numbers(snapshot: Path) -> str:
+    """A name for each number that ``meerkat fetch`` wrote, such as ``|github.release_count|``."""
+
+    def names(table: dict[str, Any], place: str) -> Iterator[str]:
+        for key, value in table.items():
+            if isinstance(value, dict):
+                yield from names(value, f"{place}{key}.")
+            elif isinstance(value, int | float):
+                yield f".. |{place}{key}| replace:: {value:,}\n"
+
+    table = json.loads(snapshot.read_text(encoding="utf-8"))
+    day = str(table.get("updated_utc"))[:10]
+    return f".. |updated_utc| replace:: {day}\n{''.join(names(table, ''))}"
+
+
+def _copy(path: Path, folder: Path) -> None:
+    """Copy a file, unless the copy is equal: a new date makes Sphinx read its pages again."""
+    copy, content = folder / path.name, path.read_bytes()
+    if not copy.is_file() or copy.read_bytes() != content:
+        copy.write_bytes(content)
+
+
+def _rustdocgen() -> str:
+    """The program that ``sphinxcontrib_rust`` calls. It has to be of the same version."""
+    if found := shutil.which("sphinx-rustdocgen"):
+        return found
+    crate = f"sphinx-rustdocgen@{metadata.version('sphinxcontrib-rust')}"
+    place = cache() / crate
+    program = place / "bin" / "sphinx-rustdocgen"
+    if not program.is_file():
+        command = ["cargo", "install", "--quiet", "--locked", "--root", str(place), crate]
+        subprocess.run(command, check=True)
+    return str(program)
+
+
+def _write_changelog(config: Any, root: Path, source: Path, repository: str) -> str:
+    """The name of the page that was written from ``CHANGELOG.md``, or nothing.
+
+    A manual that has a page of that name keeps it.
+    """
+    name, changelog = config.meerkat_changelog_page, root / "CHANGELOG.md"
+    page = source / f"{name}.md"
+    own = [source / f"{name}{kind}" for kind in (".rst", ".md", ".ipynb")]
+    if not name or not changelog.is_file():
+        return ""
+    if any(path.is_file() and not (path == page and is_written_here(page)) for path in own):
+        return ""
+    write_changelog(changelog, page, repository)
+    return name
+
+
 def _parts(app: Any) -> Iterator[dict[str, str]]:
     """The parts that the manual has. A folder without an index begins with its first page."""
     contents = app.env.toctree_includes.get(app.config.root_doc, [])
@@ -189,12 +286,36 @@ def _parts(app: Any) -> Iterator[dict[str, str]]:
 
 
 def _on_builder_inited(app: Any) -> None:
-    """Learn what Git tracks: a reader cannot change the source of a page that a tool writes."""
+    """Learn what Git tracks, and bring the files that a page would ask another host for.
+
+    A reader cannot change the source of a page that a tool writes.
+    """
     root = project_facts(app)[0]
     listed = subprocess.run(
         ["git", "-C", root, "ls-files", "-z"], check=False, capture_output=True, text=True
     )
     app._meerkat_tracked = frozenset(listed.stdout.split("\0"))
+    if app.builder.format != "html":
+        return
+    if app.config.meerkat_antics_token:
+        app.add_js_file("meerkat-events.js", loading_method="defer")
+    static = Path(app.doctreedir, "meerkat")
+    app.config.html_static_path = [*app.config.html_static_path, str(static)]
+    static.mkdir(parents=True, exist_ok=True)
+    own = [Path(app.confdir, folder, _FONT_TEMPLATE) for folder in app.config.templates_path[:-1]]
+    if not any(path.is_file() for path in own):
+        write_pinned(_FONTS, static / "fonts")
+        for style in sorted(static.glob("fonts/*/*.css")):
+            app.add_css_file(style.relative_to(static).as_posix())
+    if "sphinxcontrib.mermaid" in app.config.extensions and not app.config.mermaid_use_local:
+        write_pinned(_MERMAID, static / "mermaid")
+        script = next(static.glob("mermaid/*/dist/mermaid.min.js"))
+        module = script.with_name("mermaid.mjs")
+        module.write_text(
+            script.read_text(encoding="utf-8") + "export default globalThis.mermaid;\n",
+            encoding="utf-8",
+        )
+        app.config.mermaid_use_local = module.relative_to(static).as_posix()
 
 
 def _on_doctree_resolved(app: Any, doctree: nodes.document, docname: str) -> None:
@@ -232,7 +353,9 @@ def _api_folders(app: Any) -> Iterator[tuple[str, Path]]:
     for folder, written in app.config.meerkat_api_pages.items():
         pages = project_facts(app)[0] / written
         if not pages.is_dir():
-            raise ExtensionError(f"meerkat_api_pages: {written} has to be written before the manual")
+            raise ExtensionError(
+                f"meerkat_api_pages: {written} has to be written before the manual"
+            )
         yield folder, pages
 
 
@@ -245,6 +368,8 @@ def _on_page_context(
         context["theme_nav_links"] = [*_parts(app), *context.get("theme_nav_links", [])]
     options = app.config.html_context
     sources = [path for path in source_candidates(root, pagename) if path in app._meerkat_tracked]
+    if pagename == app._meerkat_changelog:
+        sources = ["CHANGELOG.md"]
     link = (
         "https://github.com/{source_user}/{source_repo}/blob/{source_version}/".format(**options)
         + sources[0]

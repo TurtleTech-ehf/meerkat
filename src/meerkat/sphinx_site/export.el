@@ -18,8 +18,17 @@
 ;;   [[man:bwrap(1)]]                   :manpage:`bwrap(1)`
 ;;   [[term:EESSI]]                     :term:`EESSI`
 ;;   [[ref:a-label]]                    :ref:`a-label`
+;;
+;; Citations write the roles of sphinxcontrib-bibtex, and #+print_bibliography: its list:
+;;
+;;   [cite:@one;@two]                   :cite:p:`one,two`
+;;   [cite/t:@one]                      :cite:t:`one`
+;;
+;; A block of dot code with a :file header argument is drawn by Graphviz, and the page shows
+;; the picture.
 
 (require 'cl-lib)
+(require 'oc)
 (require 'org)
 (require 'ox)
 
@@ -31,7 +40,8 @@
       org-export-with-toc nil
       ;; EESSI_USER_INSTALL is a name.  Only a_{b} and a^{b} raise or lower a text.
       org-export-with-sub-superscripts '{})
-;; Source blocks are shown as their header arguments say, and never run.
+;; Source blocks are shown as their header arguments say, and never run.  Only Graphviz
+;; draws what it can, see `meerkat-draw'.
 (push '(:eval . "never-export") org-babel-default-header-args)
 (push '(:eval . "never-export") org-babel-default-inline-header-args)
 
@@ -74,6 +84,15 @@ A role holds no other markup, so TEXT loses its quotes."
             (meerkat-role (format role (match-string 1 path)) (match-string 2 path) text))
            ;; rust:anyhow::Error names no kind.
            (t (meerkat-role (format role "any") path text))))))
+
+(org-cite-register-processor 'meerkat
+  :cite-styles '(("text" "t") ("nil"))
+  :export-citation
+  (lambda (citation style _backend _info)
+    (format ":cite:%s:`%s`" (if (member (car style) '("text" "t")) "t" "p")
+            (string-join (org-cite-get-references citation t) ",")))
+  :export-bibliography (lambda (&rest _) ".. bibliography::\n   :all:\n"))
+(push '(rst meerkat) org-cite-export-processors)
 
 (defun meerkat-file-link (link text info)
   "The role of Sphinx for a LINK to a file, or nil when another link or an image is meant."
@@ -120,10 +139,40 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
       (lambda (node) (unless (stringp node) (org-element-properties-resolve node t) nil))))
   tree)
 
+(defvar meerkat-output nil "The directory of the written pages.")
+(defvar meerkat-place "" "The directory of the page below it, with a slash at the end.")
+
+(defun meerkat-draw (_backend)
+  "Draw the dot blocks that name a file, and show the picture in their place.
+The keywords above a block, such as its caption, belong to the picture then."
+  (goto-char (point-min))
+  (let ((case-fold-search t))
+    (while (re-search-forward "^[ \t]*#\\+begin_src +dot .*:file +\\([^ \n]+\\)" nil t)
+      (let* ((name (concat "_figures/" meerkat-place (file-name-base (match-string 1)) ".svg"))
+             (picture (expand-file-name name meerkat-output))
+             (block (org-element-at-point)))
+        (org-babel-remove-result)
+        (make-directory (file-name-directory picture) t)
+        (with-temp-buffer
+          (insert (org-element-property :value block))
+          (unless (eq 0 (call-process-region
+                         nil nil "dot" t t nil "-Tsvg" "-Gfontname=sans-serif"
+                         "-Nfontname=sans-serif" "-Efontname=sans-serif" "-o" picture))
+            (error "Graphviz: %s" (string-trim (buffer-string)))))
+        (goto-char (org-element-property :post-affiliated block))
+        (delete-region (point) (save-excursion (re-search-forward "^[ \t]*#\\+end_src.*\n?")))
+        (insert "#+attr_rst: :class drawing\n[[file:/" name "]]\n")))))
+
+(defvar meerkat-description ""
+  "What the page is about, for search engines.")
+
 (defun meerkat-page (text _backend info)
-  "TEXT of a page, with the name of its source on top."
-  (format ".. Written by meerkat from %s\n\n%s"
-          (file-name-nondirectory (plist-get info :input-file)) text))
+  "TEXT of a page, with the name of its source on top and the description below."
+  (concat ".. Written by meerkat from "
+          (file-name-nondirectory (plist-get info :input-file))
+          "\n\n" text
+          (unless (string-empty-p meerkat-description)
+            (concat "\n.. meta::\n   :description: " meerkat-description "\n"))))
 
 (defun meerkat-export ()
   "Write the pages that the command line names."
@@ -138,6 +187,7 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
     (advice-add 'org-rst-link :filter-return #'meerkat-anonymous-link)
     (advice-add 'org-rst-math-block :around #'meerkat-raised-text)
     (advice-add 'org-rst-table-row :around #'meerkat-table-row)
+    (add-to-list 'org-export-before-processing-functions #'meerkat-draw)
     (add-to-list 'org-export-filter-parse-tree-functions #'meerkat-resolve)
     (add-to-list 'org-export-filter-final-output-functions #'meerkat-page)
     (message "Org %s" (org-version))
@@ -146,7 +196,11 @@ A row between two borders counts as a rule in ox-rst, and a rule has no cells."
           (let ((rst (expand-file-name (concat (file-name-sans-extension page) ".rst") to)))
             (make-directory (file-name-directory rst) t)
             (with-current-buffer (find-file-noselect (expand-file-name page from))
-              (org-export-to-file 'rst rst)
+              (let ((meerkat-description
+                     (string-join (cdar (org-collect-keywords '("DESCRIPTION"))) " "))
+                    (meerkat-output (expand-file-name to))
+                    (meerkat-place (or (file-name-directory page) "")))
+                (org-export-to-file 'rst rst))
               (kill-buffer)))
         (error
          (cl-incf failed)

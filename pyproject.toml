@@ -31,6 +31,7 @@ dependencies = []
 [project.optional-dependencies]
 # What meerkat.sphinx_site loads. Its templates belong to this version of the theme.
 site = [
+  "myst-parser>=4",
   "shibuya==2026.7.12",
   "sphinx>=8.1",
   "sphinx-copybutton>=0.5.2",
@@ -51,7 +52,7 @@ meerkat = "meerkat.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"meerkat.sphinx_site" = ["export.el", "static/**", "templates/**"]
+"meerkat.sphinx_site" = ["export.el", "*.pin", "static/**", "templates/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

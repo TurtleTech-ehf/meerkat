@@ -17,3 +17,4 @@ site-svelte/static/stats.json
 site-svelte/static/stats.capnp.bin
 site-svelte/static/codebase_languages.svg
 target/
+docs/source/changelog.md
