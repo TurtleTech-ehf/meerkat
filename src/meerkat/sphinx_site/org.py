@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import hashlib
-import os
 import shutil
 import subprocess
-import urllib.request
 from pathlib import Path
 
 from sphinx.errors import ExtensionError
 from sphinx.util import logging
 
+from meerkat.sphinx_site.pins import pinned
+
 _EXPORTER = Path(__file__).with_name("export.el")
+# The converter has another license than this package, so a build downloads it.
 _OX_RST = (
     "https://raw.githubusercontent.com/msnoigrs/ox-rst/"
     "b73eff187eebac24b457688bfd27f09eff434860/ox-rst.el"
@@ -61,7 +61,7 @@ def _export(source: Path, output: Path, pages: list[Path]) -> None:
         raise ExtensionError(f"Emacs is needed to read the {len(pages)} Org pages in {source}")
     command = [emacs, "-Q", "--batch", "--load", _EXPORTER, "--funcall", "meerkat-export"]
     run = subprocess.run(
-        [*command, _converter(), source, output, *pages],
+        [*command, pinned(_OX_RST, _OX_RST_SHA256), source, output, *pages],
         check=False,
         capture_output=True,
         text=True,
@@ -71,27 +71,6 @@ def _export(source: Path, output: Path, pages: list[Path]) -> None:
     if run.returncode != 0:
         raise ExtensionError(f"Org pages in {source} could not be written:\n{run.stderr.strip()}")
     _log.info("wrote %d Org pages (%s)", len(pages), run.stderr.partition("\n")[0])
-
-
-def _converter() -> Path:
-    """The path of ox-rst, which is downloaded once and checked each time.
-
-    It has another license than this package.
-    """
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    path = cache / "meerkat" / f"ox-rst-{_OX_RST_SHA256[:12]}.el"
-    if not path.is_file():
-        with urllib.request.urlopen(_OX_RST, timeout=60) as answer:
-            text = answer.read()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(f".{os.getpid()}")
-        part.write_bytes(text)
-        part.replace(path)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest != _OX_RST_SHA256:
-        path.unlink()
-        raise ExtensionError(f"{_OX_RST} has the SHA-256 {digest}, expected {_OX_RST_SHA256}")
-    return path
 
 
 def _older(path: Path, *sources: Path) -> bool:
