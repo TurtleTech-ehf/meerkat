@@ -61,6 +61,38 @@ What each page gets
 * An error page that works at every address, ``llms.txt`` with the title, address and
   description of every page, and ``llms-full.txt`` with their sources.
 
+The title block of a front page
+-------------------------------
+
+The directive ``hero`` says what a project does, before the text begins:
+
+.. code-block:: rst
+
+   .. hero:: Install software on top of EESSI
+
+      Build recipes on the disk of the compute node, for every type of CPU.
+
+      * Static binary
+      * Workstation and Slurm
+      * :doc:`Get started <getting-started>`
+      * :doc:`Reference <reference>`
+
+A link of the list becomes a button, and every other entry a label. The block shows
+``_static/mark.svg``, or else the icon of the site, and takes the accent colour of the theme.
+An Org page writes it as a block:
+
+.. code-block:: org
+
+   #+attr_rst: :title Install software on top of EESSI
+   #+begin_hero
+   Build recipes on the disk of the compute node, for every type of CPU.
+
+   - Static binary
+   - Workstation and Slurm
+   - [[file:getting-started.org][Get started]]
+   - [[file:reference.org][Reference]]
+   #+end_hero
+
 Extensions of a manual
 ----------------------
 

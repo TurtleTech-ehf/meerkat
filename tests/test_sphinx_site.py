@@ -417,6 +417,31 @@ def test_a_picture_for_the_other_theme_stands_beside_its_twin(build: Build) -> N
     ]
 
 
+def test_a_front_page_begins_with_a_title_block(build: Build) -> None:
+    index = _page(
+        "A",
+        """\
+.. hero:: What it does in *few* words
+
+   Who uses it, and what for.
+
+   * No server
+   * :doc:`Get started <first>`
+   * `Source <https://github.com/example/demo.kit>`__
+""",
+    )
+    pages = {"docs/source/index.rst": index, "docs/source/first.rst": _page("First")}
+    site = build({**pages, "docs/source/_static/mark.svg": "<svg/>"})
+    block = site.text("index.html").partition('<div class="meerkat-hero')[2].partition("</div>")[0]
+    assert re.search(r'<img alt="" class="meerkat-hero-mark" src="[^"]*mark\.svg"', block)
+    assert '<p class="meerkat-hero-line">What it does in <em>few</em> words</p>' in block
+    assert re.findall(r"<li><p>(.*?)</p></li>", block) == ["No server"]
+    buttons = re.findall(r'<a class="([^"]*)" href="([^"]*)">', block)
+    assert [link for _, link in buttons] == ["first.html", "https://github.com/example/demo.kit"]
+    assert "sd-btn-primary" in buttons[0][0].split()
+    assert "sd-btn-outline-primary" in buttons[1][0].split()
+
+
 def test_a_site_brings_its_fonts(build: Build) -> None:
     site = build({"docs/source/index.rst": _page("A")})
     assert "_static/fonts/demo@1/a.css" in site.text("index.html").replace("%40", "@")

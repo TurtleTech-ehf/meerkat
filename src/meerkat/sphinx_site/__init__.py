@@ -38,6 +38,7 @@ from meerkat.sphinx_discoverability import (
 )
 from meerkat.sphinx_site.changelog import is_written_here, write_changelog
 from meerkat.sphinx_site.figures import pair_pictures
+from meerkat.sphinx_site.hero import Hero
 from meerkat.sphinx_site.org import write_pages
 from meerkat.sphinx_site.pins import write_pinned
 
@@ -110,6 +111,7 @@ def setup(app: Any) -> dict[str, Any]:
         app.setup_extension(extension)
     if "myst_nb" not in app.config.extensions:  # which reads Markdown itself
         app.setup_extension("myst_parser")
+    app.add_directive("hero", Hero)
     app.add_config_value("meerkat_nav_links", [], "html")
     app.add_config_value("meerkat_api_pages", {}, "html")
     app.add_config_value("meerkat_changelog_page", "changelog", "env", str)
