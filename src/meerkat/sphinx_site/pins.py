@@ -50,13 +50,17 @@ def write_pinned(pin: Path, output: Path) -> None:
             task.result()
 
 
+def cache() -> Path:
+    """The folder that the builds of all manuals share."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "meerkat"
+
+
 def pinned(address: str, digest: str) -> Path:
-    """The path of the file at ``address``, in a cache that every manual shares."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "meerkat"
-    path = cache / f"{digest[:16]}-{address.rpartition('/')[2]}"
+    """The path of the file at ``address``, in the shared cache."""
+    path = cache() / f"{digest[:16]}-{address.rpartition('/')[2]}"
     if not path.is_file():
         text = _download(address)
-        cache.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(f"{path.name}.{os.getpid()}")
         part.write_bytes(text)
         part.replace(path)

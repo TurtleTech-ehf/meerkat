@@ -96,13 +96,16 @@ An Org page writes it as a block:
 Extensions of a manual
 ----------------------
 
-A manual lists the extensions that only it needs beside ``meerkat.sphinx_site``. Four of them get
+A manual lists the extensions that only it needs beside ``meerkat.sphinx_site``. Some of them get
 settings here:
 
 * ``sphinxcontrib.mermaid`` takes its script from the site itself, as the pages do with the fonts.
 * ``sphinxcontrib.bibtex`` reads the file ``references.bib`` beside ``conf.py``.
 * ``sphinxcontrib_rust`` writes its pages to the folder ``crates`` beside ``conf.py`` in each build,
-  and a path in ``rust_crates`` is relative to ``conf.py``.
+  and a path in ``rust_crates`` is relative to ``conf.py``. The first build compiles the program
+  ``sphinx-rustdocgen`` in the version of the package, unless one is installed.
+* ``doxyrest`` and ``cpplexer`` are found in the environment that has the program ``doxyrest``,
+  when they stand behind ``meerkat.sphinx_site`` in the list.
 * ``sphinx_ookcite`` stops the build when it cannot read a collection within 25 seconds.
 
 The changelog

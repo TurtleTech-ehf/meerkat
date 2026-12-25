@@ -13,7 +13,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
+from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,13 +42,14 @@ from meerkat.sphinx_site.changelog import is_written_here, write_changelog
 from meerkat.sphinx_site.figures import pair_pictures
 from meerkat.sphinx_site.hero import Hero
 from meerkat.sphinx_site.org import write_pages
-from meerkat.sphinx_site.pins import write_pinned
+from meerkat.sphinx_site.pins import cache, write_pinned
 
 _HERE = Path(__file__).resolve().parent
 _FONTS = _HERE / "fonts.pin"
 _MERMAID = _HERE / "mermaid.pin"
 _FONT_TEMPLATE = "partials/webfonts.html"
 _REPORTS = "https://scimap.rgoswami.me/reports"
+_DOXYREST = Path(sys.prefix, "share", "doxyrest", "sphinx")
 
 _EXTENSIONS = (
     "sphinx.ext.intersphinx",
@@ -107,6 +110,8 @@ _REDIRECT = re.compile(r"""<meta\b[^>]*http-equiv=["']?refresh\b""", re.IGNORECA
 
 def setup(app: Any) -> dict[str, Any]:
     """Load the extensions of every site, and fill in what the project files say."""
+    if _DOXYREST.is_dir():  # doxyrest and cpplexer, which no Python package holds
+        sys.path.append(str(_DOXYREST))
     for extension in _EXTENSIONS:
         app.setup_extension(extension)
     if "myst_nb" not in app.config.extensions:  # which reads Markdown itself
@@ -172,6 +177,7 @@ def _on_config_inited(app: Any, config: Any) -> None:
             found.update(settings)
     if "sphinxcontrib_rust" in config.extensions:
         found["rust_doc_dir"] = str(source / "crates")
+        found["rust_rustdocgen"] = _rustdocgen()
         config.rust_crates = {
             crate: str((here / path).resolve()) for crate, path in config.rust_crates.items()
         }
@@ -206,6 +212,19 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "source_version": "main",
         **config.html_context,
     }
+
+
+def _rustdocgen() -> str:
+    """The program that ``sphinxcontrib_rust`` calls. It has to be of the same version."""
+    if found := shutil.which("sphinx-rustdocgen"):
+        return found
+    crate = f"sphinx-rustdocgen@{metadata.version('sphinxcontrib-rust')}"
+    place = cache() / crate
+    program = place / "bin" / "sphinx-rustdocgen"
+    if not program.is_file():
+        command = ["cargo", "install", "--quiet", "--locked", "--root", str(place), crate]
+        subprocess.run(command, check=True)
+    return str(program)
 
 
 def _write_changelog(config: Any, root: Path, source: Path, repository: str) -> str:

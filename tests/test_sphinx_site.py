@@ -465,6 +465,26 @@ def test_a_site_brings_the_script_for_its_diagrams(
     assert site.text(name).endswith("export default globalThis.mermaid;\n")
 
 
+def test_the_program_for_rust_pages_has_the_version_of_its_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[list[str]] = []
+
+    def cargo(command: list[str], check: bool) -> None:
+        runs.append(command)
+        program = Path(command[command.index("--root") + 1], "bin", "sphinx-rustdocgen")
+        program.parent.mkdir(parents=True)
+        program.touch()
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(sphinx_site.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(sphinx_site.metadata, "version", lambda _name: "1.3.0")
+    monkeypatch.setattr(sphinx_site.subprocess, "run", cargo)
+    first, second = sphinx_site._rustdocgen(), sphinx_site._rustdocgen()
+    assert first == second == f"{tmp_path}/meerkat/sphinx-rustdocgen@1.3.0/bin/sphinx-rustdocgen"
+    assert [command[-1] for command in runs] == ["sphinx-rustdocgen@1.3.0"]
+
+
 def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     pin = _pin(tmp_path / "figures", {"atlas/map.png": b"map", "sky.png": b"sky"})
