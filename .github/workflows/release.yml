@@ -1,11 +1,7 @@
 name: Release
-# On a semver tag vX.Y.Z: verify the commit is an ancestor of origin/main,
-# build cross-platform native `meerkat` release binaries, check Cargo.toml and
-# `--version` against the tag, generate deterministic CycloneDX 1.6 SBOMs via
-# `meerkat export-sbom`, write SHA256SUMS, attest build provenance and SBOMs
-# (modelled on stackhands/eb-local & stackhands/rfc9162), and publish the
-# GitHub Release with notes from CHANGELOG.md.
 
+# On the tag vX.Y.Z: check the tag, test and build the program for each platform, and publish
+# the release. The last job installs the program as the workflows of other projects do.
 on:
   push:
     tags:
@@ -13,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing semver tag to release (e.g. v0.4.0)"
+        description: Tag to release
         required: true
         type: string
 
@@ -28,37 +24,13 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  guard:
-    name: Tagged commit is on main
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Tag names a semver release
-        run: |
-          set -euo pipefail
-          echo "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/${{ env.TAG }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify tagged commit is an ancestor of origin/main
-        run: |
-          set -euo pipefail
-          git fetch origin main --depth=200 || git fetch origin main
-          commit=$(git rev-parse 'HEAD^{commit}')
-          if ! git merge-base --is-ancestor "${commit}" origin/main; then
-            echo "::error::tag ${TAG} points at ${commit}, which is not an ancestor of origin/main"
-            exit 1
-          fi
-          cargo_ver=$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)
-          if [ "${cargo_ver}" != "${TAG#v}" ]; then
-            echo "::error::Cargo.toml version (${cargo_ver}) does not match tag ${TAG}"
-            exit 1
-          fi
+  tag:
+    uses: stackhands/.github/.github/workflows/release-tag.yml@7189dd95a7ce3a9d205ac6550e6f61c969262bb8 # main
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
 
   build:
-    needs: guard
+    needs: tag
     strategy:
       fail-fast: false
       matrix:
@@ -89,40 +61,20 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Install Cap'n Proto schema compiler
         run: ${{ matrix.capnp_install }}
-      - name: Build and verify release binary + CycloneDX 1.6 SBOM
+      - name: Test and build the program
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          commit="$(git rev-parse HEAD)"
-          rustc_ver="$(rustc --version)"
           cargo test --locked
           cargo build --release --locked --bin meerkat
+          target/release/meerkat --version | grep -F "meerkat ${TAG#v}"
           built=target/release/meerkat
           if [ "$(rustc -vV | sed -n 's/^host: //p')" != "${{ matrix.target }}" ]; then
-            # This runner cannot start the binary it builds here. Its own one
-            # answers for the version and writes the SBOM below.
+            # This runner cannot start the program that it builds here.
             cargo build --release --locked --bin meerkat --target "${{ matrix.target }}"
             built="target/${{ matrix.target }}/release/meerkat"
           fi
-          got="$(target/release/meerkat --version)"
-          case "${got}" in
-            "meerkat ${version}"*) ;;
-            *) echo "::error::binary version '${got}' does not match tag ${TAG}"; exit 1 ;;
-          esac
-          mkdir -p dist
-          bin="dist/meerkat-${version}-${{ matrix.target }}"
-          install -m 0755 "${built}" "${bin}"
-          target/release/meerkat export-sbom \
-            --lockfile Cargo.lock \
-            --binary "${bin}" \
-            --name meerkat \
-            --version "${version}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --license MIT \
-            --target "${{ matrix.target }}" \
-            --commit "${commit}" \
-            --toolchain "${rustc_ver}" \
-            --out "${bin}.cdx.json"
+          mkdir dist
+          install -m 0755 "$built" "dist/meerkat-${TAG#v}-${{ matrix.target }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
@@ -137,59 +89,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: stackhands/.github/.github/actions/release@7189dd95a7ce3a9d205ac6550e6f61c969262bb8 # main
         with:
-          ref: refs/tags/${{ env.TAG }}
-          persist-credentials: false
-      - name: Extract release notes from CHANGELOG.md
-        id: meta
-        run: |
-          set -euo pipefail
-          v="${TAG#v}"
-          echo "version=${v}" >> "${GITHUB_OUTPUT}"
-          awk -v v="$v" '/^## /{ if (on) exit; h = $0; sub(/^## \[?v?/, "", h); sub(/[] ].*$/, "", h); on = (h == v); next } on' CHANGELOG.md > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then
-            echo "Release ${TAG} of TurtleTech-ehf/meerkat." > release-notes.md
-          fi
-          cat release-notes.md
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: dist-*
-          merge-multiple: true
-          path: dist
-      - name: Write SHA256SUMS
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum meerkat-* > SHA256SUMS)
-          cat dist/SHA256SUMS
-      - name: Attest SLSA build provenance for all release artifacts
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/*
-      - name: Attest CycloneDX 1.6 SBOM (x86_64-unknown-linux-gnu)
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-path: dist/meerkat-${{ steps.meta.outputs.version }}-x86_64-unknown-linux-gnu
-          sbom-path: dist/meerkat-${{ steps.meta.outputs.version }}-x86_64-unknown-linux-gnu.cdx.json
-      - name: Attest CycloneDX 1.6 SBOM (aarch64-unknown-linux-gnu)
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-path: dist/meerkat-${{ steps.meta.outputs.version }}-aarch64-unknown-linux-gnu
-          sbom-path: dist/meerkat-${{ steps.meta.outputs.version }}-aarch64-unknown-linux-gnu.cdx.json
-      - name: Attest CycloneDX 1.6 SBOM (aarch64-apple-darwin)
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-path: dist/meerkat-${{ steps.meta.outputs.version }}-aarch64-apple-darwin
-          sbom-path: dist/meerkat-${{ steps.meta.outputs.version }}-aarch64-apple-darwin.cdx.json
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          tag_name: ${{ env.TAG }}
-          name: ${{ env.TAG }}
-          body_path: release-notes.md
-          files: |
-            dist/meerkat-*
-            dist/SHA256SUMS
+          tag: ${{ env.TAG }}
+          artifacts: dist-*
 
   setup:
     name: The setup action installs this release (${{ matrix.os }})
