@@ -6,7 +6,7 @@ the current release and check the command line help.
 
 .. code-block:: bash
 
-   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.10.1
+   python -m pip install git+https://github.com/TurtleTech-ehf/meerkat.git@v0.10.2
    meerkat --help
 
 Create ``meerkat.toml`` in your repository root:
@@ -73,7 +73,7 @@ the gap is seen.
        permissions:
          contents: write
          pull-requests: write
-       uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.10.1
+       uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.10.2
 
 The workflow takes two inputs under ``with:``. ``config`` is the path of the
 configuration. ``pull-request: true`` opens a pull request instead of a push, for a
@@ -84,7 +84,7 @@ nothing:
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat@v0.10.1
+   - uses: TurtleTech-ehf/meerkat@v0.10.2
      with:
        config: meerkat.toml
      env:
