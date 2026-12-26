@@ -3,6 +3,17 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.10.2](https://github.com/TurtleTech-ehf/meerkat/compare/283454d831b77445f1d5fc8e30962f8d247ed863..v0.10.2) - 2026-12-26
+#### Bug Fixes
+- (**sphinx-site**) keep project metadata and links on repeated builds - ([78c4d85](https://github.com/TurtleTech-ehf/meerkat/commit/78c4d8501f6d31045ed9ba2ffdc0be2c203efb20)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) link to the generated member and return type pages - ([6d8de2a](https://github.com/TurtleTech-ehf/meerkat/commit/6d8de2a10f8f7228768dff648f4845dae925be69)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) keep the project settings when OokCite copies the citation - ([9b6db58](https://github.com/TurtleTech-ehf/meerkat/commit/9b6db582ea83a9e5fc27c681be85f492bab4d701)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) keep reader scripts off the Doxygen crawl index - ([1c43dcf](https://github.com/TurtleTech-ehf/meerkat/commit/1c43dcfe85f9aa74843b254537da8212fda40db5)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Tests
+- (**sphinx-site**) isolate both builds of the same manual - ([5f54015](https://github.com/TurtleTech-ehf/meerkat/commit/5f5401559d17905ebade13ff670a951e6874b0b0)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.10.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.10.0..v0.10.1) - 2026-12-25
 The Org exporter and changelog renderer in `meerkat.sphinx_site` handle percent tokens in source blocks and bare version brackets in headings without mangling output or triggering MyST cross-reference warnings.
 
