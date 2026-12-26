@@ -3,6 +3,14 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.10.3](https://github.com/TurtleTech-ehf/meerkat/compare/eaacaa66e7dd2c9a3b40467a3e3f7ce477bd4720..v0.10.3) - 2026-12-26
+#### Bug Fixes
+- (**site**) carry manual menu and tablet fixes into develop - ([33b46b2](https://github.com/TurtleTech-ehf/meerkat/commit/33b46b2666bf4ad88fa5e04e724c8da3907f0258)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**site**) fit tablet links and open late menus toward the page - ([fc93d35](https://github.com/TurtleTech-ehf/meerkat/commit/fc93d3509a5ac153966e415828e661e0b474e7f2)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**site**) keep one link per configured manual section - ([309f5aa](https://github.com/TurtleTech-ehf/meerkat/commit/309f5aab63d0403a23f796431f1e6bf7420e91ae)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.10.2](https://github.com/TurtleTech-ehf/meerkat/compare/283454d831b77445f1d5fc8e30962f8d247ed863..v0.10.2) - 2026-12-26
 #### Bug Fixes
 - (**sphinx-site**) keep project metadata and links on repeated builds - ([78c4d85](https://github.com/TurtleTech-ehf/meerkat/commit/78c4d8501f6d31045ed9ba2ffdc0be2c203efb20)) - [@HaoZeke](https://github.com/HaoZeke)
