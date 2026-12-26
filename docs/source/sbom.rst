@@ -69,5 +69,5 @@ about where the program was built, and downloads nothing else:
 
 .. code-block:: yaml
 
-   - uses: TurtleTech-ehf/meerkat/setup@v0.10.2
+   - uses: TurtleTech-ehf/meerkat/setup@v0.10.3
    - run: meerkat export-sbom --out project.cdx.json
