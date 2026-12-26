@@ -201,6 +201,53 @@ def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> Non
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
 
 
+def test_api_links_follow_their_generated_pages(build: Build, tmp_path: Path) -> None:
+    nav = (
+        '<div class="qindex"><a class="qindex" href="functions.html#index_a">A</a>'
+        '<a class="qindex" href="functions__.html#index__">_</a>'
+        '<a class="qindex" href="functions_~.html#index_~">~</a></div>'
+    )
+    base = (tmp_path / "target/doc").as_posix()
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit"),
+            "target/doc/doxygen.css": "",
+            "target/doc/functions.html": nav + '<a id="index__5F"></a>',
+            "target/doc/functions_a.html": nav + '<a id="index_a"></a>',
+            "target/doc/functions_~.html": nav + '<a id="index__7E"></a>',
+            "target/doc/functions_func.html": (
+                '<div class="qindex"><a class="qindex" href="#index_~">~</a></div>'
+                '<a id="index__7E"></a>'
+            ),
+            "target/doc/globals_enum.html": (
+                '<div class="qindex"><a class="qindex" href="#index_r">R</a></div>\n'
+                "<ul><li>release</li></ul>"
+            ),
+            "target/doc/type/version.html": '<h1 id="fields">Version</h1>',
+            "target/doc/interface/get.html": (
+                f"<a href='{base}/type/version.html#fields'>Version</a>"
+                f'<a href="{base}-other/type.html">Outside</a>'
+                '<a href="https://example.org/type.html">Other library</a>'
+            ),
+        },
+        conf=_API,
+    )
+    assert site.warnings == ""
+    for page in ("functions.html", "functions_a.html", "functions_~.html"):
+        text = site.text(f"api/{page}")
+        assert 'href="functions_a.html#index_a"' in text
+        assert 'href="functions.html#index__5F"' in text
+        assert 'href="functions_~.html#index__7E"' in text
+    assert 'href="#index__7E"' in site.text("api/functions_func.html")
+    assert '<ul id="index_r">' in site.text("api/globals_enum.html")
+    get = site.text("api/interface/get.html")
+    assert "href='../type/version.html#fields'" in get
+    assert f'href="{base}-other/type.html"' in get
+    assert 'href="https://example.org/type.html"' in get
+
+
 def test_only_readers_get_the_services_on_a_doxygen_site(build: Build) -> None:
     helper = (
         "<html><head><title>Validator / crawler helper</title></head>"

@@ -39,6 +39,7 @@ from meerkat.sphinx_discoverability import (
     source_candidates,
     user_set,
 )
+from meerkat.sphinx_site.api_links import doxygen_targets, page_links
 from meerkat.sphinx_site.changelog import is_written_here, write_changelog
 from meerkat.sphinx_site.figures import pair_pictures
 from meerkat.sphinx_site.hero import Hero
@@ -434,11 +435,13 @@ def _copy_api_pages(app: Any) -> None:
             place = PurePosixPath(folder, Path(here).relative_to(pages).as_posix())
             (Path(app.outdir) / place).mkdir(parents=True, exist_ok=True)
             head, foot = _head_and_foot(app, f"{place}/")
+            targets = doxygen_targets(Path(here), names)
             for name in names:
                 copy = Path(app.outdir) / place / name
                 shutil.copyfile(Path(here, name), copy)
                 if copy.suffix == ".html" and name != "doxygen_crawl.html":
                     text = copy.read_text(encoding="utf-8")
+                    text = page_links(text, Path(here, name), pages, targets)
                     copy.write_text(_with_foot(text, head, foot), encoding="utf-8")
 
 
