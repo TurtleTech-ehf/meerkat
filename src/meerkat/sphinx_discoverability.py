@@ -832,15 +832,23 @@ def project_facts(app: Any) -> tuple[Path, dict[str, Any], tuple[str, ...]]:
 
 
 def _discover_repo_root(app: Any) -> Path:
+    """Prefer the project's citation over the copy for OokCite, up to the repository boundary."""
     configured = getattr(app.config, "meerkat_repo_root", None)
     if configured:
         return Path(str(configured)).expanduser().resolve()
     start = Path(getattr(app, "confdir", ".")).resolve()
+    extensions = getattr(app.config, "extensions", ())
+    local_copy = (
+        "meerkat.sphinx_site" in extensions
+        and "sphinx_ookcite" in extensions
+        and start == Path(app.srcdir).resolve()
+        and (start / "CITATION.cff").is_file()
+    )
     for candidate in (start, *start.parents):
-        if (candidate / "CITATION.cff").is_file() or (candidate / "meerkat.toml").is_file():
+        if (candidate != start or not local_copy) and (candidate / "CITATION.cff").is_file():
             return candidate
-        if (candidate / ".git").exists():
-            return candidate
+        if (candidate / "meerkat.toml").is_file() or (candidate / ".git").exists():
+            return start if local_copy else candidate
     return start
 
 
