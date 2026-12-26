@@ -640,28 +640,36 @@ def test_the_citation_extension_gets_a_copy_of_the_citation(
 
 
 def test_a_second_build_reads_the_project_beside_the_original_citation(
-    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "sphinx_ookcite", SimpleNamespace(setup=lambda app: {}))
-    conf = _API + 'extensions.append("sphinx_ookcite")\n'
-    files = {
-        "CITATION.cff": _CFF,
-        "meerkat.toml": _TOML,
-        "docs/source/index.rst": _page("Demo kit"),
-        "target/doc/index.html": "<html><head></head><body>Functions</body></html>",
-    }
-    build(files, conf=conf)
-    files["CITATION.cff"] = _CFF.replace("1.4.2", "1.4.3")
-    files["meerkat.toml"] = _TOML.replace("abc123", "new-token")
-    site = build(files, conf=conf)
-    assert site.warnings == ""
-    assert site.config.version == "1.4.3"
-    assert (tmp_path / "docs/source/CITATION.cff").read_bytes() == files["CITATION.cff"].encode()
-    for page in ("index.html", "api/index.html"):
-        html = site.text(page)
-        assert html.count('data-token="new-token"') == 1
-        assert "abc123" not in html
-        assert "https://antics.turtletech.us/share/f00-ba4" in html
+    source = tmp_path / "docs/source"
+    api = tmp_path / "target/doc"
+    source.mkdir(parents=True)
+    api.mkdir(parents=True)
+    conf = 'extensions = ["meerkat.sphinx_site", "sphinx_ookcite"]\n' + _API
+    (source / "conf.py").write_text(conf, encoding="utf-8")
+    (source / "index.rst").write_text(_page("Demo kit"), encoding="utf-8")
+    (api / "index.html").write_text("<html><head></head><body>Functions</body></html>")
+    for version, token in [("1.4.2", "abc123"), ("1.4.3", "new-token")]:
+        citation = _CFF.replace("1.4.2", version)
+        (tmp_path / "CITATION.cff").write_text(citation, encoding="utf-8")
+        (tmp_path / "meerkat.toml").write_text(_TOML.replace("abc123", token), encoding="utf-8")
+        app = SphinxTestApp(srcdir=source, freshenv=True)
+        try:
+            app.build()
+            assert app.statuscode == 0
+            assert app.warning.getvalue() == ""
+            assert app.config.version == version
+            assert (source / "CITATION.cff").read_text(encoding="utf-8") == citation
+            for page in ("index.html", "api/index.html"):
+                html = (Path(app.outdir) / page).read_text(encoding="utf-8")
+                assert html.count(f'data-token="{token}"') == 1
+                if version == "1.4.3":
+                    assert "abc123" not in html
+                assert "https://antics.turtletech.us/share/f00-ba4" in html
+        finally:
+            app.cleanup()
 
 
 def test_the_program_for_rust_pages_has_the_version_of_its_package(
