@@ -639,6 +639,31 @@ def test_the_citation_extension_gets_a_copy_of_the_citation(
     assert copy.stat().st_mtime_ns == written
 
 
+def test_a_second_build_reads_the_project_beside_the_original_citation(
+    build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sphinx_ookcite", SimpleNamespace(setup=lambda app: {}))
+    conf = _API + 'extensions.append("sphinx_ookcite")\n'
+    files = {
+        "CITATION.cff": _CFF,
+        "meerkat.toml": _TOML,
+        "docs/source/index.rst": _page("Demo kit"),
+        "target/doc/index.html": "<html><head></head><body>Functions</body></html>",
+    }
+    build(files, conf=conf)
+    files["CITATION.cff"] = _CFF.replace("1.4.2", "1.4.3")
+    files["meerkat.toml"] = _TOML.replace("abc123", "new-token")
+    site = build(files, conf=conf)
+    assert site.warnings == ""
+    assert site.config.version == "1.4.3"
+    assert (tmp_path / "docs/source/CITATION.cff").read_bytes() == files["CITATION.cff"].encode()
+    for page in ("index.html", "api/index.html"):
+        html = site.text(page)
+        assert html.count('data-token="new-token"') == 1
+        assert "abc123" not in html
+        assert "https://antics.turtletech.us/share/f00-ba4" in html
+
+
 def test_the_program_for_rust_pages_has_the_version_of_its_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
