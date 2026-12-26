@@ -366,7 +366,10 @@ def _on_page_context(
     """Add the parts of the manual, the icons and the links of the foot."""
     root = project_facts(app)[0]
     if not app._meerkat_own_menu:
-        context["theme_nav_links"] = [*_parts(app), *context.get("theme_nav_links", [])]
+        links = context.get("theme_nav_links", [])
+        configured = {item.get("url") for item in links if not item.get("resource")}
+        parts = [part for part in _parts(app) if part["url"] not in configured]
+        context["theme_nav_links"] = [*parts, *links]
     options = app.config.html_context
     sources = [path for path in source_candidates(root, pagename) if path in app._meerkat_tracked]
     if pagename == app._meerkat_changelog:
