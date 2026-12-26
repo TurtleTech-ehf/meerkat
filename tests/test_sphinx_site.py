@@ -190,6 +190,34 @@ def test_conf_py_wins(build: Build) -> None:
     assert site.text("llms.txt") == "by hand"
 
 
+def test_configured_destinations_keep_their_labels_and_appear_once(build: Build) -> None:
+    site = build(
+        {
+            "docs/source/index.rst": _page(
+                "Demo kit",
+                ".. toctree::\n\n   tutorials/start\n   howto/index\n   reference/types\n",
+            ),
+            "docs/source/tutorials/start.rst": _page("First run"),
+            "docs/source/howto/index.rst": _page("How to use it"),
+            "docs/source/reference/types.rst": _page("Types"),
+        },
+        conf=(
+            "meerkat_nav_links = [\n"
+            '    {"title": "Build guide", "url": "howto/index"},\n'
+            '    {"title": "Tutorials", "url": "tutorials/start"},\n'
+            "]\n"
+        ),
+    )
+    for path, prefix in (("index.html", ""), ("reference/types.html", "../")):
+        header = site.text(path).split('<nav class="sy-head-links">')[1].split("</nav>")[0]
+        assert header.count(f'href="{prefix}howto/index.html"') == 1
+        assert header.count(f'href="{prefix}tutorials/start.html"') == 1
+        assert "How-to" not in header
+        assert header.index("Reference") < header.index("Build guide") < header.index("Tutorials")
+        assert "Ecosystem" in header
+    assert site.warnings == ""
+
+
 def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> None:
     site = build({"docs/source/index.rst": _page("Demo kit")})
     home = site.text("index.html")

@@ -62,6 +62,15 @@ What each page gets
 * An error page that works at every address, ``llms.txt`` with the title, address and
   description of every page, and ``llms-full.txt`` with their sources.
 
+.. include:: _includes/navigation.org
+   :start-after: #+title: Choosing navigation links
+   :end-before: #+begin_src python
+
+.. literalinclude:: _includes/navigation.org
+   :language: python
+   :start-after: #+begin_src python
+   :end-before: #+end_src
+
 The title block of a front page
 -------------------------------
 
