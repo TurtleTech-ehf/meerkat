@@ -1,0 +1,12 @@
+#+title: Choosing navigation links
+
+To rename a link, give the page the same address it has in the table of
+contents. Meerkat uses your label and position for that page. Other sections
+keep their automatic links.
+
+Suppose the first tutorial is tutorials/start. This setting puts First run
+in the navigation bar once. The page keeps its title in the sidebar.
+
+#+begin_src python
+meerkat_nav_links = [{"title": "First run", "url": "tutorials/start"}]
+#+end_src
