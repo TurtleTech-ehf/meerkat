@@ -201,6 +201,30 @@ def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> Non
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
 
 
+def test_only_readers_get_the_services_on_a_doxygen_site(build: Build) -> None:
+    helper = (
+        "<html><head><title>Validator / crawler helper</title></head>"
+        '<body><a href="index.html">Index</a></body></html>'
+    )
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit"),
+            "target/doc/index.html": "<html><head></head><body>Functions</body></html>",
+            "target/doc/doxygen_crawl.html": helper,
+        },
+        conf=_API,
+    )
+    assert site.warnings == ""
+    assert site.text("api/doxygen_crawl.html") == helper
+    index = site.text("api/index.html")
+    assert index.count('data-token="abc123"') == 1
+    assert index.count("sembr.js") == 1
+    for badge in ("antics", "meerkat", "snapper", "ookcite"):
+        assert index.count(f"{badge}-badge.svg") == 1
+
+
 def test_the_pages_of_another_generator_get_the_foot_of_the_manual(build: Build) -> None:
     redirect = '<head><meta http-equiv="refresh" content="0; url=run.html"></head><body></body>'
     site = build(

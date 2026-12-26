@@ -428,7 +428,7 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
 
 
 def _copy_api_pages(app: Any) -> None:
-    """Copy what other generators wrote, and put the scripts and the foot of the manual on it."""
+    """Add the manual's scripts and footer to API pages. Keep Doxygen's crawl index intact."""
     for folder, pages in _api_folders(app):
         for here, _, names in os.walk(pages):
             place = PurePosixPath(folder, Path(here).relative_to(pages).as_posix())
@@ -437,7 +437,7 @@ def _copy_api_pages(app: Any) -> None:
             for name in names:
                 copy = Path(app.outdir) / place / name
                 shutil.copyfile(Path(here, name), copy)
-                if copy.suffix == ".html":
+                if copy.suffix == ".html" and name != "doxygen_crawl.html":
                     text = copy.read_text(encoding="utf-8")
                     copy.write_text(_with_foot(text, head, foot), encoding="utf-8")
 
