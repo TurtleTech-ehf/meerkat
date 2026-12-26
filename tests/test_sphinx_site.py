@@ -201,6 +201,77 @@ def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> Non
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
 
 
+def test_api_links_follow_their_generated_pages(build: Build, tmp_path: Path) -> None:
+    nav = (
+        '<div class="qindex"><a class="qindex" href="functions.html#index_a">A</a>'
+        '<a class="qindex" href="functions__.html#index__">_</a>'
+        '<a class="qindex" href="functions_~.html#index_~">~</a></div>'
+    )
+    base = (tmp_path / "target/doc").as_posix()
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit"),
+            "target/doc/doxygen.css": "",
+            "target/doc/functions.html": nav + '<a id="index__5F"></a>',
+            "target/doc/functions_a.html": nav + '<a id="index_a"></a>',
+            "target/doc/functions_~.html": nav + '<a id="index__7E"></a>',
+            "target/doc/functions_func.html": (
+                '<div class="qindex"><a class="qindex" href="#index_~">~</a></div>'
+                '<a id="index__7E"></a>'
+            ),
+            "target/doc/globals_enum.html": (
+                '<div class="qindex"><a class="qindex" href="#index_r">R</a></div>\n'
+                "<ul><li>release</li></ul>"
+            ),
+            "target/doc/type/version.html": '<h1 id="fields">Version</h1>',
+            "target/doc/interface/get.html": (
+                f"<a href='{base}/type/version.html#fields'>Version</a>"
+                f'<a href="{base}-other/type.html">Outside</a>'
+                '<a href="https://example.org/type.html">Other library</a>'
+            ),
+        },
+        conf=_API,
+    )
+    assert site.warnings == ""
+    for page in ("functions.html", "functions_a.html", "functions_~.html"):
+        text = site.text(f"api/{page}")
+        assert 'href="functions_a.html#index_a"' in text
+        assert 'href="functions.html#index__5F"' in text
+        assert 'href="functions_~.html#index__7E"' in text
+    assert 'href="#index__7E"' in site.text("api/functions_func.html")
+    assert '<ul id="index_r">' in site.text("api/globals_enum.html")
+    get = site.text("api/interface/get.html")
+    assert "href='../type/version.html#fields'" in get
+    assert f'href="{base}-other/type.html"' in get
+    assert 'href="https://example.org/type.html"' in get
+
+
+def test_only_readers_get_the_services_on_a_doxygen_site(build: Build) -> None:
+    helper = (
+        "<html><head><title>Validator / crawler helper</title></head>"
+        '<body><a href="index.html">Index</a></body></html>'
+    )
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit"),
+            "target/doc/index.html": "<html><head></head><body>Functions</body></html>",
+            "target/doc/doxygen_crawl.html": helper,
+        },
+        conf=_API,
+    )
+    assert site.warnings == ""
+    assert site.text("api/doxygen_crawl.html") == helper
+    index = site.text("api/index.html")
+    assert index.count('data-token="abc123"') == 1
+    assert index.count("sembr.js") == 1
+    for badge in ("antics", "meerkat", "snapper", "ookcite"):
+        assert index.count(f"{badge}-badge.svg") == 1
+
+
 def test_the_pages_of_another_generator_get_the_foot_of_the_manual(build: Build) -> None:
     redirect = '<head><meta http-equiv="refresh" content="0; url=run.html"></head><body></body>'
     site = build(
@@ -613,6 +684,39 @@ def test_the_citation_extension_gets_a_copy_of_the_citation(
 
     build(files, conf='extensions.append("sphinx_ookcite")\n')
     assert copy.stat().st_mtime_ns == written
+
+
+def test_a_second_build_reads_the_project_beside_the_original_citation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sphinx_ookcite", SimpleNamespace(setup=lambda app: {}))
+    source = tmp_path / "docs/source"
+    api = tmp_path / "target/doc"
+    source.mkdir(parents=True)
+    api.mkdir(parents=True)
+    conf = 'extensions = ["meerkat.sphinx_site", "sphinx_ookcite"]\n' + _API
+    (source / "conf.py").write_text(conf, encoding="utf-8")
+    (source / "index.rst").write_text(_page("Demo kit"), encoding="utf-8")
+    (api / "index.html").write_text("<html><head></head><body>Functions</body></html>")
+    for version, token in [("1.4.2", "abc123"), ("1.4.3", "new-token")]:
+        citation = _CFF.replace("1.4.2", version)
+        (tmp_path / "CITATION.cff").write_text(citation, encoding="utf-8")
+        (tmp_path / "meerkat.toml").write_text(_TOML.replace("abc123", token), encoding="utf-8")
+        app = SphinxTestApp(srcdir=source, freshenv=True)
+        try:
+            app.build()
+            assert app.statuscode == 0
+            assert app.warning.getvalue() == ""
+            assert app.config.version == version
+            assert (source / "CITATION.cff").read_text(encoding="utf-8") == citation
+            for page in ("index.html", "api/index.html"):
+                html = (Path(app.outdir) / page).read_text(encoding="utf-8")
+                assert html.count(f'data-token="{token}"') == 1
+                if version == "1.4.3":
+                    assert "abc123" not in html
+                assert "https://antics.turtletech.us/share/f00-ba4" in html
+        finally:
+            app.cleanup()
 
 
 def test_the_program_for_rust_pages_has_the_version_of_its_package(
