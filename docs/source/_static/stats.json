@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-23T00:01:52Z",
+  "updated_utc": "2026-12-27T11:48:13Z",
   "project": {
     "name": "meerkat",
     "slug": "meerkat",
@@ -8,22 +8,7 @@
     "repo": "TurtleTech-ehf/meerkat"
   },
   "crates": {},
-  "pypi": {
-    "meerkat-stats": {
-      "name": "meerkat-stats",
-      "url": "https://pypi.org/project/meerkat-stats/",
-      "latest_version": "n/a",
-      "downloads": 0,
-      "recent_downloads": 0,
-      "last_day": 0,
-      "last_week": 0,
-      "last_month": 0,
-      "versions": 0,
-      "releases": 0,
-      "status": "cached",
-      "fetched_at": "2026-12-13T15:09:48Z"
-    }
-  },
+  "pypi": {},
   "conda_forge": {},
   "npm": {},
   "cran": {},
@@ -34,12 +19,12 @@
     "forks": 0,
     "watchers": 0,
     "open_issues": 0,
-    "release_count": 8,
-    "release_downloads": 47,
-    "contributors": 1,
-    "latest_tag": "v0.7.0",
+    "release_count": 17,
+    "release_downloads": 907,
+    "contributors": 2,
+    "latest_tag": "v0.10.3",
     "status": "ok",
-    "fetched_at": "2026-12-23T00:01:52Z"
+    "fetched_at": "2026-12-27T11:48:13Z"
   },
   "scholarly": {
     "works": [],
@@ -48,7 +33,7 @@
     "zenodo_downloads": 0,
     "zenodo_views": 0,
     "status": "ok",
-    "fetched_at": "2026-12-23T00:01:52Z"
+    "fetched_at": "2026-12-27T11:48:13Z"
   },
   "antics": {
     "mode": "dashboard",
@@ -66,13 +51,13 @@
   },
   "ecosystems": [],
   "totals": {
-    "all_downloads": 47,
+    "all_downloads": 907,
     "crates_downloads": 0,
     "pypi_downloads": 0,
     "conda_forge_downloads": 0,
     "npm_downloads": 0,
     "cran_downloads": 0,
-    "github_release_downloads": 47,
+    "github_release_downloads": 907,
     "zenodo_downloads": 0,
     "citations": 0
   },
@@ -106,40 +91,41 @@
       "github_releases": 47,
       "github_stars": 0,
       "citations": 0
+    },
+    {
+      "date": "2026-12-27",
+      "all_downloads": 907,
+      "crates_downloads": 0,
+      "pypi_downloads": 0,
+      "conda_forge_downloads": 0,
+      "github_releases": 907,
+      "github_stars": 0,
+      "citations": 0
     }
   ],
   "codebase": {
-    "total_files": 108,
-    "total_code": 36558,
-    "total_comments": 545,
-    "total_blanks": 3313,
-    "total_lines": 40416,
+    "total_files": 132,
+    "total_code": 38803,
+    "total_comments": 887,
+    "total_blanks": 4208,
+    "total_lines": 43898,
     "languages": [
       {
         "name": "Rust",
-        "files": 21,
-        "code": 15552,
-        "comments": 100,
-        "blanks": 1024,
-        "lines": 16676,
+        "files": 23,
+        "code": 19537,
+        "comments": 144,
+        "blanks": 1252,
+        "lines": 20933,
         "inaccurate": false
       },
       {
         "name": "Python",
-        "files": 29,
-        "code": 9778,
-        "comments": 68,
-        "blanks": 1257,
-        "lines": 11103,
-        "inaccurate": false
-      },
-      {
-        "name": "JSON",
-        "files": 9,
-        "code": 6546,
-        "comments": 0,
-        "blanks": 0,
-        "lines": 6546,
+        "files": 40,
+        "code": 12968,
+        "comments": 131,
+        "blanks": 1779,
+        "lines": 14878,
         "inaccurate": false
       },
       {
@@ -161,93 +147,120 @@
         "inaccurate": false
       },
       {
-        "name": "ReStructuredText",
+        "name": "JSON",
         "files": 7,
-        "code": 296,
+        "code": 810,
         "comments": 0,
-        "blanks": 83,
-        "lines": 379,
+        "blanks": 0,
+        "lines": 810,
+        "inaccurate": false
+      },
+      {
+        "name": "ReStructuredText",
+        "files": 9,
+        "code": 573,
+        "comments": 0,
+        "blanks": 164,
+        "lines": 737,
+        "inaccurate": false
+      },
+      {
+        "name": "CSS",
+        "files": 4,
+        "code": 384,
+        "comments": 16,
+        "blanks": 11,
+        "lines": 411,
         "inaccurate": false
       },
       {
         "name": "TOML",
         "files": 8,
-        "code": 263,
-        "comments": 19,
-        "blanks": 41,
-        "lines": 323,
+        "code": 283,
+        "comments": 20,
+        "blanks": 43,
+        "lines": 346,
+        "inaccurate": false
+      },
+      {
+        "name": "Emacs Lisp",
+        "files": 1,
+        "code": 178,
+        "comments": 35,
+        "blanks": 19,
+        "lines": 232,
         "inaccurate": false
       },
       {
         "name": "SVG",
-        "files": 5,
-        "code": 183,
+        "files": 6,
+        "code": 150,
         "comments": 0,
         "blanks": 0,
-        "lines": 183,
+        "lines": 150,
+        "inaccurate": false
+      },
+      {
+        "name": "YAML",
+        "files": 2,
+        "code": 96,
+        "comments": 0,
+        "blanks": 5,
+        "lines": 101,
+        "inaccurate": false
+      },
+      {
+        "name": "HTML",
+        "files": 5,
+        "code": 76,
+        "comments": 0,
+        "blanks": 0,
+        "lines": 76,
         "inaccurate": false
       },
       {
         "name": "Shell",
         "files": 2,
-        "code": 151,
-        "comments": 8,
-        "blanks": 19,
-        "lines": 178,
-        "inaccurate": false
-      },
-      {
-        "name": "HTML",
-        "files": 2,
-        "code": 54,
-        "comments": 0,
-        "blanks": 0,
-        "lines": 54,
-        "inaccurate": false
-      },
-      {
-        "name": "CSS",
-        "files": 1,
-        "code": 46,
-        "comments": 1,
-        "blanks": 8,
-        "lines": 55,
-        "inaccurate": false
-      },
-      {
-        "name": "YAML",
-        "files": 1,
-        "code": 41,
-        "comments": 0,
-        "blanks": 3,
-        "lines": 44,
+        "code": 70,
+        "comments": 9,
+        "blanks": 12,
+        "lines": 91,
         "inaccurate": false
       },
       {
         "name": "JavaScript",
-        "files": 2,
-        "code": 24,
-        "comments": 2,
+        "files": 3,
+        "code": 39,
+        "comments": 3,
         "blanks": 3,
-        "lines": 29,
+        "lines": 45,
         "inaccurate": false
       },
       {
         "name": "XML",
         "files": 1,
-        "code": 10,
+        "code": 16,
         "comments": 0,
         "blanks": 0,
-        "lines": 10,
+        "lines": 16,
+        "inaccurate": false
+      },
+      {
+        "name": "Org",
+        "files": 1,
+        "code": 9,
+        "comments": 0,
+        "blanks": 3,
+        "lines": 12,
         "inaccurate": false
       },
       {
         "name": "Markdown",
         "files": 6,
         "code": 0,
-        "comments": 286,
-        "blanks": 102,
-        "lines": 388,
+        "comments": 468,
+        "blanks": 144,
+        "lines": 612,
         "inaccurate": false
       },
       {
@@ -260,31 +273,31 @@
         "inaccurate": false
       }
     ],
-    "scanned_at": "2026-12-23T00:01:52Z"
+    "scanned_at": "2026-12-27T11:48:13Z"
   },
   "git_health": {
-    "total_commits": 114,
-    "commits_90d": 114,
-    "commits_365d": 114,
-    "author_count": 1,
+    "total_commits": 228,
+    "commits_90d": 228,
+    "commits_365d": 228,
+    "author_count": 2,
     "first_commit_utc": "2026-12-13T06:41:20-06:00",
-    "last_commit_utc": "2026-12-22T17:34:24-06:00",
-    "latest_tag": "v0.7.0",
-    "tag_count": 14,
+    "last_commit_utc": "2026-12-26T10:33:39-06:00",
+    "latest_tag": "v0.10.3",
+    "tag_count": 25,
     "license": "MIT",
-    "workflow_count": 5,
+    "workflow_count": 6,
     "has_ci": true
   },
   "sustainability": {
     "bus_factor": 1,
-    "new_contributors_90d": 1,
-    "new_contributors_365d": 1,
+    "new_contributors_90d": 2,
+    "new_contributors_365d": 2,
     "openssf_score": -1.0,
-    "libyears": 0.34,
-    "outdated_deps": 1,
-    "total_deps": 11,
+    "libyears": 1.57,
+    "outdated_deps": 3,
+    "total_deps": 12,
     "status": "ok",
-    "fetched_at": "2026-12-23T00:01:52Z"
+    "fetched_at": "2026-12-27T11:48:13Z"
   },
   "fairness": {
     "passed_count": 7,
@@ -324,13 +337,13 @@
         "id": "FRSM-06",
         "label": "Versioned Releases (Git tags)",
         "passed": true,
-        "detail": "14 version tag(s) detected"
+        "detail": "25 version tag(s) detected"
       },
       {
         "id": "FRSM-07",
         "label": "Automated Testing / CI",
         "passed": true,
-        "detail": "5 GitHub Actions workflow(s)"
+        "detail": "6 GitHub Actions workflow(s)"
       },
       {
         "id": "FRSM-08",
@@ -339,6 +352,6 @@
         "detail": "Present: Cargo.lock"
       }
     ],
-    "checked_at": "2026-12-23T00:01:52Z"
+    "checked_at": "2026-12-27T11:48:13Z"
   }
 }

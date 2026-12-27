@@ -10,35 +10,34 @@ Public, aggregate adoption and distribution metrics for `meerkat`, refreshed aut
 
 | Channel | Package / Artifact | Latest | Total Downloads | Recent / Notes |
 |---|---|---|---:|---|
-| [PyPI](https://pypi.org/project/meerkat-stats/) | `meerkat-stats` | `n/a` | 0 | 0 (30d), 0 releases |
-| [GitHub Releases](https://github.com/TurtleTech-ehf/meerkat/releases) | `Release assets & installers` | `v0.7.0` | 47 | 8 tagged releases |
+| [GitHub Releases](https://github.com/TurtleTech-ehf/meerkat/releases) | `Release assets & installers` | `v0.10.3` | 907 | 17 tagged releases |
 
 ## Codebase Composition (tokei)
 
-Measured natively with `tokei`: **36,558** source lines of code across **108** files (545 comments, 3,313 blanks).
+Measured natively with `tokei`: **38,803** source lines of code across **132** files (887 comments, 4,208 blanks).
 
 | Language | Files | Code | Comments | Blanks | Share |
 |---|---:|---:|---:|---:|---:|
-| Rust | 21 | 15,552 | 100 | 1,024 | 42.5% |
-| Python | 29 | 9,778 | 68 | 1,257 | 26.7% |
-| JSON | 9 | 6,546 | 0 | 0 | 17.9% |
-| TypeScript | 5 | 2,674 | 44 | 738 | 7.3% |
-| Svelte | 7 | 940 | 0 | 32 | 2.6% |
-| ReStructuredText | 7 | 296 | 0 | 83 | 0.8% |
-| TOML | 8 | 263 | 19 | 41 | 0.7% |
-| SVG | 5 | 183 | 0 | 0 | 0.5% |
-| Shell | 2 | 151 | 8 | 19 | 0.4% |
-| HTML | 2 | 54 | 0 | 0 | 0.1% |
+| Rust | 23 | 19,537 | 144 | 1,252 | 50.3% |
+| Python | 40 | 12,968 | 131 | 1,779 | 33.4% |
+| TypeScript | 5 | 2,674 | 44 | 738 | 6.9% |
+| Svelte | 7 | 940 | 0 | 32 | 2.4% |
+| JSON | 7 | 810 | 0 | 0 | 2.1% |
+| ReStructuredText | 9 | 573 | 0 | 164 | 1.5% |
+| CSS | 4 | 384 | 16 | 11 | 1.0% |
+| TOML | 8 | 283 | 20 | 43 | 0.7% |
+| Emacs Lisp | 1 | 178 | 35 | 19 | 0.5% |
+| SVG | 6 | 150 | 0 | 0 | 0.4% |
 
-Repository health: **114** commits (114 in 90d, 114 in 365d), **1** authors, **14** tags (latest `v0.7.0`), **5** CI workflow(s), license `MIT`.
+Repository health: **228** commits (228 in 90d, 228 in 365d), **2** authors, **25** tags (latest `v0.10.3`), **6** CI workflow(s), license `MIT`.
 
 ## CHAOSS Sustainability & Security
 
 | Metric | Value | Source |
 |---|---|---|
 | CHAOSS Bus Factor (50% commit share) | 1 | Local git log |
-| New Contributors (90d / 365d) | 1 / 1 | Local git log |
-| Dependency Freshness (Libyears) | 0.34 libyears (1/11 outdated) | Cargo.lock + ecosyste.ms |
+| New Contributors (90d / 365d) | 2 / 2 | Local git log |
+| Dependency Freshness (Libyears) | 1.57 libyears (3/12 outdated) | Cargo.lock + crates.io index |
 
 ## FAIR4RS Readiness (7/8)
 
@@ -49,8 +48,8 @@ Repository health: **114** commits (114 in 90d, 114 in 365d), **1** authors, **1
 | FRSM-03 (Software Metadata (codemeta.json / package manifest)) | PASS | codemeta.json present |
 | FRSM-04 (Open-Source License (SPDX)) | PASS | Detected license: MIT |
 | FRSM-05 (Documentation (README & docs/)) | PASS | README and docs/ directory present |
-| FRSM-06 (Versioned Releases (Git tags)) | PASS | 14 version tag(s) detected |
-| FRSM-07 (Automated Testing / CI) | PASS | 5 GitHub Actions workflow(s) |
+| FRSM-06 (Versioned Releases (Git tags)) | PASS | 25 version tag(s) detected |
+| FRSM-07 (Automated Testing / CI) | PASS | 6 GitHub Actions workflow(s) |
 | FRSM-08 (Reproducible Lockfile / SBOM Readiness) | PASS | Present: Cargo.lock |
 
 ## Documentation Traffic
@@ -59,4 +58,4 @@ Documentation pages on `meerkat.turtletech.us` use cookieless, privacy-respectin
 
 ## Updating These Statistics
 
-This page and `docs/source/_static/stats.json` are regenerated automatically each week by `.github/workflows/update_stats.yml` using `TurtleTech-ehf/meerkat`. Last updated: **2026-12-23T00:01:52Z**.
+This page and `docs/source/_static/stats.json` are regenerated automatically each week by `.github/workflows/update_stats.yml` using `TurtleTech-ehf/meerkat`. Last updated: **2026-12-27T11:48:13Z**.
