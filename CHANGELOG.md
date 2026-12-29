@@ -3,6 +3,13 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.10.4](https://github.com/TurtleTech-ehf/meerkat/compare/5c2c7da5647ba7468ee365517cf48c1e9f6c1790..v0.10.4) - 2026-12-29
+#### Bug Fixes
+- (**site**) carry desktop menu dropdown fix into develop - ([da71ece](https://github.com/TurtleTech-ehf/meerkat/commit/da71ececdf7b6b6f386d913a3c8913f8540cd5e1)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**site**) widen tablet header row to 1200 px and unclip desktop menus - ([9f2f1c7](https://github.com/TurtleTech-ehf/meerkat/commit/9f2f1c740ea014b72aeeead4698ed337e78110f0)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.10.3](https://github.com/TurtleTech-ehf/meerkat/compare/eaacaa66e7dd2c9a3b40467a3e3f7ce477bd4720..v0.10.3) - 2026-12-26
 #### Bug Fixes
 - (**site**) carry manual menu and tablet fixes into develop - ([33b46b2](https://github.com/TurtleTech-ehf/meerkat/commit/33b46b2666bf4ad88fa5e04e724c8da3907f0258)) - [@HaoZeke](https://github.com/HaoZeke)
