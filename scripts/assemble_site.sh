@@ -32,7 +32,10 @@ required_files=(
   404.html
   _headers
   community/index.html
+  antics-badge.svg
   meerkat-badge.svg
+  ookcite-badge.svg
+  snapper-badge.svg
   meerkat_logo.png
   og-card.png
   apple-touch-icon.png

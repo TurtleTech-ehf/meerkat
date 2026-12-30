@@ -30,6 +30,7 @@ from meerkat.sphinx_discoverability import (
     antics_share_url_from_meerkat_toml,
     canonical_url,
     clip_description,
+    counts_visits,
     ecosystem_nav_links,
     extract_page_description,
     person_name,
@@ -51,6 +52,7 @@ _FONTS = _HERE / "fonts.pin"
 _MERMAID = _HERE / "mermaid.pin"
 _FONT_TEMPLATE = "partials/webfonts.html"
 _REPORTS = "https://scimap.rgoswami.me/reports"
+_ANTICS = "https://antics.turtletech.us/"
 _DOXYREST = Path(sys.prefix, "share", "doxyrest", "sphinx")
 
 _EXTENSIONS = (
@@ -405,8 +407,10 @@ def _services(app: Any, pathto: Callable[..., str], pagename: str = "") -> list[
                 return pathto(page)
         return slug and f"{_REPORTS}/{slug}#{part}"
 
+    # The counter puts the switch for a reader beside this badge, so a manual that counts has it.
+    counter = _ANTICS if counts_visits(app.config) else ""
     links = {
-        "antics": antics_share_url_from_meerkat_toml(manifest),
+        "antics": antics_share_url_from_meerkat_toml(manifest) or counter,
         "meerkat": place(_STATISTICS, "adoption"),
         "ookcite": place(_CITATION, "citation"),
         "snapper": "https://snapper.turtletech.us/community/",
