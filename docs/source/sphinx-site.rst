@@ -32,7 +32,8 @@ What the project files give
 
 ``meerkat.toml``
   * ``[antics] site_token``: the token that the pages send with a visit. It is not a secret.
-  * ``[antics] share_token``: the public dashboard behind the badge *Stats by Antics*.
+  * ``[antics] share_token``: the public dashboard behind the badge *Stats by Antics*. Without
+    it, the badge of a manual that counts its visits leads to the site of Antics.
   * ``[project] slug``: the name of the project's report on
     `SciMap <https://scimap.rgoswami.me/>`_. Without it, the name of the repository.
 
@@ -54,9 +55,12 @@ What each page gets
   puts more entries between them, in the form of Shibuya's ``nav_links``.
 * A link to the source of the page, when Git tracks that source. A page that a tool writes
   has no such link.
-* Four badges at the foot. The one about statistics leads to the ``stats`` page of the
+* Up to four badges at the foot. The one about statistics leads to the ``stats`` page of the
   manual, and the one about citations to its ``citation`` page. A manual without them leads to
   the report of the project on SciMap.
+* The badge *Stats by Antics*, when the manual counts its visits or names a public dashboard.
+  The counter puts the small button *analytics: on* beside it. One press takes the reader's
+  browser out of the count.
 * The fonts Atkinson Hyperlegible Next and JetBrains Mono, from the site itself. A build
   downloads them once. A project with its own ``partials/webfonts.html`` keeps its fonts.
 * An error page that works at every address, ``llms.txt`` with the title, address and

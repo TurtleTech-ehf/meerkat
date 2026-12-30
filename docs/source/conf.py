@@ -14,5 +14,7 @@ html_css_files = ["meerkat.css"]
 html_logo = "../../branding/meerkat_logo.png"
 html_favicon = "../../branding/favicon.ico"
 
+# The manual counts its visits, as the start page does.
+meerkat_antics_enable = True
 meerkat_programming_languages = ["Python", "Rust"]
 meerkat_author_id = "https://research.rgoswami.me/#person"

@@ -100,6 +100,8 @@
   ]}
   license="MIT License"
   repoUrl={repo}
+  analyticsBadge
+  badgeOrigin=""
 />
 
 <style>
