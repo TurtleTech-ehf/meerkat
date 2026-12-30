@@ -226,6 +226,15 @@ def test_a_project_without_files_about_it_still_gets_a_site(build: Build) -> Non
     assert site.warnings == ""
 
 
+@pytest.mark.parametrize("conf", ["", "meerkat_antics_enable = True\n"])
+def test_a_manual_that_counts_its_visits_has_the_badge_for_the_switch(
+    build: Build, conf: str
+) -> None:
+    home = build({"docs/source/index.rst": _page("Demo kit")}, conf=conf).text("index.html")
+    badge = r'<a href="https://antics\.turtletech\.us/">\s*<img src="_static/badges/antics-badge'
+    assert bool(re.search(badge, home)) == ("antics.js" in home) == bool(conf)
+
+
 _API = 'meerkat_api_pages = {"api": "target/doc"}\n'
 
 

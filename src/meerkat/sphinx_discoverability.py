@@ -686,7 +686,7 @@ def _head_tag_key(tag: str) -> str:
 def script_tags(config: Any) -> str:
     """The scripts of the statistics and of the reader, where ``conf.py`` has them on."""
     tags = ""
-    if _antics_enabled(config):
+    if counts_visits(config):
         tags += antics_head_tags(
             host=str(getattr(config, "meerkat_antics_host", "") or _ANTICS_HOST),
             token=str(getattr(config, "meerkat_antics_token", "") or ""),
@@ -769,7 +769,7 @@ def _on_html_page_context(
         faq_pages=getattr(config, "meerkat_faq_pages", None) or None,
         clean_urls=clean,
     )
-    antics_on = _antics_enabled(config)
+    antics_on = counts_visits(config)
     snapper_on = bool(getattr(config, "meerkat_snapper_enable", False))
     raw_meta = str(context.get("metatags") or "")
     if antics_on:
@@ -878,7 +878,8 @@ def _merge_same_as(
     return urls
 
 
-def _antics_enabled(config: Any) -> bool:
+def counts_visits(config: Any) -> bool:
+    """Whether the pages load the counter of visits."""
     if bool(getattr(config, "meerkat_antics_enable", False)):
         return True
     return bool(str(getattr(config, "meerkat_antics_token", "") or "").strip())
