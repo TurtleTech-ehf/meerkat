@@ -3,6 +3,13 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.11.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.10.4..v0.11.0) - 2026-12-30
+#### Features
+- (**site**) turn the visit count off from the footer - ([af60b7d](https://github.com/TurtleTech-ehf/meerkat/commit/af60b7d7b93385369cc5033e128f5c6d462f671e)) - [@HaoZeke](https://github.com/HaoZeke)
+- (**sphinx-site**) show the badge for the switch in every manual that counts - ([8c23043](https://github.com/TurtleTech-ehf/meerkat/commit/8c230438260263bd086803f541ed58be3fb2d4f0)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
+
 ## [v0.10.4](https://github.com/TurtleTech-ehf/meerkat/compare/5c2c7da5647ba7468ee365517cf48c1e9f6c1790..v0.10.4) - 2026-12-29
 #### Bug Fixes
 - (**site**) carry desktop menu dropdown fix into develop - ([da71ece](https://github.com/TurtleTech-ehf/meerkat/commit/da71ececdf7b6b6f386d913a3c8913f8540cd5e1)) - [@HaoZeke](https://github.com/HaoZeke)
