@@ -3,6 +3,13 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.11.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.1..v0.11.2) - 2026-12-30
+#### Bug Fixes
+- (**discoverability**) support dirhtml canonical URLs and preserve foreign or query sitemap entries - ([105a7e9](https://github.com/TurtleTech-ehf/meerkat/commit/105a7e94d20665da8bfa2ad89af6171ccb4b6f55)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Build & Packaging
+- (**site**) track site-svelte package-lock.json for pinned ttech-ui - ([5d890cf](https://github.com/TurtleTech-ehf/meerkat/commit/5d890cfca8da884c5dbd20755d9cba1d258ce50f)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.11.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.0..v0.11.1) - 2026-12-30
 #### CI & Automation
 - (**site**) pin ttech-ui and capnp-ts revisions and enforce lock check - ([d37544f](https://github.com/TurtleTech-ehf/meerkat/commit/d37544feb1b86dc093a8f153f45b6a4551797ce5)) - [@HaoZeke](https://github.com/HaoZeke)
