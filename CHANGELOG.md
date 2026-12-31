@@ -3,6 +3,11 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.12.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.12.0..v0.12.1) - 2026-12-31
+#### Bug Fixes
+- (**web**) preserve HTTP 304 on /.well-known/* edge revalidation - ([d2bf6e6](https://github.com/TurtleTech-ehf/meerkat/commit/d2bf6e6)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.12.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.2..v0.12.0) - 2026-12-31
 #### Features
 - (**seo**) add 2026 discovery manifests, security.txt, and markdown negotiation - ([5a22ee4](https://github.com/TurtleTech-ehf/meerkat/commit/5a22ee4)) - [@HaoZeke](https://github.com/HaoZeke)
