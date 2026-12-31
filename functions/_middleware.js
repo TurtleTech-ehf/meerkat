@@ -42,7 +42,11 @@ export async function onRequest(context) {
 
   if (url.pathname.startsWith('/.well-known/')) {
     const assetResp = await env.ASSETS.fetch(request);
-    if (!assetResp.ok) {
+    if (assetResp.status === 304) {
+      return assetResp;
+    }
+    const ct = (assetResp.headers.get('Content-Type') || '').toLowerCase();
+    if (assetResp.status === 404 || (assetResp.ok && ct.includes('text/html'))) {
       return new Response('Not Found\n', {
         status: 404,
         headers: {
@@ -51,6 +55,9 @@ export async function onRequest(context) {
           'Cross-Origin-Resource-Policy': 'same-site',
         },
       });
+    }
+    if (!assetResp.ok) {
+      return assetResp;
     }
     const headers = new Headers(assetResp.headers);
     if (url.pathname.endsWith('.json')) {
