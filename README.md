@@ -144,7 +144,7 @@ meerkat_author_id = "https://research.rgoswami.me/#person"
 meerkat_programming_languages = ["Python", "Rust"]
 ```
 
-`index` is the site root (`https://project.example/`). Other pages are `pagename.html` unless `meerkat_clean_urls` is true. Sitemap `<loc>` values use that same rule.
+`index` resolves to the site root (`https://project.example/`). The `dirhtml` builder maps other pages to `pagename/`, whereas `html` writes `pagename.html` unless `meerkat_clean_urls` is true. Sitemap `<loc>` entries follow the same rule when they fall under `html_baseurl` without a query or fragment.
 
 Antics and Snapper stay out of `metatags` until you opt in, so the default HTML head is unchanged. A non-empty `meerkat_antics_token` turns the Antics tags on even when `meerkat_antics_enable` is false.
 

@@ -270,19 +270,30 @@ def extract_page_description(
     return fallback_c
 
 
-def canonical_url(baseurl: str, pagename: str, clean_urls: bool = False) -> str:
+def canonical_url(
+    baseurl: str,
+    pagename: str,
+    clean_urls: bool = False,
+    dirhtml: bool = False,
+) -> str:
     """Absolute canonical URL for ``pagename``.
 
     ``index`` (and the empty pagename) is the site root with a trailing slash.
-    Any other page is ``{base}{pagename}.html``, or ``{base}{pagename}`` when
-    ``clean_urls`` is true. Sitemap ``<loc>`` values use this same function.
+    For ``dirhtml`` builds, other pages are ``{base}{pagename}/`` (with a
+    nested ``/index`` stripped). Otherwise pages are ``{base}{pagename}.html``,
+    or ``{base}{pagename}`` when ``clean_urls`` is true. Sitemap ``<loc>``
+    values use this same function.
     """
     base = _normalize_base(baseurl)
     page = pagename.strip().strip("/")
     if page.endswith(".html"):
         page = page[: -len(".html")]
+    if dirhtml and page.endswith("/index"):
+        page = page[: -len("/index")]
     if page in {"", "index"}:
         return base
+    if dirhtml:
+        return f"{base}{page}/"
     if clean_urls:
         return f"{base}{page}"
     return f"{base}{page}.html"
@@ -371,10 +382,11 @@ def build_jsonld_graph(
     in_language: str = "en",
     faq_pages: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     clean_urls: bool = False,
+    dirhtml: bool = False,
 ) -> str:
     """Schema.org ``@graph`` as compact JSON with ``<`` escaped for HTML."""
     site = _normalize_base(site_url) if site_url else ""
-    page = page_url or (canonical_url(site, pagename, clean_urls) if site else "")
+    page = page_url or (canonical_url(site, pagename, clean_urls, dirhtml=dirhtml) if site else "")
     software_description = site_description or page_description
     graph: list[dict[str, Any]] = []
 
@@ -417,7 +429,7 @@ def build_jsonld_graph(
         )
     graph.append(_compact(webpage))
 
-    crumbs = _breadcrumb(pagename, site, page, page_title, clean_urls)
+    crumbs = _breadcrumb(pagename, site, page, page_title, clean_urls, dirhtml=dirhtml)
     if crumbs:
         graph.append(crumbs)
     faq = _faq_page(pagename, page, faq_pages)
@@ -537,14 +549,17 @@ def stamp_sitemap_lastmod(
     *,
     baseurl: str = "",
     clean_urls: bool = False,
+    dirhtml: bool = False,
 ) -> None:
     """Fill missing ``<lastmod>`` values from git and align ``<loc>``.
 
     ``<loc>`` is rewritten through :func:`canonical_url` when ``baseurl`` is
-    set, so the sitemap matches the canonical tags. An existing ``<lastmod>``
-    is left unchanged, and so is the rest of the file: other languages, images,
-    comments, and the entries of a sitemap index. A file that is not XML or
-    that has a document type is not changed at all, and a warning names it.
+    set and the entry lies under ``baseurl`` with no query or fragment, so the
+    sitemap matches the canonical tags without altering foreign or query URLs.
+    An existing ``<lastmod>`` is left unchanged, and so is the rest of the
+    file: other languages, images, comments, and the entries of a sitemap
+    index. A file that is not XML or that has a document type is not changed at
+    all, and a warning names it.
     """
     path = Path(sitemap_path)
     root = Path(repo_root)
@@ -563,13 +578,15 @@ def stamp_sitemap_lastmod(
             continue
         pagename = _pagename_from_url(original, baseurl) if baseurl else ""
         if baseurl and pagename:
-            address = canonical_url(baseurl, pagename, clean_urls)
+            address = canonical_url(baseurl, pagename, clean_urls, dirhtml=dirhtml)
             if address != original:
                 edits.append(loc.filled(address))
         if lastmod is not None and lastmod.text.strip():
             continue
         if not pagename:
             pagename = _pagename_from_url(original, baseurl or _infer_base(original))
+        if not pagename:
+            continue
         if pagename not in cache:
             cache[pagename] = _git_lastmod(root, pagename)
         stamp = cache[pagename]
@@ -711,14 +728,16 @@ def _on_html_page_context(
 ) -> None:
     del templatename
     builder = getattr(app, "builder", None)
-    if builder is not None and getattr(builder, "name", "html") not in {"html", "dirhtml"}:
+    builder_name = getattr(builder, "name", "html") if builder is not None else "html"
+    if builder_name not in {"html", "dirhtml"}:
         return None
+    dirhtml = builder_name == "dirhtml"
     config = app.config
     facts = project_facts(app)
     cff = facts[1]
     base = _normalize_base(str(getattr(config, "html_baseurl", "") or cff.get("url") or ""))
     clean = bool(getattr(config, "meerkat_clean_urls", False))
-    page_url = canonical_url(base, pagename, clean) if base else ""
+    page_url = canonical_url(base, pagename, clean, dirhtml=dirhtml) if base else ""
     if page_url:
         context["pageurl"] = page_url
     title = _single_line(_strip_tags(str(context.get("title") or ""))) or str(
@@ -768,6 +787,7 @@ def _on_html_page_context(
         in_language=language,
         faq_pages=getattr(config, "meerkat_faq_pages", None) or None,
         clean_urls=clean,
+        dirhtml=dirhtml,
     )
     antics_on = counts_visits(config)
     snapper_on = bool(getattr(config, "meerkat_snapper_enable", False))
@@ -797,7 +817,8 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
     if exception is not None:
         return
     builder = getattr(app, "builder", None)
-    if builder is None or getattr(builder, "name", "") not in {"html", "dirhtml"}:
+    builder_name = getattr(builder, "name", "") if builder is not None else ""
+    if builder_name not in {"html", "dirhtml"}:
         return
     config = app.config
     outdir = Path(app.outdir)
@@ -815,6 +836,7 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
         facts[0],
         baseurl=base,
         clean_urls=bool(getattr(config, "meerkat_clean_urls", False)),
+        dirhtml=builder_name == "dirhtml",
     )
 
 
@@ -1044,6 +1066,7 @@ def _breadcrumb(
     page_url: str,
     page_title: str,
     clean_urls: bool,
+    dirhtml: bool = False,
 ) -> dict[str, Any] | None:
     if not site_url or pagename.strip().strip("/") in {"", "index"}:
         return None
@@ -1059,7 +1082,7 @@ def _breadcrumb(
             "@type": "ListItem",
             "position": 1,
             "name": "Home",
-            "item": canonical_url(site_url, "index", clean_urls),
+            "item": canonical_url(site_url, "index", clean_urls, dirhtml=dirhtml),
         }
     ]
     acc: list[str] = []
@@ -1068,11 +1091,11 @@ def _breadcrumb(
         last = index == len(segments) - 1
         if last and page_title:
             name = page_title
-            item = page_url or canonical_url(site_url, "/".join(acc), clean_urls)
+            item = page_url or canonical_url(site_url, "/".join(acc), clean_urls, dirhtml=dirhtml)
         else:
             name = segment.replace("-", " ").replace("_", " ")
             name = name[:1].upper() + name[1:] if name else name
-            item = canonical_url(site_url, "/".join(acc), clean_urls)
+            item = canonical_url(site_url, "/".join(acc), clean_urls, dirhtml=dirhtml)
         items.append(
             {
                 "@type": "ListItem",
@@ -1120,13 +1143,22 @@ def _faq_page(
 
 
 def _pagename_from_url(url: str, baseurl: str) -> str:
+    stripped = url.strip()
+    parts = urlsplit(stripped)
+    if parts.query or parts.fragment or "?" in stripped or "#" in stripped:
+        return ""
     base = _normalize_base(baseurl)
-    parts = urlsplit(url.strip())
-    loc = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-    if base and (loc == base or loc.rstrip("/") + "/" == base):
-        return "index"
-    if base and loc.startswith(base):
-        path = loc[len(base) :]
+    if base:
+        base_parts = urlsplit(base)
+        norm_base = urlunsplit(
+            (base_parts.scheme, base_parts.netloc.lower(), base_parts.path, "", "")
+        )
+        norm_loc = urlunsplit((parts.scheme, parts.netloc.lower(), parts.path, "", ""))
+        if norm_loc == norm_base or norm_loc.rstrip("/") + "/" == norm_base:
+            return "index"
+        if not norm_loc.startswith(norm_base):
+            return ""
+        path = norm_loc[len(norm_base) :]
     else:
         path = parts.path
     path = path.strip("/")

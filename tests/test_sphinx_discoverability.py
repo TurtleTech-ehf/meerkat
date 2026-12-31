@@ -1245,3 +1245,95 @@ def test_the_sitemap_of_the_website_lists_every_documentation_page() -> None:
         if page.suffix in {".rst", ".md"}:
             address = docs if page.stem == "index" else f"{docs}{page.stem}.html"
             assert f"<loc>{address}</loc>" in listed, page.name
+
+
+def test_dirhtml_canonical_og_breadcrumbs_and_sitemap(
+    tmp_path: Path, stamped: str
+) -> None:
+    base = "https://demo.example/docs"
+    assert canonical_url(base, "index", dirhtml=True) == "https://demo.example/docs/"
+    assert canonical_url(base + "/", "", dirhtml=True) == "https://demo.example/docs/"
+    assert canonical_url(base, "guide", dirhtml=True) == "https://demo.example/docs/guide/"
+    assert canonical_url(base, "guide.html", dirhtml=True) == "https://demo.example/docs/guide/"
+    assert canonical_url(base, "guide/index", dirhtml=True) == "https://demo.example/docs/guide/"
+    assert (
+        canonical_url(base, "guide/install", clean_urls=True, dirhtml=True)
+        == "https://demo.example/docs/guide/install/"
+    )
+
+    app = _hook_app(tmp_path)
+    app.builder.name = "dirhtml"
+    ctx = _render_page(app, pagename="guide/install")
+    tags = ctx["metatags"]
+    assert ctx["pageurl"] == "https://demo.example/guide/install/"
+    assert '<link rel="canonical" href="https://demo.example/guide/install/" />' in tags
+    assert '<meta property="og:url" content="https://demo.example/guide/install/" />' in tags
+
+    jsonld_match = discoverability._JSONLD_SCRIPT.search(tags)
+    assert jsonld_match is not None
+    raw_jsonld = jsonld_match.group().split(">", 1)[1].rsplit("<", 1)[0]
+    nodes = _by_type(raw_jsonld)
+    assert nodes["WebPage"]["url"] == "https://demo.example/guide/install/"
+    crumbs = nodes["BreadcrumbList"]["itemListElement"]
+    assert [item["item"] for item in crumbs] == [
+        "https://demo.example/",
+        "https://demo.example/guide/",
+        "https://demo.example/guide/install/",
+    ]
+
+    sitemap = Path(app.outdir) / "sitemap.xml"
+    sitemap.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://demo.example/index.html</loc></url>
+  <url><loc>https://demo.example/guide.html</loc></url>
+  <url><loc>https://demo.example/guide/index.html</loc></url>
+  <url><loc>https://demo.example/guide/install.html</loc></url>
+</urlset>
+""",
+        encoding="utf-8",
+    )
+    _callback(app, "build-finished")(app, None)
+    locs = _sitemap_locs(sitemap)
+    assert set(locs) == {
+        "https://demo.example/",
+        "https://demo.example/guide/",
+        "https://demo.example/guide/install/",
+    }
+    assert all(val == _STAMP for val in locs.values())
+    assert stamped in sitemap.read_text(encoding="utf-8")
+
+
+def test_sitemap_preserves_query_and_foreign_urls(tmp_path: Path, stamped: str) -> None:
+    del stamped
+    sitemap = tmp_path / "sitemap.xml"
+    original = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://demo.example/docs/index.html</loc></url>
+  <url><loc>https://demo.example/docs/guide.html?lang=is&amp;v=2</loc></url>
+  <url><loc>https://demo.example/docs/guide.html?</loc></url>
+  <url><loc>https://demo.example/docs/guide.html#section</loc></url>
+  <url><loc>https://other.example/guide.html</loc></url>
+  <url><loc>http://demo.example/docs/guide.html</loc></url>
+  <url><loc>https://demo.example/other/guide.html</loc></url>
+  <url><loc>https://demo.example.evil/docs/guide.html</loc></url>
+</urlset>
+"""
+    sitemap.write_text(original, encoding="utf-8")
+    stamp_sitemap_lastmod(
+        sitemap,
+        tmp_path,
+        baseurl="https://demo.example/docs/",
+        clean_urls=False,
+    )
+    locs = _sitemap_locs(sitemap)
+    assert locs["https://demo.example/docs/"] == _STAMP
+    assert locs["https://demo.example/docs/guide.html?lang=is&v=2"] is None
+    assert locs["https://demo.example/docs/guide.html?"] is None
+    assert locs["https://demo.example/docs/guide.html#section"] is None
+    assert locs["https://other.example/guide.html"] is None
+    assert locs["http://demo.example/docs/guide.html"] is None
+    assert locs["https://demo.example/other/guide.html"] is None
+    assert locs["https://demo.example.evil/docs/guide.html"] is None
+    assert "https://demo.example/docs/guide.html" not in locs
+
