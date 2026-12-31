@@ -43,6 +43,10 @@ required_files=(
   robots.txt
   sitemap.xml
   llms.txt
+  llms-full.txt
+  .well-known/security.txt
+  .well-known/agent-skills/index.json
+  .well-known/agent-skills/meerkat-adoption/SKILL.md
   stats.capnp.bin
   stats.json
   docs/index.html
