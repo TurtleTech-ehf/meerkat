@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: HaoZeke/capnp-ts
+          ref: 28f286be35a348d74a2f15632ec1747086840d77 # main
           path: capnp-ts
           persist-credentials: false
 
