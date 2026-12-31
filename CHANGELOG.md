@@ -3,6 +3,11 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.11.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.0..v0.11.1) - 2026-12-30
+#### CI & Automation
+- (**site**) pin ttech-ui and capnp-ts revisions and enforce lock check - ([d37544f](https://github.com/TurtleTech-ehf/meerkat/commit/d37544feb1b86dc093a8f153f45b6a4551797ce5)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.11.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.10.4..v0.11.0) - 2026-12-30
 #### Features
 - (**site**) turn the visit count off from the footer - ([af60b7d](https://github.com/TurtleTech-ehf/meerkat/commit/af60b7d7b93385369cc5033e128f5c6d462f671e)) - [@HaoZeke](https://github.com/HaoZeke)
