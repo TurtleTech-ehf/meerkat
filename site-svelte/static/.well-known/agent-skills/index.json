@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "meerkat-adoption",
+      "type": "skill-md",
+      "description": "Configure meerkat zero-telemetry package adoption stats, citations.toml runtime codegen, and scoped portfolio rollups.",
+      "url": "https://meerkat.turtletech.us/.well-known/agent-skills/meerkat-adoption/SKILL.md",
+      "digest": "sha256:b2b75720a772dff8a330610796e6767808a54754674c3043a68e0ee2437d8180"
+    }
+  ]
+}

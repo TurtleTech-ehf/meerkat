@@ -1,0 +1,32 @@
+# meerkat - Full Technical Reference
+
+> Zero-telemetry public adoption statistics, load-safe Antics documentation snapshots, scoped portfolio rollups, and method-aware runtime citation codegen for C++20, Rust, and Python.
+
+Operator: TurtleTech ehf. (Reykjavik, Iceland - https://turtletech.us/)
+Website: https://meerkat.turtletech.us/
+Documentation: https://meerkat.turtletech.us/docs/
+Community Showcase: https://meerkat.turtletech.us/community/
+Source Repository: https://github.com/TurtleTech-ehf/meerkat
+
+## Capabilities
+
+- **Public registry and archive collectors**: aggregates public download and citation counts from crates.io, PyPI (pypistats), conda-forge, npm, CRAN, GitHub API, Crossref, OpenAlex, Zenodo, and Antics public rollups with zero runtime telemetry in user binaries.
+- **Load-safe Antics snapshots**: fetches weekly build-time snapshots (one HTTP GET per project per week); optional embeds stay on zero-JS `/d/{token}/widget` routes.
+- **Single-source citation codegen**: compiles `citations.toml` into C++20, Rust, and Python runtime `please_cite` hooks, documentation "How to Cite" pages, and automatic `own = true` DOI citation tracking.
+- **Scoped portfolio rollups**: merges multi-repository adoption metrics with cross-paper DOI deduplication and static Cap'n Proto / JSON snapshots (`stats.capnp.bin`, `stats.json`).
+
+## Documentation Sections
+
+- Quickstart: `https://meerkat.turtletech.us/docs/quickstart.html`
+- Citations and `citations.toml`: `https://meerkat.turtletech.us/docs/citations.html`
+- Antics integration: `https://meerkat.turtletech.us/docs/antics.html`
+- Portfolio rollups: `https://meerkat.turtletech.us/docs/rollups.html`
+
+## Machine-Readable Endpoints
+
+- Concise summary: `https://meerkat.turtletech.us/llms.txt`
+- Full reference: `https://meerkat.turtletech.us/llms-full.txt`
+- Sitemap: `https://meerkat.turtletech.us/sitemap.xml`
+- Agent skills index: `https://meerkat.turtletech.us/.well-known/agent-skills/index.json`
+- Security contact: `https://meerkat.turtletech.us/.well-known/security.txt`
+- Content negotiation: Send `Accept: text/markdown` to `/` to retrieve the Markdown summary with `Content-Type: text/markdown; charset=utf-8` and `Vary: Accept`.
