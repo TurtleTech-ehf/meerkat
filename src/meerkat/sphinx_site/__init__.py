@@ -483,7 +483,12 @@ def _write_texts(app: Any) -> None:
     pages = []
     for page in sorted(env.found_docs - {"404"}, key=lambda page: (page != "index", page)):
         title = env.titles[page].astext()
-        address = canonical_url(config.html_baseurl or "", page, config.meerkat_clean_urls)
+        address = canonical_url(
+            config.html_baseurl or "",
+            page,
+            config.meerkat_clean_urls,
+            dirhtml=app.builder.name == "dirhtml",
+        )
         known = str(env.metadata[page].get("description") or "")
         about = extract_page_description(page, title, env.get_doctree(page), "", known)
         pages.append(f"- [{title}]({address})" + (f": {about}" if about else ""))
