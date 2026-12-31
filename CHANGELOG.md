@@ -3,6 +3,11 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.12.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.2..v0.12.0) - 2026-12-31
+#### Features
+- (**seo**) add 2026 discovery manifests, security.txt, and markdown negotiation - ([5a22ee4](https://github.com/TurtleTech-ehf/meerkat/commit/5a22ee4)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.11.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.11.1..v0.11.2) - 2026-12-30
 #### Bug Fixes
 - (**discoverability**) support dirhtml canonical URLs and preserve foreign or query sitemap entries - ([105a7e9](https://github.com/TurtleTech-ehf/meerkat/commit/105a7e94d20665da8bfa2ad89af6171ccb4b6f55)) - [@HaoZeke](https://github.com/HaoZeke)
