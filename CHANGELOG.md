@@ -3,6 +3,12 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.0..v0.13.1) - 2027-01-01
+#### Bug Fixes
+- (**site**) Serve the same local fonts on the landing page and in the manual. Each font is fetched once. - ([f98544e](https://github.com/TurtleTech-ehf/meerkat/commit/f98544e))
+- (**site**) Read the version from the release and show the copyright range on the landing page and the 404 page. - ([27dde75](https://github.com/TurtleTech-ehf/meerkat/commit/27dde75))
+
+- - -
 ## [v0.13.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.12.1..v0.13.0) - 2026-12-31
 #### Features
 - (**sphinx**) add Agent Skills v0.2.0, security.txt, WebMCP, CF Pages output, and image dimensions - ([0fe437a](https://github.com/TurtleTech-ehf/meerkat/commit/0fe437a)) - [@HaoZeke](https://github.com/HaoZeke)
