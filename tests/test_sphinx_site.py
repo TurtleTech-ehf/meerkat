@@ -814,3 +814,50 @@ def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.Mon
         pin.write_text(changed, encoding="utf-8")
         with pytest.raises(ExtensionError, match=reason):
             pins.write_pinned(pin, tmp_path / "other")
+
+
+def test_sphinx_site_emits_sota_discovery_webmcp_and_image_dimensions(build: Build) -> None:
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page(
+                "Demo kit",
+                "What the kit does.\n\n.. figure:: hero.png\n   :alt: hero\n",
+            ),
+            "docs/source/hero.png": _PNG_1200_BY_630,
+            "target/doc/index.html": "<html><head></head><body><main>API</main></body></html>",
+        },
+        conf=(
+            'meerkat_security_sign = "off"\n'
+            "meerkat_write_cf_pages = True\n"
+            'meerkat_api_pages = {"api": "target/doc"}\n'
+        ),
+    )
+    assert site.warnings == ""
+    home = site.text("index.html")
+    assert '<meta name="color-scheme" content="light dark" />' in home
+    assert "meerkat-webmcp.js" in home
+    assert 'src="_images/hero.png" width="1200" height="630"' in home
+
+    api_page = site.text("api/index.html")
+    assert '<meta name="color-scheme" content="light dark" />' in api_page
+    assert "meerkat-webmcp.js" in api_page
+
+    index_data = json.loads(site.text(".well-known/agent-skills/index.json"))
+    assert index_data["$schema"] == "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
+    skill = index_data["skills"][0]
+    skill_md = site.text(f".well-known/agent-skills/{skill['name']}/SKILL.md")
+    expected = f"sha256:{hashlib.sha256(skill_md.encode('utf-8')).hexdigest()}"
+    assert skill["digest"] == expected
+
+    sec = site.text(".well-known/security.txt")
+    assert "Contact: mailto:security@turtletech.us" in sec
+    assert "Canonical: https://demo.example/.well-known/security.txt" in sec
+
+    headers = site.text("_headers")
+    assert "Content-Type: text/markdown; charset=utf-8" in headers
+    routes = json.loads(site.text("_routes.json"))
+    assert routes["include"] == ["/", "/index.html", "/.well-known/*"]
+    assert "prefersMarkdown" in site.text("functions/_middleware.js")
+

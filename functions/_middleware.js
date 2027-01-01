@@ -4,9 +4,10 @@ const MARKDOWN_ROUTES = new Map([
 ]);
 
 const DISCOVERY_LINK_HEADER = [
-  '</llms.txt>; rel="alternate"; type="text/plain"',
-  '</llms-full.txt>; rel="alternate"; type="text/plain"',
-  '</.well-known/agent-skills/index.json>; rel="service-desc"; type="application/json"',
+  '</llms.txt>; rel="alternate"; type="text/markdown"',
+  '</llms-full.txt>; rel="alternate"; type="text/markdown"',
+  '</.well-known/agent-skills/index.json>; rel="service-doc"; type="application/json"',
+  '</sitemap.xml>; rel="sitemap"; type="application/xml"',
 ].join(', ');
 
 const NO_VARY_SEARCH = 'params=("utm_source" "utm_medium" "utm_campaign" "utm_term" "utm_content" "gclid" "fbclid")';

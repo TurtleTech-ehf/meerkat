@@ -13,8 +13,10 @@ Canonical URLs and sitemap ``<loc>`` values share :func:`canonical_url`.
 from __future__ import annotations
 
 import functools
+import hashlib
 import html
 import json
+import os
 import re
 import struct
 import subprocess
@@ -22,28 +24,52 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from xml.parsers import expat
 
+from meerkat.cf_pages import (
+    DEFAULT_CONTENT_SIGNAL,
+    cf_headers_content,
+    cf_middleware_js_content,
+    cf_routes_json_content,
+)
 from meerkat.files import atomic_write_bytes
 
 __all__ = [
+    "AGENT_SKILLS_SCHEMA",
+    "DEFAULT_CONTENT_SIGNAL",
+    "DEFAULT_PGP_FINGERPRINT",
     "UNIFIED_AUTHOR_ID",
+    "agent_skill_markdown",
+    "agent_skills_index",
     "antics_head_tags",
     "antics_share_url_from_meerkat_toml",
     "build_jsonld_graph",
     "canonical_url",
+    "cf_headers_content",
+    "cf_middleware_js_content",
+    "cf_routes_json_content",
+    "clearsign_security_txt",
     "clip_description",
     "ecosystem_nav_links",
     "extract_page_description",
+    "image_dimensions",
+    "inject_image_dimensions",
     "parse_citation_cff",
     "registry_same_as_from_meerkat_toml",
     "robots_txt_content",
+    "security_txt_content",
     "setup",
+    "skill_slug",
     "snapper_head_tags",
     "stamp_sitemap_lastmod",
 ]
 
+AGENT_SKILLS_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
+DEFAULT_PGP_FINGERPRINT = "74B1F67D8E43A94A755407689CCCE36402CB49A6"
+_DEFAULT_SECURITY_CONTACT = "mailto:security@turtletech.us"
+_DEFAULT_SECURITY_EXPIRES = "2027-12-31T23:59:59Z"
+_DEFAULT_COLOR_SCHEME = "light dark"
 UNIFIED_AUTHOR_ID = "https://research.rgoswami.me/#person"
 _UNIFIED_AUTHOR_URL = "https://research.rgoswami.me/"
 _UNIFIED_ORCID = "https://orcid.org/0000-0002-2393-8056"
@@ -68,11 +94,18 @@ _META_TAG = re.compile(r"<meta\b([^>]*)/?>", re.IGNORECASE)
 _ATTR = re.compile(r"""([:\w-]+)\s*=\s*["']([^"']*)["']""")
 _OWNED_HEAD = re.compile(
     r"<(?:meta|link)\b[^>]*(?:"
-    r"""name=["'](?:description|twitter:(?:card|title|description|image|image:alt))["']|"""
+    r"""name=["'](?:description|color-scheme|twitter:(?:card|title|description|image|image:alt))["']|"""
     r"""property=["']og:[^"']+["']|"""
     r"""rel=["']canonical["']"""
     r")[^>]*/?>\s*",
     re.IGNORECASE,
+)
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_IMG_TAG = re.compile(r"<img\b([^>]*?)(/?)>", re.IGNORECASE)
+_SVG_TAG = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE)
+_SVG_LENGTH = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*$", re.IGNORECASE)
+_JPEG_SOF_MARKERS = frozenset(
+    {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 )
 _JSONLD_SCRIPT = re.compile(
     r"""<script\b[^>]*type=["']application/ld\+json["'][^>]*>.*?</script>\s*""",
@@ -609,14 +642,384 @@ def stamp_sitemap_lastmod(
     atomic_write_bytes(path, b"".join(parts))
 
 
+def skill_slug(name: str) -> str:
+    """Normalize a project name to a valid Agent Skills v0.2.0 slug."""
+    cleaned = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+    cleaned = re.sub(r"-{2,}", "-", cleaned)[:64].strip("-")
+    return cleaned or "documentation"
+
+
+def _yaml_scalar(value: str) -> str:
+    text = _single_line(value)
+    if not text:
+        return '""'
+    if any(ch in text for ch in (":", "#", '"', "'", "\n", "[", "]", "{", "}", "&", "*", "!", "|", ">", "%", "@", "`")):
+        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return text
+
+
+def agent_skill_markdown(
+    *,
+    name: str,
+    title: str,
+    description: str,
+    baseurl: str,
+    repository: str = "",
+    pages: Sequence[tuple[str, str, str]] = (),
+    doi: str = "",
+) -> str:
+    """Build an Agent Skills v0.2.0 ``SKILL.md`` document for a manual."""
+    slug = skill_slug(name)
+    base = _normalize_base(baseurl)
+    heading = _single_line(title) or slug
+    summary = clip_description(description or f"Documentation and usage reference for {heading}.", 240)
+    lines = [
+        "---",
+        f"name: {slug}",
+        f"description: {_yaml_scalar(summary)}",
+        "---",
+        "",
+        f"# {heading}",
+        "",
+        summary,
+        "",
+        "## Canonical Endpoints",
+        "",
+    ]
+    if base:
+        lines.extend(
+            [
+                f"- Home: `{base}`",
+                f"- Concise summary: `{base}llms.txt`",
+                f"- Full reference: `{base}llms-full.txt`",
+                f"- Sitemap: `{base}sitemap.xml`",
+            ]
+        )
+    if repository.strip():
+        lines.append(f"- Source repository: `{repository.strip()}`")
+    if doi.strip():
+        doi_clean = doi.strip().removeprefix("https://doi.org/")
+        lines.append(f"- Citation DOI: `https://doi.org/{doi_clean}`")
+    if pages:
+        lines.extend(["", "## Key Pages", ""])
+        for page_title, page_url, page_about in pages[:25]:
+            entry = f"- [{page_title}]({page_url})"
+            if page_about:
+                entry += f": {page_about}"
+            lines.append(entry)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def agent_skills_index(
+    skills: Sequence[Mapping[str, Any]],
+    *,
+    baseurl: str = "",
+) -> tuple[str, dict[str, bytes]]:
+    """Build ``/.well-known/agent-skills/index.json`` and its ``SKILL.md`` bytes.
+
+    Returns ``(index_json, files)`` where ``files`` maps relative paths under
+    ``/.well-known/agent-skills/`` (for example ``"demo/SKILL.md"``) to UTF-8
+    bytes matching the ``sha256:`` digest recorded in ``index_json``.
+    """
+    base = _normalize_base(baseurl)
+    entries: list[dict[str, str]] = []
+    artifacts: dict[str, bytes] = {}
+    for item in skills:
+        raw_name = str(item.get("name") or "").strip()
+        slug = skill_slug(raw_name)
+        if not _SKILL_NAME_RE.fullmatch(slug):
+            raise ValueError(f"invalid Agent Skills name: {raw_name!r}")
+        description = _single_line(str(item.get("description") or ""))
+        if not description:
+            raise ValueError(f"Agent Skills entry {slug!r} requires a non-empty description")
+        body = str(item.get("body") or "")
+        if not body.strip():
+            raise ValueError(f"Agent Skills entry {slug!r} requires non-empty SKILL.md content")
+        if not body.endswith("\n"):
+            body += "\n"
+        encoded = body.encode("utf-8")
+        digest = f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+        rel_path = f"{slug}/SKILL.md"
+        url = f"{base}.well-known/agent-skills/{rel_path}" if base else f"/.well-known/agent-skills/{rel_path}"
+        artifacts[rel_path] = encoded
+        entries.append(
+            {
+                "name": slug,
+                "type": "skill-md",
+                "description": description,
+                "url": url,
+                "digest": digest,
+            }
+        )
+    if not entries:
+        raise ValueError("Agent Skills index requires at least one skill")
+    payload = {
+        "$schema": AGENT_SKILLS_SCHEMA,
+        "skills": entries,
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=True) + "\n", artifacts
+
+
+def security_txt_content(
+    *,
+    baseurl: str,
+    contact: str = "",
+    expires: str = _DEFAULT_SECURITY_EXPIRES,
+    encryption: str = f"openpgp4fpr:{DEFAULT_PGP_FINGERPRINT}",
+    preferred_languages: str = "en",
+    policy: str = "",
+) -> str:
+    """Build an RFC 9116 ``/.well-known/security.txt`` document."""
+    base = _normalize_base(baseurl)
+    contact_val = str(contact or "").strip() or _DEFAULT_SECURITY_CONTACT
+    expires_val = str(expires or "").strip() or _DEFAULT_SECURITY_EXPIRES
+    lines = [
+        f"Contact: {contact_val}",
+        f"Expires: {expires_val}",
+    ]
+    enc_val = str(encryption or "").strip()
+    if enc_val:
+        lines.append(f"Encryption: {enc_val}")
+    lang_val = str(preferred_languages or "").strip()
+    if lang_val:
+        lines.append(f"Preferred-Languages: {lang_val}")
+    if base:
+        lines.append(f"Canonical: {base}.well-known/security.txt")
+    policy_val = str(policy or "").strip()
+    if policy_val:
+        lines.append(f"Policy: {policy_val}")
+    return "\n".join(lines) + "\n"
+
+
+def clearsign_security_txt(
+    text: str,
+    *,
+    key_id: str = DEFAULT_PGP_FINGERPRINT,
+    gpg: str = "gpg",
+) -> str | None:
+    """OpenPGP-clearsign ``security.txt`` non-interactively via ``gpg``.
+
+    Returns the clearsigned ASCII-armored text when the secret key is usable
+    without an interactive prompt, or ``None`` otherwise.
+    """
+    key = str(key_id or "").strip()
+    if not key:
+        return None
+    cmd = [
+        gpg,
+        "--batch",
+        "--no-tty",
+        "--yes",
+        "--pinentry-mode",
+        "cancel",
+        "--digest-algo",
+        "SHA512",
+        "--clearsign",
+        "--local-user",
+        key,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=text,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    signed = proc.stdout
+    if "-----BEGIN PGP SIGNED MESSAGE-----" not in signed or "-----BEGIN PGP SIGNATURE-----" not in signed:
+        return None
+    return signed if signed.endswith("\n") else signed + "\n"
+
+
+def image_dimensions(path: Path) -> tuple[int, int] | tuple[()]:
+    """Read intrinsic ``(width, height)`` of a local PNG, JPEG, GIF, WebP, or SVG."""
+    candidate = Path(path)
+    if not candidate.is_file():
+        return ()
+    suffix = candidate.suffix.lower()
+    if suffix == ".svg":
+        return _svg_dimensions(candidate)
+    try:
+        with candidate.open("rb") as handle:
+            head = handle.read(32)
+            if head.startswith(b"\x89PNG\r\n\x1a\n") and len(head) >= 24:
+                w, h = struct.unpack(">II", head[16:24])
+                return (w, h) if w > 0 and h > 0 else ()
+            if head[:6] in (b"GIF87a", b"GIF89a") and len(head) >= 10:
+                w, h = struct.unpack("<HH", head[6:10])
+                return (w, h) if w > 0 and h > 0 else ()
+            if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
+                return _webp_dimensions(head)
+            if head[:2] == b"\xff\xd8":
+                handle.seek(0)
+                return _jpeg_dimensions(handle.read(262144))
+    except OSError:
+        return ()
+    return ()
+
+
+def _webp_dimensions(head: bytes) -> tuple[int, int] | tuple[()]:
+    chunk = head[12:16]
+    if chunk == b"VP8X" and len(head) >= 30:
+        w = 1 + int.from_bytes(head[24:27], "little")
+        h = 1 + int.from_bytes(head[27:30], "little")
+        return (w, h) if w > 0 and h > 0 else ()
+    if chunk == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+        bits = int.from_bytes(head[21:25], "little")
+        w = (bits & 0x3FFF) + 1
+        h = ((bits >> 14) & 0x3FFF) + 1
+        return (w, h) if w > 0 and h > 0 else ()
+    if chunk == b"VP8 " and len(head) >= 30 and head[23:26] == b"\x9d\x01\x2a":
+        w, h = struct.unpack("<HH", head[26:30])
+        w &= 0x3FFF
+        h &= 0x3FFF
+        return (w, h) if w > 0 and h > 0 else ()
+    return ()
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | tuple[()]:
+    pos = 2
+    limit = len(data)
+    while pos + 4 <= limit:
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+        while pos < limit and data[pos] == 0xFF:
+            pos += 1
+        if pos >= limit:
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        if pos + 2 > limit:
+            break
+        length = struct.unpack(">H", data[pos : pos + 2])[0]
+        if length < 2 or pos + length > limit:
+            break
+        if marker in _JPEG_SOF_MARKERS and length >= 7:
+            h, w = struct.unpack(">HH", data[pos + 3 : pos + 7])
+            return (w, h) if w > 0 and h > 0 else ()
+        pos += length
+    return ()
+
+
+def _svg_dimensions(path: Path) -> tuple[int, int] | tuple[()]:
+    try:
+        snippet = path.read_bytes()[:8192].decode("utf-8", errors="ignore")
+    except OSError:
+        return ()
+    match = _SVG_TAG.search(snippet)
+    if not match:
+        return ()
+    attrs = {k.lower(): v for k, v in _ATTR.findall(match.group(1))}
+    raw_w, raw_h = attrs.get("width", ""), attrs.get("height", "")
+    mw, mh = _SVG_LENGTH.match(raw_w), _SVG_LENGTH.match(raw_h)
+    if mw and mh:
+        w, h = round(float(mw.group(1))), round(float(mh.group(1)))
+        if w > 0 and h > 0:
+            return (w, h)
+    viewbox = attrs.get("viewbox", "").strip()
+    if viewbox:
+        parts = [p for p in re.split(r"[\s,]+", viewbox) if p]
+        if len(parts) == 4:
+            try:
+                w, h = round(float(parts[2])), round(float(parts[3]))
+            except ValueError:
+                return ()
+            if w > 0 and h > 0:
+                return (w, h)
+    return ()
+
+
+def inject_image_dimensions(page_html: str, page_dir: Path, outdir: Path) -> str:
+    """Add missing ``width`` and ``height`` HTML attributes to local ``<img>`` tags.
+
+    Preserves existing attributes and their order, leaves remote or data URIs
+    untouched, and rejects paths that escape ``outdir``.
+    """
+    root = Path(outdir).resolve()
+    base_dir = Path(page_dir).resolve()
+    dim_cache: dict[Path, tuple[int, int] | tuple[()]] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        attrs_text = match.group(1)
+        closing_slash = match.group(2)
+        attrs = {k.lower(): html.unescape(v) for k, v in _ATTR.findall(attrs_text)}
+        has_width = "width" in attrs
+        has_height = "height" in attrs
+        if has_width and has_height:
+            return match.group(0)
+        src = attrs.get("src", "").strip()
+        if not src or src.startswith(("http://", "https://", "//", "data:", "blob:")):
+            return match.group(0)
+        clean_src = unquote(src.split("?", 1)[0].split("#", 1)[0])
+        if not clean_src:
+            return match.group(0)
+        target = (root / clean_src.lstrip("/")) if clean_src.startswith("/") else (base_dir / clean_src)
+        try:
+            resolved = target.resolve()
+        except OSError:
+            return match.group(0)
+        if not resolved.is_relative_to(root):
+            return match.group(0)
+        dims = dim_cache.get(resolved)
+        if dims is None:
+            dims = image_dimensions(resolved)
+            dim_cache[resolved] = dims
+        if not dims:
+            return match.group(0)
+        width, height = dims
+        additions: list[str] = []
+        if not has_width:
+            additions.append(f'width="{width}"')
+        if not has_height:
+            additions.append(f'height="{height}"')
+        trimmed = attrs_text.rstrip()
+        trailing = attrs_text[len(trimmed) :]
+        suffix = f" {' '.join(additions)}"
+        if closing_slash:
+            return f"<img{trimmed}{suffix}{trailing or ' '}/>"
+        return f"<img{trimmed}{suffix}{trailing}>"
+
+    return _IMG_TAG.sub(replace, page_html)
+
+
 def setup(app: Any) -> dict[str, Any]:
     """Register config values and HTML discoverability hooks."""
     app.add_config_value("meerkat_repo_root", None, "html")
     app.add_config_value("meerkat_site_description", "", "html")
+    app.add_config_value("meerkat_color_scheme", _DEFAULT_COLOR_SCHEME, "html")
     app.add_config_value("meerkat_og_image", "", "html")
     app.add_config_value("meerkat_og_image_alt", "", "html")
     app.add_config_value("meerkat_clean_urls", False, "html")
     app.add_config_value("meerkat_write_robots", True, "html")
+    app.add_config_value("meerkat_write_agent_skills", True, "html")
+    app.add_config_value("meerkat_agent_skill_name", "", "html")
+    app.add_config_value("meerkat_agent_skill_description", "", "html")
+    app.add_config_value("meerkat_agent_skills", [], "html")
+    app.add_config_value("meerkat_write_security_txt", True, "html")
+    app.add_config_value("meerkat_security_txt", "", "html")
+    app.add_config_value("meerkat_security_contact", "", "html")
+    app.add_config_value("meerkat_security_expires", _DEFAULT_SECURITY_EXPIRES, "html")
+    app.add_config_value("meerkat_security_encryption", f"openpgp4fpr:{DEFAULT_PGP_FINGERPRINT}", "html")
+    app.add_config_value("meerkat_security_preferred_languages", "en", "html")
+    app.add_config_value("meerkat_security_policy", "", "html")
+    app.add_config_value("meerkat_security_pgp_key", DEFAULT_PGP_FINGERPRINT, "html")
+    app.add_config_value("meerkat_security_sign", "auto", "html")
+    app.add_config_value("meerkat_enforce_image_dimensions", True, "html")
+    app.add_config_value("meerkat_write_cf_pages", False, "html")
+    app.add_config_value("meerkat_cf_functions_dir", "", "html")
+    app.add_config_value("meerkat_cf_routes_include", None, "html")
+    app.add_config_value("meerkat_cf_routes_exclude", [], "html")
+    app.add_config_value("meerkat_cf_content_signal", DEFAULT_CONTENT_SIGNAL, "html")
+    app.add_config_value("meerkat_cf_csp", None, "html")
     app.add_config_value("meerkat_stamp_sitemap", True, "html")
     app.add_config_value("meerkat_faq_pages", {}, "html")
     app.add_config_value("meerkat_programming_languages", [], "html")
@@ -649,7 +1052,6 @@ def setup(app: Any) -> dict[str, Any]:
 
 
 def _on_config_inited(app: Any, config: Any) -> None:
-    del app
     _apply_unset_default(
         config,
         "sitemap_url_scheme",
@@ -662,6 +1064,19 @@ def _on_config_inited(app: Any, config: Any) -> None:
         list(_SITEMAP_EXCLUDES_DEFAULT),
         ("", None, []),
     )
+    outdir_raw = getattr(app, "outdir", None)
+    srcdir_raw = getattr(app, "srcdir", None)
+    if outdir_raw and srcdir_raw:
+        try:
+            rel_out = Path(outdir_raw).resolve().relative_to(Path(srcdir_raw).resolve())
+        except ValueError:
+            rel_out = None
+        if rel_out is not None and rel_out.parts:
+            excludes = list(getattr(config, "exclude_patterns", ()) or ())
+            for pattern in (rel_out.as_posix(), rel_out.parts[0]):
+                if pattern and pattern not in excludes:
+                    excludes.append(pattern)
+            config.exclude_patterns = excludes
 
 
 def _on_builder_inited(app: Any) -> None:
@@ -797,8 +1212,10 @@ def _on_html_page_context(
     if snapper_on:
         raw_meta = _SNAPPER_TRACKER.sub("", raw_meta)
     previous = _JSONLD_SCRIPT.sub("", _OWNED_HEAD.sub("", raw_meta))
+    color_scheme = str(getattr(config, "meerkat_color_scheme", _DEFAULT_COLOR_SCHEME) or "").strip()
     block = _head_tags(
         description=description,
+        color_scheme=color_scheme,
         canonical=page_url,
         title=title,
         site_name=site_name,
@@ -813,6 +1230,197 @@ def _on_html_page_context(
     return None
 
 
+def _extra_has(app: Any, relpath: str) -> bool:
+    """True when ``html_extra_path`` already provides ``relpath``."""
+    extras = getattr(app.config, "html_extra_path", None) or ()
+    confdir = Path(getattr(app, "confdir", "."))
+    rel = relpath.lstrip("/")
+    for item in extras:
+        candidate = Path(str(item))
+        if not candidate.is_absolute():
+            candidate = confdir / candidate
+        if candidate.is_file() and candidate.name == rel:
+            return True
+        if candidate.is_dir() and (candidate / rel).is_file():
+            return True
+    return False
+
+
+def _collected_pages(app: Any, base: str, *, dirhtml: bool) -> list[tuple[str, str, str]]:
+    env = getattr(app, "env", None)
+    found_docs = getattr(env, "found_docs", None)
+    if not env or not found_docs:
+        return []
+    clean = bool(getattr(app.config, "meerkat_clean_urls", False))
+    pages: list[tuple[str, str, str]] = []
+    for page in sorted(set(found_docs) - _UTILITY_PAGES, key=lambda p: (p != "index", p)):
+        title_node = env.titles.get(page) if hasattr(env, "titles") else None
+        title = title_node.astext() if title_node is not None else page
+        address = canonical_url(base, page, clean, dirhtml=dirhtml)
+        known = ""
+        if hasattr(env, "metadata"):
+            known = str(env.metadata.get(page, {}).get("description") or "")
+        doctree = env.get_doctree(page) if hasattr(env, "get_doctree") else None
+        about = extract_page_description(page, title, doctree, "", known)
+        pages.append((title, address, about))
+    return pages
+
+
+def _write_agent_skills(app: Any, outdir: Path, base: str, *, dirhtml: bool) -> None:
+    if _extra_has(app, ".well-known/agent-skills/index.json"):
+        return
+    config = app.config
+    root, cff, same_as = project_facts(app)
+    configured = getattr(config, "meerkat_agent_skills", None) or []
+    skills: list[dict[str, Any]] = []
+    if configured:
+        for item in configured:
+            if isinstance(item, Mapping):
+                skills.append(dict(item))
+    else:
+        manifest = read_manifest(root / "meerkat.toml")
+        project_tbl = manifest.get("project") if isinstance(manifest.get("project"), dict) else {}
+        project_title = str(getattr(config, "project", "") or cff.get("title") or "Documentation")
+        raw_slug = (
+            str(getattr(config, "meerkat_agent_skill_name", "") or "").strip()
+            or str(project_tbl.get("slug") or "").strip()
+            or project_title
+        )
+        slug = skill_slug(raw_slug)
+        desc = (
+            str(getattr(config, "meerkat_agent_skill_description", "") or "").strip()
+            or _configured_site_description(config, cff)
+            or f"Documentation and usage reference for {project_title}."
+        )
+        repository = str(cff.get("repository-code") or _first_github(same_as))
+        doi = str(cff.get("doi") or "")
+        pages = _collected_pages(app, base, dirhtml=dirhtml)
+        body = agent_skill_markdown(
+            name=slug,
+            title=f"{project_title} Documentation",
+            description=desc,
+            baseurl=base,
+            repository=repository,
+            pages=pages,
+            doi=doi,
+        )
+        skills.append({"name": slug, "description": clip_description(desc, 240), "body": body})
+    index_json, artifacts = agent_skills_index(skills, baseurl=base)
+    skills_dir = outdir / ".well-known" / "agent-skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    for rel_path, content in artifacts.items():
+        target = skills_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(target, content)
+    atomic_write_bytes(skills_dir / "index.json", index_json.encode("utf-8"))
+
+
+def _resolve_security_txt(app: Any, base: str) -> str:
+    config = app.config
+    root = project_facts(app)[0]
+    confdir = Path(getattr(app, "confdir", "."))
+    configured = getattr(config, "meerkat_security_txt", "") or ""
+    if isinstance(configured, Path):
+        return configured.read_text(encoding="utf-8")
+    text_opt = str(configured).strip()
+    if text_opt:
+        if "-----BEGIN PGP SIGNED MESSAGE-----" in text_opt or "Contact:" in text_opt:
+            return text_opt if text_opt.endswith("\n") else text_opt + "\n"
+        for candidate in (Path(text_opt), confdir / text_opt, root / text_opt):
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+    for preset in (confdir / ".well-known" / "security.txt", root / ".well-known" / "security.txt"):
+        if preset.is_file():
+            return preset.read_text(encoding="utf-8")
+    body = security_txt_content(
+        baseurl=base,
+        contact=str(getattr(config, "meerkat_security_contact", "") or ""),
+        expires=str(getattr(config, "meerkat_security_expires", _DEFAULT_SECURITY_EXPIRES) or ""),
+        encryption=str(
+            getattr(config, "meerkat_security_encryption", f"openpgp4fpr:{DEFAULT_PGP_FINGERPRINT}")
+            or ""
+        ),
+        preferred_languages=str(
+            getattr(config, "meerkat_security_preferred_languages", "en") or "en"
+        ),
+        policy=str(getattr(config, "meerkat_security_policy", "") or ""),
+    )
+    sign_mode = str(getattr(config, "meerkat_security_sign", "auto") or "off").strip().lower()
+    if sign_mode in {"auto", "require"}:
+        key_id = str(getattr(config, "meerkat_security_pgp_key", DEFAULT_PGP_FINGERPRINT) or "")
+        signed = clearsign_security_txt(body, key_id=key_id)
+        if signed is not None:
+            return signed
+        if sign_mode == "require":
+            raise RuntimeError(
+                f"meerkat_security_sign='require' could not clearsign security.txt with key {key_id!r}"
+            )
+    return body
+
+
+def _write_security_txt(app: Any, outdir: Path, base: str) -> None:
+    if _extra_has(app, ".well-known/security.txt"):
+        return
+    body = _resolve_security_txt(app, base)
+    target = outdir / ".well-known" / "security.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(target, body.encode("utf-8"))
+
+
+def _write_cf_pages(app: Any, outdir: Path) -> None:
+    config = app.config
+    signal = str(getattr(config, "meerkat_cf_content_signal", DEFAULT_CONTENT_SIGNAL) or DEFAULT_CONTENT_SIGNAL)
+    csp = getattr(config, "meerkat_cf_csp", None)
+    extensions = getattr(config, "extensions", ()) or ()
+    allow_mathjax = "sphinx.ext.mathjax" in extensions
+    if not _extra_has(app, "_headers"):
+        headers_body = cf_headers_content(
+            content_signal=signal,
+            csp=csp,
+            allow_mathjax_cdn=allow_mathjax,
+        )
+        atomic_write_bytes(outdir / "_headers", headers_body.encode("utf-8"))
+    if not _extra_has(app, "_routes.json"):
+        routes_include = getattr(config, "meerkat_cf_routes_include", None)
+        routes_exclude_extra = getattr(config, "meerkat_cf_routes_exclude", None) or ()
+        if routes_exclude_extra:
+            from meerkat.cf_pages import DEFAULT_ROUTES_EXCLUDE
+
+            exclude = [*DEFAULT_ROUTES_EXCLUDE, *routes_exclude_extra]
+        else:
+            exclude = None
+        routes_body = cf_routes_json_content(include=routes_include, exclude=exclude)
+        atomic_write_bytes(outdir / "_routes.json", routes_body.encode("utf-8"))
+    fn_dir_cfg = str(getattr(config, "meerkat_cf_functions_dir", "") or "").strip()
+    if fn_dir_cfg:
+        fn_dir = Path(fn_dir_cfg)
+        if not fn_dir.is_absolute():
+            fn_dir = Path(getattr(app, "confdir", ".")) / fn_dir
+    else:
+        fn_dir = outdir / "functions"
+    fn_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(
+        fn_dir / "_middleware.js",
+        cf_middleware_js_content(content_signal=signal).encode("utf-8"),
+    )
+
+
+def _enforce_outdir_image_dimensions(outdir: Path) -> None:
+    for root_dir, _, filenames in os.walk(outdir):
+        here = Path(root_dir)
+        for name in filenames:
+            if not name.endswith(".html"):
+                continue
+            page = here / name
+            try:
+                original = page.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            updated = inject_image_dimensions(original, here, outdir)
+            if updated != original:
+                atomic_write_bytes(page, updated.encode("utf-8"))
+
+
 def _on_build_finished(app: Any, exception: BaseException | None) -> None:
     if exception is not None:
         return
@@ -822,9 +1430,18 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
         return
     config = app.config
     outdir = Path(app.outdir)
+    dirhtml = builder_name == "dirhtml"
     base = str(getattr(config, "html_baseurl", "") or "")
-    if getattr(config, "meerkat_write_robots", True) and base.strip():
+    if getattr(config, "meerkat_write_robots", True) and base.strip() and not _extra_has(app, "robots.txt"):
         (outdir / "robots.txt").write_text(robots_txt_content(base), encoding="utf-8")
+    if getattr(config, "meerkat_write_agent_skills", True) and base.strip():
+        _write_agent_skills(app, outdir, base, dirhtml=dirhtml)
+    if getattr(config, "meerkat_write_security_txt", True) and base.strip():
+        _write_security_txt(app, outdir, base)
+    if getattr(config, "meerkat_write_cf_pages", False):
+        _write_cf_pages(app, outdir)
+    if getattr(config, "meerkat_enforce_image_dimensions", True):
+        _enforce_outdir_image_dimensions(outdir)
     if not getattr(config, "meerkat_stamp_sitemap", True):
         return
     sitemap = outdir / "sitemap.xml"
@@ -836,7 +1453,7 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
         facts[0],
         baseurl=base,
         clean_urls=bool(getattr(config, "meerkat_clean_urls", False)),
-        dirhtml=builder_name == "dirhtml",
+        dirhtml=dirhtml,
     )
 
 
@@ -920,17 +1537,14 @@ def _attr(value: str) -> str:
 
 @functools.cache
 def _png_size(path: Path) -> tuple[int, ...]:
-    """The width and the height that the first lines of a PNG file state."""
-    if path.suffix != ".png" or not path.is_file():
-        return ()
-    with path.open("rb") as file:
-        start = file.read(24)
-    return struct.unpack(">II", start[16:]) if start.startswith(b"\x89PNG") else ()
+    """Intrinsic width and height for social preview images."""
+    return image_dimensions(path)
 
 
 def _head_tags(
     *,
     description: str,
+    color_scheme: str = _DEFAULT_COLOR_SCHEME,
     canonical: str,
     title: str,
     site_name: str,
@@ -940,6 +1554,8 @@ def _head_tags(
     jsonld: str,
 ) -> str:
     tags: list[str] = []
+    if color_scheme:
+        tags.append(f'<meta name="color-scheme" content="{_attr(color_scheme)}" />')
     if description:
         tags.append(f'<meta name="description" content="{_attr(description)}" />')
     if canonical:
