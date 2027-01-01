@@ -1,16 +1,17 @@
-Method-Aware Runtime Citations (``citations.toml``)
-===================================================
+Runtime citations (``citations.toml``)
+======================================
 
 Meerkat uses one ``citations.toml`` per repository to drive three synchronized
 artifacts:
 
-1. **Zero-dependency runtime citation codegen** for C++20, Rust, and Python.
+1. **Zero-dependency code generation** for C++20, Rust, and Python runtime citations.
 2. **Documentation "How to Cite" pages** via ``meerkat render-citing``.
-3. **Automatic DOI tracking** in ``meerkat fetch`` (strictly ``own = true``
-   entries, so upstream method references with ``own = false`` are cited at
-   runtime without inflating own-software citation counts).
+3. **Automatic Digital Object Identifier (DOI) citation tracking**:
+   ``meerkat fetch`` counts only ``own = true`` entries. Upstream method
+   references with ``own = false`` emit at runtime without inflating
+   own-software totals.
 
-Code Generation
+Code generation
 ---------------
 
 .. code-block:: bash
@@ -20,12 +21,13 @@ Code Generation
    meerkat codegen-cite --config citations.toml --lang rust --out src/citations.rs
    meerkat codegen-cite --config citations.toml --lang python --out src/pkg/_citations.py
 
-The C++ namespace (``--namespace``, by default ``<slug>_cite``) and the enum
-names made from the entry keys have to be identifiers, and ``bibtex_filename`` a
-plain file name, because the generated code writes it into the directory of a
-run. ``codegen-cite`` refuses a manifest that does not meet this.
+The generator requires valid identifiers for both the C++ namespace
+(``--namespace``, defaulting to ``<slug>_cite``) and the enum names derived
+from entry keys. Set ``bibtex_filename`` to a plain file name; generated code
+writes that file into the active run directory. ``codegen-cite`` rejects
+manifests that violate these constraints.
 
-Runtime Guarantees
+Runtime guarantees
 ------------------
 
 * **Never corrupts stdout**: CLI tools emit only to ``stderr``.
@@ -34,4 +36,4 @@ Runtime Guarantees
 * **Universal user opt-outs**: ``--no-cite``, ``NO_CITE=1``, ``RG_NO_CITE=1``,
   ``<TOOL>_NO_CITE=1``, and automatic silence under ``PYTEST_CURRENT_TEST``.
 * **Verified BibTeX**: Pair with `OokCite <https://ookcite.turtletech.us/>`_
-  to audit DOIs and keep every entry accurate.
+  to audit DOI entries and keep every record accurate.

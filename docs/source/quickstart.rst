@@ -2,7 +2,7 @@ Quickstart
 ==========
 
 Use Python 3.11 or later and Git. In an active Python environment, install
-the current release and check the command line help.
+release ``v0.12.0`` and check the command line help.
 
 .. code-block:: bash
 
@@ -47,14 +47,14 @@ Generate the report from the directory containing the configuration.
    meerkat fetch --config meerkat.toml
 
 Open the page under ``docs/orgmode/`` and check the totals against the JSON
-under ``docs/source/_static/``. To compare several projects, see :doc:`rollups`.
+under ``docs/source/_static/``. To compare multiple projects, see :doc:`rollups`.
 
-When a source does not answer, its last figures stay on the page with the date
+When a source times out or fails, its last figures stay on the page with the date
 they are from. A source that never answered shows ``n/a`` instead of a zero. The
 command names both, writes all files and ends with exit code 3, as ``rollup`` and
 ``contributions`` do. Other errors end with exit code 1 or 2.
 
-To refresh the report each week on GitHub, save this as
+To refresh those report files each week on GitHub, save this workflow as
 ``.github/workflows/update_stats.yml``. It commits the files named under
 ``[output]``. After an incomplete run it commits them too, and then fails, so that
 the gap is seen.
@@ -75,7 +75,7 @@ the gap is seen.
          pull-requests: write
        uses: TurtleTech-ehf/meerkat/.github/workflows/stats.yml@v0.12.1
 
-The workflow takes two inputs under ``with:``. ``config`` is the path of the
+This statistics workflow takes two inputs under ``with:``. ``config`` is the path of the
 configuration. ``pull-request: true`` opens a pull request instead of a push, for a
 main branch that takes none.
 

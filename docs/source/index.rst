@@ -1,8 +1,8 @@
-Meerkat Documentation
+Meerkat documentation
 =====================
 
 **Meerkat** tracks public adoption metrics and generates zero-dependency
-method-aware runtime citations for open-source and scientific software --
+method-aware runtime citations for open-source and scientific software,
 with **zero runtime telemetry**.
 
 * Website: `https://meerkat.turtletech.us <https://meerkat.turtletech.us/>`_

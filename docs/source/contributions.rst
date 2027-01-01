@@ -1,31 +1,32 @@
-Upstream Contributions & CV Components
-======================================
+Upstream contributions and CV components
+========================================
 
-Many research software engineers and open-source maintainers spend substantial
-effort inside **upstream projects they do not own** — authoring merged pull
-requests, reviewing other contributors' pull requests, and maintaining core
-subsystems (for example, NumPy's ``f2py`` or ``airspeed-velocity/asv``).
+Maintainers contribute code and reviews to **external upstream projects**.
+They write merged pull requests, review other contributors' pull requests,
+and tend core subsystems (for example, NumPy's ``f2py`` or
+``airspeed-velocity/asv``).
 
-Meerkat tracks those contributions with verifiable public provenance and renders
-both **stats page sections** and **drop-in CV / resume components**.
+Meerkat tracks those external upstream projects and pull requests with
+verifiable public provenance. It renders both **stats page sections** and
+**drop-in CV / resume components**.
 
 Design principles
 -----------------
 
-1. **Verifiable provenance on every count**: Every merged PR count links to
-   ``is:pr is:merged author:{handle}`` on GitHub, and every review count links
-   to ``is:pr reviewed-by:{handle} -author:{handle}`` (**self-reviews are
+1. Every merged PR count links to ``is:pr is:merged author:{handle}`` on GitHub,
+   and every review count links to
+   ``is:pr reviewed-by:{handle} -author:{handle}`` (**self-reviews are
    explicitly excluded**).
-2. **Strict attribution honesty**: Upstream repository stars and attached
-   package registry downloads (such as crates.io downloads for ``dlpk``) reflect
-   *upstream project reach* — they are **never** added into owned-project rollup
-   totals, and downloads are never mislabeled as unique users.
+2. Upstream repository stars and attached package downloads (such as crates.io
+   downloads for ``dlpk``) measure *upstream project reach*; they are **never**
+   added into owned-project rollup totals, and downloads are never mislabeled as
+   unique users.
 3. **Resilient offline / rate-limit fallback**: If the GitHub API is
    rate-limited or offline, Meerkat carries forward the last known snapshot with
    ``status = "cached"`` instead of zeroing out your CV.
-4. **Canonical Cap'n Proto + JSON snapshots**: Snapshots encode losslessly into
-   ``ContributionsSnapshot`` (and inside ``PortfolioRollup``) via
-   ``schemas/meerkat.capnp``, with browser decoding via ``@haozeke/capnp``.
+4. Snapshots encode losslessly into ``ContributionsSnapshot`` (and inside
+   ``PortfolioRollup``) via ``schemas/meerkat.capnp``, with browser decoding via
+   ``@haozeke/capnp``.
 
 Standalone manifest (``contributions.toml``)
 --------------------------------------------
@@ -115,7 +116,7 @@ Add ``[contributor]`` and one or more ``[[contributions]]`` blocks (plus
 optional ``output.contributions_svg`` and ``[cv]`` targets) directly inside any
 ``rollup.toml``. ``meerkat rollup`` automatically appends a **"Contributions to
 Other Projects"** section to your portfolio stats page while keeping owned
-download and star totals completely separate from upstream reach.
+download and star totals strictly separate from upstream reach.
 
 Auto-discovery (opt-in)
 -----------------------
@@ -143,7 +144,7 @@ GraphQL pipeline:
 
 1. **Multi-year discovery** via ``contributionsCollection`` (one query per year)
    so contributions from earlier years and review-only maintainer roles are never
-   clipped by REST Search's 100-result / 1,000-result caps.
+   clipped by Representational State Transfer (REST) Search's 100-result / 1,000-result caps.
 2. **Batched verification** (10 repositories per GraphQL request) to compute
    exact merged PR counts (``is:pr is:merged``) and peer review counts excluding
    self-reviews (``reviewed-by:{handle} -author:{handle}``) without hitting the
