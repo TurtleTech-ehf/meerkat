@@ -27,15 +27,6 @@ cp -r "$docs_dir" "$dist_dir/docs"
 find "$dist_dir/docs" -name '.doctrees' -type d -prune -exec rm -rf {} +
 find "$dist_dir/docs" -name '.buildinfo' -type f -delete
 
-# The landing page uses the manual's pinned files. Its styles name the
-# two families without the suffix that Fontsource adds to variable fonts.
-(
-  cd "$dist_dir"
-  for sheet in docs/_static/fonts/*/*.css; do
-    sed -e "s/ Variable'/'/g" -e "s|url(\\./files/|url(/${sheet%/*}/files/|g" "$sheet"
-  done > fonts.css
-)
-
 required_files=(
   index.html
   fonts.css
