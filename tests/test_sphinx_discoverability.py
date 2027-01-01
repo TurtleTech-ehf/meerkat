@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -15,18 +17,30 @@ import pytest
 
 from meerkat import __version__
 from meerkat.sphinx_discoverability import (
+    AGENT_SKILLS_SCHEMA,
+    DEFAULT_PGP_FINGERPRINT,
     UNIFIED_AUTHOR_ID,
+    agent_skill_markdown,
+    agent_skills_index,
     antics_head_tags,
     antics_share_url_from_meerkat_toml,
     build_jsonld_graph,
     canonical_url,
+    cf_headers_content,
+    cf_middleware_js_content,
+    cf_routes_json_content,
+    clearsign_security_txt,
     clip_description,
     ecosystem_nav_links,
     extract_page_description,
+    image_dimensions,
+    inject_image_dimensions,
     parse_citation_cff,
     registry_same_as_from_meerkat_toml,
     robots_txt_content,
+    security_txt_content,
     setup,
+    skill_slug,
     snapper_head_tags,
     stamp_sitemap_lastmod,
 )
@@ -1336,4 +1350,217 @@ def test_sitemap_preserves_query_and_foreign_urls(tmp_path: Path, stamped: str) 
     assert locs["https://demo.example/other/guide.html"] is None
     assert locs["https://demo.example.evil/docs/guide.html"] is None
     assert "https://demo.example/docs/guide.html" not in locs
+
+
+def test_color_scheme_emitted_deduped_and_configurable(tmp_path: Path) -> None:
+    app = _hook_app(tmp_path)
+    ctx = _render_page(
+        app,
+        {
+            "title": "Guide",
+            "metatags": '<meta name="color-scheme" content="light" />\n',
+            "meta": {},
+        },
+    )
+    assert ctx["metatags"].count('name="color-scheme"') == 1
+    assert '<meta name="color-scheme" content="light dark" />' in ctx["metatags"]
+
+    app.config.meerkat_color_scheme = ""
+    ctx2 = _render_page(app, {"title": "Guide", "metatags": "", "meta": {}})
+    assert 'name="color-scheme"' not in ctx2["metatags"]
+
+
+def test_agent_skills_v020_index_and_sha256(tmp_path: Path) -> None:
+    assert skill_slug("Demo Kit: v2!") == "demo-kit-v2"
+    assert skill_slug("___") == "documentation"
+
+    md = agent_skill_markdown(
+        name="Demo_Kit",
+        title="DemoKit Docs",
+        description="Zero-telemetry citation and adoption tooling.",
+        baseurl="https://demo.example",
+        repository="https://github.com/example/demokit",
+        pages=[("Install", "https://demo.example/install.html", "How to install.")],
+        doi="10.5281/zenodo.99",
+    )
+    assert "name: demo-kit\n" in md
+    assert "https://demo.example/llms.txt" in md
+    assert "https://doi.org/10.5281/zenodo.99" in md
+    assert "- [Install](https://demo.example/install.html): How to install." in md
+
+    raw_index, files = agent_skills_index(
+        [{"name": "Demo_Kit", "description": "Use DemoKit docs.", "body": md}],
+        baseurl="https://demo.example/",
+    )
+    parsed = json.loads(raw_index)
+    assert parsed["$schema"] == AGENT_SKILLS_SCHEMA
+    assert len(parsed["skills"]) == 1
+    skill = parsed["skills"][0]
+    assert skill["name"] == "demo-kit"
+    assert skill["type"] == "skill-md"
+    assert skill["url"] == "https://demo.example/.well-known/agent-skills/demo-kit/SKILL.md"
+    expected_digest = f"sha256:{hashlib.sha256(files['demo-kit/SKILL.md']).hexdigest()}"
+    assert skill["digest"] == expected_digest
+
+    app = _hook_app(tmp_path)
+    app.config.meerkat_security_sign = "off"
+    _callback(app, "build-finished")(app, None)
+    idx_path = Path(app.outdir) / ".well-known/agent-skills/index.json"
+    assert idx_path.is_file()
+    written = json.loads(idx_path.read_text(encoding="utf-8"))
+    entry = written["skills"][0]
+    skill_file = Path(app.outdir) / ".well-known/agent-skills" / entry["name"] / "SKILL.md"
+    assert skill_file.is_file()
+    actual = f"sha256:{hashlib.sha256(skill_file.read_bytes()).hexdigest()}"
+    assert entry["digest"] == actual
+
+
+def test_security_txt_rfc9116_and_pgp_signing_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = security_txt_content(
+        baseurl="https://demo.example",
+        contact="mailto:security@demo.example",
+        policy="https://demo.example/security/",
+    )
+    assert "Contact: mailto:security@demo.example" in plain
+    assert f"Encryption: openpgp4fpr:{DEFAULT_PGP_FINGERPRINT}" in plain
+    assert "Canonical: https://demo.example/.well-known/security.txt" in plain
+    assert "Policy: https://demo.example/security/" in plain
+
+    signed_blob = (
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
+        + plain
+        + "\n-----BEGIN PGP SIGNATURE-----\nFAKE\n-----END PGP SIGNATURE-----\n"
+    )
+
+    def _fake_gpg_ok(cmd, **kwargs):
+        assert "--clearsign" in cmd and "--pinentry-mode" in cmd
+        return SimpleNamespace(returncode=0, stdout=signed_blob, stderr="")
+
+    monkeypatch.setattr(discoverability.subprocess, "run", _fake_gpg_ok)
+    assert clearsign_security_txt(plain) == signed_blob
+
+    app = _hook_app(tmp_path)
+    app.config.meerkat_security_sign = "require"
+    _callback(app, "build-finished")(app, None)
+    sec_path = Path(app.outdir) / ".well-known/security.txt"
+    assert "-----BEGIN PGP SIGNED MESSAGE-----" in sec_path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(
+        discoverability.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=2, stdout="", stderr="no key"),
+    )
+    assert clearsign_security_txt(plain) is None
+    with pytest.raises(RuntimeError, match="clearsign"):
+        _callback(app, "build-finished")(app, None)
+
+    app.config.meerkat_security_sign = "auto"
+    _callback(app, "build-finished")(app, None)
+    fallback = sec_path.read_text(encoding="utf-8")
+    assert "Contact: mailto:security@turtletech.us" in fallback
+    assert "-----BEGIN PGP SIGNED MESSAGE-----" not in fallback
+
+    preset = tmp_path / "proj/.well-known/security.txt"
+    preset.parent.mkdir(parents=True, exist_ok=True)
+    preset.write_text(signed_blob, encoding="utf-8")
+    _callback(app, "build-finished")(app, None)
+    assert sec_path.read_text(encoding="utf-8") == signed_blob
+
+
+def test_cf_pages_artifacts_opt_in_and_scoped(tmp_path: Path) -> None:
+    headers = cf_headers_content()
+    assert "Strict-Transport-Security: max-age=31536000; includeSubDomains" in headers
+    assert "Content-Type: text/markdown; charset=utf-8" in headers
+    assert "Cross-Origin-Opener-Policy: same-origin" in headers
+    assert "No-Vary-Search:" in headers
+    assert "Content-Signal:" in headers
+
+    routes = json.loads(cf_routes_json_content())
+    assert routes == {
+        "version": 1,
+        "include": ["/", "/index.html", "/.well-known/*"],
+        "exclude": ["/.well-known/security.txt", "/.well-known/agent-skills/*"],
+    }
+    with pytest.raises(ValueError, match="at least one include rule"):
+        cf_routes_json_content(include=[])
+    with pytest.raises(ValueError, match="limit is 100"):
+        cf_routes_json_content(include=[f"/p{i}" for i in range(101)], exclude=[])
+
+    mw = cf_middleware_js_content()
+    assert "prefersMarkdown" in mw
+    assert "assetResp.status === 304" in mw
+    assert "x-markdown-tokens" in mw
+    assert "'Cache-Control': 'no-store'" in mw
+
+    app = _hook_app(tmp_path)
+    app.config.meerkat_security_sign = "off"
+    _callback(app, "build-finished")(app, None)
+    assert not (Path(app.outdir) / "_headers").exists()
+    assert not (Path(app.outdir) / "_routes.json").exists()
+
+    app.config.meerkat_write_cf_pages = True
+    fn_dir = tmp_path / "custom-fn"
+    app.config.meerkat_cf_functions_dir = str(fn_dir)
+    _callback(app, "build-finished")(app, None)
+    assert (Path(app.outdir) / "_headers").is_file()
+    assert (Path(app.outdir) / "_routes.json").is_file()
+    assert (fn_dir / "_middleware.js").is_file()
+
+
+def test_image_dimensions_and_html_injection(tmp_path: Path) -> None:
+    outdir = tmp_path / "out"
+    images = outdir / "_images"
+    images.mkdir(parents=True)
+
+    # PNG (1200x630)
+    png = images / "card.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1200, 630))
+    assert image_dimensions(png) == (1200, 630)
+
+    # GIF (320x240)
+    gif = images / "anim.gif"
+    gif.write_bytes(b"GIF89a" + struct.pack("<HH", 320, 240))
+    assert image_dimensions(gif) == (320, 240)
+
+    # JPEG SOF0 (640x480)
+    jpg = images / "photo.jpg"
+    sof0 = b"\xff\xc0" + struct.pack(">HBHH", 11, 8, 480, 640) + b"\x01\x01\x11\x00"
+    jpg.write_bytes(b"\xff\xd8" + sof0 + b"\xff\xd9")
+    assert image_dimensions(jpg) == (640, 480)
+
+    # WebP VP8X (800x600)
+    webp = images / "hero.webp"
+    vp8x = b"RIFF\x20\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00"
+    vp8x += (800 - 1).to_bytes(3, "little") + (600 - 1).to_bytes(3, "little")
+    webp.write_bytes(vp8x)
+    assert image_dimensions(webp) == (800, 600)
+
+    # SVG viewBox (400x200) and empty SVG
+    svg = images / "diagram.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"></svg>', encoding="utf-8")
+    assert image_dimensions(svg) == (400, 200)
+    empty_svg = images / "empty.svg"
+    empty_svg.write_text("<svg/>", encoding="utf-8")
+    assert image_dimensions(empty_svg) == ()
+
+    # Outside file must be ignored (path traversal protection)
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(png.read_bytes())
+
+    html_in = (
+        '<img alt="card" src="_images/card.png" />'
+        '<img alt="sized" src="_images/card.png" width="10" height="5" />'
+        '<img alt="remote" src="https://example.org/x.png">'
+        '<img alt="escape" src="../secret.png" />'
+        '<img alt="diag" src="_images/diagram.svg">'
+    )
+    html_out = inject_image_dimensions(html_in, outdir, outdir)
+    assert '<img alt="card" src="_images/card.png" width="1200" height="630" />' in html_out
+    assert '<img alt="sized" src="_images/card.png" width="10" height="5" />' in html_out
+    assert '<img alt="remote" src="https://example.org/x.png">' in html_out
+    assert '<img alt="escape" src="../secret.png" />' in html_out
+    assert '<img alt="diag" src="_images/diagram.svg" width="400" height="200">' in html_out
+
 
