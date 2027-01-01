@@ -3,6 +3,15 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.12.1..v0.13.0) - 2026-12-31
+#### Features
+- (**sphinx**) add Agent Skills v0.2.0, security.txt, WebMCP, CF Pages output, and image dimensions - ([0fe437a](https://github.com/TurtleTech-ehf/meerkat/commit/0fe437a)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Bug Fixes
+- (**site**) scope CF Pages _routes.json and sign security.txt - ([4d60454](https://github.com/TurtleTech-ehf/meerkat/commit/4d60454)) - [@HaoZeke](https://github.com/HaoZeke)
+#### Documentation
+- (**sphinx**) tighten prose and sentence-case headings across reference guides - ([3f17813](https://github.com/TurtleTech-ehf/meerkat/commit/3f17813)) - [@HaoZeke](https://github.com/HaoZeke)
+
+- - -
 ## [v0.12.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.12.0..v0.12.1) - 2026-12-31
 #### Bug Fixes
 - (**web**) preserve HTTP 304 on /.well-known/* edge revalidation - ([d2bf6e6](https://github.com/TurtleTech-ehf/meerkat/commit/d2bf6e6)) - [@HaoZeke](https://github.com/HaoZeke)
