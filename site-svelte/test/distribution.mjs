@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 const root = new URL("../../dist/", import.meta.url);
@@ -35,6 +35,15 @@ test("the landing page uses both typefaces from the manual", () => {
     const font = readFileSync(new URL("." + path, root));
     assert.equal(font.toString("ascii", 0, 4), "wOF2", path);
   }
+});
+
+test("the UI imports the local sheet without bundling another copy of the fonts", () => {
+  assert.match(read("landing.css"), /@import ['"]\.\/fonts\.css['"]/);
+  const files = readdirSync(new URL("_app/", root), { recursive: true });
+  assert.deepEqual(
+    files.filter((file) => /(?:atkinson-hyperlegible-next|jetbrains-mono).*\.woff2$/.test(file)),
+    [],
+  );
 });
 
 test("the manual prints an en dash in the copyright range", () => {

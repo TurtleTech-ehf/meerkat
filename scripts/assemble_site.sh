@@ -30,6 +30,7 @@ find "$dist_dir/docs" -name '.buildinfo' -type f -delete
 required_files=(
   index.html
   fonts.css
+  landing.css
   404.html
   _headers
   _routes.json
