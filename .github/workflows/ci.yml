@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     # A landing branch is tested before it reaches develop.
-    branches: [main, develop, 'land/**']
+    branches: [main, 'land/**']
   pull_request:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
   test-python:
