@@ -31,6 +31,7 @@ required_files=(
   index.html
   404.html
   _headers
+  _routes.json
   community/index.html
   antics-badge.svg
   meerkat-badge.svg

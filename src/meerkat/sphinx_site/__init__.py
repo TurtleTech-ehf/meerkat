@@ -9,6 +9,7 @@ before Sphinx looks for its sources. A value that ``conf.py`` sets itself wins.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -74,6 +75,7 @@ _SETTINGS = {
     "intersphinx_timeout": 30,
     "meerkat_snapper_enable": True,
     "meerkat_snapper_engine": "wasm",
+    "meerkat_webmcp_enable": True,
 }
 _FOR_EXTENSION = {
     "sphinx_ookcite": {"ookcite_strict": True, "ookcite_timeout": 25.0},
@@ -125,6 +127,7 @@ def setup(app: Any) -> dict[str, Any]:
     app.add_config_value("meerkat_nav_links", [], "html")
     app.add_config_value("meerkat_api_pages", {}, "html")
     app.add_config_value("meerkat_changelog_page", "changelog", "env", str)
+    app.add_config_value("meerkat_webmcp_enable", True, "html")
     app.connect("config-inited", _on_config_inited, priority=100)
     app.connect("builder-inited", _on_builder_inited)
     app.connect("doctree-read", pair_pictures, priority=100)  # before the images are collected
@@ -302,6 +305,8 @@ def _on_builder_inited(app: Any) -> None:
         return
     if app.config.meerkat_antics_token:
         app.add_js_file("meerkat-events.js", loading_method="defer")
+    if app.config.meerkat_webmcp_enable:
+        app.add_js_file("meerkat-webmcp.js", loading_method="defer")
     static = Path(app.doctreedir, "meerkat")
     app.config.html_static_path = [*app.config.html_static_path, str(static)]
     static.mkdir(parents=True, exist_ok=True)
@@ -459,9 +464,15 @@ def _head_and_foot(app: Any, folder: str) -> tuple[str, str]:
         return relative_uri(folder, target if resource else app.builder.get_target_uri(target))
 
     style = f'<link rel="stylesheet" href="{pathto("_static/meerkat-services.css", 1)}">\n'
+    extra_head = ""
+    color_scheme = str(getattr(app.config, "meerkat_color_scheme", "") or "").strip()
+    if color_scheme:
+        extra_head += f'<meta name="color-scheme" content="{html.escape(color_scheme, quote=True)}" />\n'
+    if getattr(app.config, "meerkat_webmcp_enable", False):
+        extra_head += f'<script defer src="{pathto("_static/meerkat-webmcp.js", 1)}"></script>\n'
     context = {"pathto": pathto, "meerkat_services": _services(app, pathto)}
     foot = app.builder.templates.render("partials/meerkat-services.html", context)
-    return script_tags(app.config) + style, f"<footer>\n{foot}\n</footer>\n"
+    return extra_head + script_tags(app.config) + style, f"<footer>\n{foot}\n</footer>\n"
 
 
 def _with_foot(text: str, head: str, foot: str) -> str:
