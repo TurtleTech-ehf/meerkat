@@ -1,7 +1,7 @@
 <script lang="ts">
-  import SiteNav from '$lib/SiteNav.svelte';
+  import SiteNav from '#lib/SiteNav.svelte';
   import ProductFooter from '@turtletech/ui/src/lib/components/ProductFooter/ProductFooter.svelte';
-  import projects from '$lib/community.json';
+  import projects from '#lib/community.json';
 
   const url = 'https://meerkat.turtletech.us/community/';
   const badgeUrl = 'https://meerkat.turtletech.us/meerkat-badge.svg';
