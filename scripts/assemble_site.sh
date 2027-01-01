@@ -29,6 +29,8 @@ find "$dist_dir/docs" -name '.buildinfo' -type f -delete
 
 required_files=(
   index.html
+  fonts.css
+  landing.css
   404.html
   _headers
   _routes.json
@@ -73,4 +75,5 @@ if ! grep -Fq 'https://ookcite.turtletech.us/' "$dist_dir/index.html"; then
   exit 1
 fi
 
+node --test "$repo_root/site-svelte/test/distribution.mjs"
 printf 'assembled and verified dist/ (%d required artifacts)\n' "${#required_files[@]}"

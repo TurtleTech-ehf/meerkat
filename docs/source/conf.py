@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 extensions = ["meerkat.sphinx_site", "myst_parser"]
 exclude_patterns = ["_build"]
-copyright = '2026--present, <a href="https://turtletech.us">TurtleTech ehf.</a>'
+copyright = '2026\N{EN DASH}present, <a href="https://turtletech.us">TurtleTech ehf.</a>'
 
 html_theme_options = {"accent_color": "jade"}
 html_css_files = ["meerkat.css"]
