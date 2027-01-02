@@ -97,6 +97,18 @@ jobs:
           cd ..
           sphinx-build -W -b html docs/source docs/build
           bash scripts/assemble_site.sh
+          git rev-parse HEAD > dist/source-revision.txt
+
+      # The static servers publish this folder. Its hidden folder .well-known belongs to it.
+      - name: Keep the assembled site
+        if: steps.ui.outputs.available == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Build docs only (no ttech-ui secret)
         if: steps.ui.outputs.available != 'true'
