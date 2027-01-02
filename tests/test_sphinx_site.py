@@ -689,6 +689,34 @@ def test_a_site_brings_its_fonts(build: Build) -> None:
     assert "googleapis" not in site.text("index.html")
 
 
+def test_a_site_brings_the_drawing_of_every_sign(build: Build) -> None:
+    site = build({"CITATION.cff": _CFF, "docs/source/index.rst": _page("A")})
+    home = site.text("index.html")
+    signs = set(re.findall(r'<iconify-icon icon="([^":]+):([^"]+)"', home))
+    drawn = site.text("_static/meerkat-icons.js")
+    assert ("simple-icons", "github") in signs
+    assert [sign for sign in signs if f'prefix: "{sign[0]}"' not in drawn] == []
+    assert [sign for sign in signs if f"{sign[1]}: {{" not in drawn] == []
+    assert home.index("_static/meerkat-icons.js") < home.index("_static/shibuya.js")
+
+
+def test_a_page_asks_the_host_of_the_source_for_nothing(build: Build) -> None:
+    site = build({"CITATION.cff": _CFF, "docs/source/index.rst": _page("A")})
+    home = site.text("index.html")
+    box = re.search(r'<a class="repo-stats[^>]*>.*?</a>', home, re.DOTALL)
+    assert box is not None
+    assert 'href="https://github.com/example/demo.kit"' in box[0]
+    assert "Source on GitHub" in box[0]
+    assert "js-repo-stats" not in home
+
+
+def test_the_styles_of_the_theme_name_no_font_of_another_host(build: Build) -> None:
+    styles = build({"docs/source/index.rst": _page("A")}).text("_static/shibuya.css")
+    rules = re.findall(r"@font-face\s*\{[^{}]*\}", styles)
+    assert [rule for rule in rules if "//" in rule] == []
+    assert ".yue" in styles
+
+
 def test_a_site_brings_the_script_for_its_diagrams(
     build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
