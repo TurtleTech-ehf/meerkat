@@ -3,6 +3,14 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.6](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.5..v0.13.6) - 2027-01-02
+#### Bug Fixes
+- (**sphinx**) Give the address of a manual a final slash, and ask for sphinx-sitemap 2.9.1. Each address in the map of a site now leads to its page. - ([8f864d3](https://github.com/TurtleTech-ehf/meerkat/commit/8f864d3))
+- (**sphinx**) Give a Mermaid diagram the height of its drawing, up to 32rem. - ([d57e254](https://github.com/TurtleTech-ehf/meerkat/commit/d57e254))
+- (**sphinx**) Leave out the script of doxyrest that needs jQuery. The style sheet lights up the declaration that a link leads to. - ([c05b83e](https://github.com/TurtleTech-ehf/meerkat/commit/c05b83e))
+- (**site**) Send a content security policy with each page of the site. - ([67890e2](https://github.com/TurtleTech-ehf/meerkat/commit/67890e2))
+
+- - -
 ## [v0.13.5](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.4..v0.13.5) - 2027-01-02
 #### Bug Fixes
 - (**sphinx**) Keep the proportions of a picture that gives one side. The logo of a manual keeps its shape at the height that the theme gives it. - ([37e3490](https://github.com/TurtleTech-ehf/meerkat/commit/37e3490))
