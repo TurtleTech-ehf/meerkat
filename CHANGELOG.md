@@ -3,6 +3,11 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.5](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.4..v0.13.5) - 2027-01-02
+#### Bug Fixes
+- (**sphinx**) Keep the proportions of a picture that gives one side. The logo of a manual keeps its shape at the height that the theme gives it. - ([37e3490](https://github.com/TurtleTech-ehf/meerkat/commit/37e3490))
+
+- - -
 ## [v0.13.4](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.3..v0.13.4) - 2027-01-02
 #### Bug Fixes
 - (**cf-pages**) Allow the worker of MathJax and its tables in the content policy of a manual with formulas. A manual without MathJax keeps its narrow policy. - ([a21dba7](https://github.com/TurtleTech-ehf/meerkat/commit/a21dba7))
