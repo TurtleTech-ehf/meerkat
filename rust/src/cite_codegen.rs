@@ -311,7 +311,10 @@ public:
         const auto idx = static_cast<std::size_t>(key);
         if (idx >= {n}) return;
         if constexpr ({n} <= 64) {{
-            mask_.fetch_or(std::uint64_t{{1}} << idx, std::memory_order_relaxed);
+            const auto bit = std::uint64_t{{1}} << idx;
+            if ((mask_.load(std::memory_order_relaxed) & bit) == 0) {{
+                mask_.fetch_or(bit, std::memory_order_relaxed);
+            }}
         }} else {{
             std::lock_guard<std::mutex> lock(mu_);
             extra_[idx] = true;
@@ -523,7 +526,9 @@ static CITED_MASK: AtomicU64 = AtomicU64::new(ALWAYS_MASK);
 
 pub fn cite(key: CiteKey) {{
     let bit = 1u64 << (key as usize);
-    CITED_MASK.fetch_or(bit, Ordering::Relaxed);
+    if (CITED_MASK.load(Ordering::Relaxed) & bit) == 0 {{
+        CITED_MASK.fetch_or(bit, Ordering::Relaxed);
+    }}
 }}
 
 pub fn please_cite(key: CiteKey) {{
@@ -990,5 +995,28 @@ mod tests {
             assert!(generate_rust_module(&cfg).is_err(), "{name:?}");
             assert!(generate_python_module(&cfg).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn cite_reads_mask_before_writing() {
+        let cfg = manifest("base_paper", "demo.bib");
+        let cpp = generate_cpp_header(&cfg, None).unwrap();
+        let expected_cpp = concat!(
+            "            const auto bit = std::uint64_t{1} << idx;\n",
+            "            if ((mask_.load(std::memory_order_relaxed) & bit) == 0) {\n",
+            "                mask_.fetch_or(bit, std::memory_order_relaxed);\n",
+            "            }",
+        );
+        assert!(cpp.contains(expected_cpp));
+        assert!(!cpp.contains("mask_.fetch_or(std::uint64_t{1} << idx"));
+
+        let rust = generate_rust_module(&cfg).unwrap();
+        let expected_rust = concat!(
+            "    let bit = 1u64 << (key as usize);\n",
+            "    if (CITED_MASK.load(Ordering::Relaxed) & bit) == 0 {\n",
+            "        CITED_MASK.fetch_or(bit, Ordering::Relaxed);\n",
+            "    }",
+        );
+        assert!(rust.contains(expected_rust));
     }
 }
