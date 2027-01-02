@@ -1483,6 +1483,12 @@ def test_cf_pages_artifacts_opt_in_and_scoped(tmp_path: Path) -> None:
     for kind in ("script-src", "connect-src"):  # the script of the reading switch and its formatter
         assert "https://snapper.turtletech.us" in rules[kind].split()
         assert "https://app.snapper.turtletech.us" in rules[kind].split()
+    for kind in ("script-src", "font-src", "connect-src"):  # MathJax, its fonts and its tables
+        assert "https://cdn.jsdelivr.net" in rules[kind].split()
+    assert rules["worker-src"].split() == ["'self'", "blob:"]  # its worker for screen readers
+    without_formulas = cf_headers_content(allow_mathjax_cdn=False)
+    assert "cdn.jsdelivr.net" not in without_formulas
+    assert "blob:" not in without_formulas
 
     routes = json.loads(cf_routes_json_content())
     assert routes == {
