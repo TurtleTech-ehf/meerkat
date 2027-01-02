@@ -135,6 +135,8 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     )
     assert re.fullmatch(r"\d{4}, Ada Lovelace", config.copyright)
     assert (config.release, config.html_theme) == ("1.4.2", "shibuya")
+    assert config.html_baseurl == "https://demo.example/"
+    assert "<loc>https://demo.example/reference/units.html</loc>" in site.text("sitemap.xml")
     home, howto = site.text("index.html"), site.text("howto/index.html")
     assert '<link rel="canonical" href="https://demo.example/"' in home
     assert "custom.css" in home and "meerkat-site.css" in home

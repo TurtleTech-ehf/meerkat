@@ -166,6 +166,7 @@ def _on_config_inited(app: Any, config: Any) -> None:
     name = str(cff.get("title") or "").partition(":")[0]
     people = ", ".join(person_name(person) for person in cff.get("authors") or [])
     version = str(cff.get("version") or "")
+    address = str(cff.get("url") or "").rstrip("/")
     manifest = read_manifest(root / "meerkat.toml")
     antics = manifest.get("antics", {})
     snapshot = root / manifest.get("output", {}).get("json", "docs/source/_static/stats.json")
@@ -179,7 +180,7 @@ def _on_config_inited(app: Any, config: Any) -> None:
         "copyright": people and f"%Y, {people}",
         "version": version,
         "release": version,
-        "html_baseurl": str(cff.get("url") or ""),
+        "html_baseurl": address and f"{address}/",
         "html_favicon": static("favicon.svg", "favicon.ico", "favicon.png"),
         "html_css_files": [Path(name).name for name in [static("custom.css")] if name],
         "templates_path": [name for name in ["_templates"] if (here / name).is_dir()],
