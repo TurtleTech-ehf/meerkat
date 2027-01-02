@@ -122,7 +122,8 @@ settings here:
   and a path in ``rust_crates`` is relative to ``conf.py``. The first build compiles the program
   ``sphinx-rustdocgen`` in the version of the package, unless one is installed.
 * ``doxyrest`` and ``cpplexer`` are found in the environment that has the program ``doxyrest``,
-  when they stand behind ``meerkat.sphinx_site`` in the list.
+  when they stand behind ``meerkat.sphinx_site`` in the list. The pages leave out their script,
+  which needs jQuery, and the style sheet marks the target of a link.
 * ``sphinx_ookcite`` stops the build when it cannot read a collection within 25 seconds.
   It reads only files of the manual, so each build copies ``CITATION.cff`` of the repository beside
   ``conf.py``. A page names it with ``:cff: CITATION.cff``. Name the copy in ``.gitignore``.

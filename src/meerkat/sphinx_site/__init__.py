@@ -399,6 +399,12 @@ def _on_page_context(
     if "meerkat_head_tags" in context:
         context["metatags"] = context["meerkat_head_tags"] = context["metatags"] + icons
 
+    # The script of doxyrest asks for jQuery, which no page has. The style sheet marks a target.
+    context["script_files"] = [
+        script
+        for script in context["script_files"]
+        if Path(str(getattr(script, "filename", ""))).name != "target-highlight.js"
+    ]
     context["meerkat_services"] = _services(app, context["pathto"], pagename)
 
 

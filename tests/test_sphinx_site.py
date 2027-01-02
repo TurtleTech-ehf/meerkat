@@ -735,6 +735,15 @@ def test_a_site_brings_the_script_for_its_diagrams(
     assert site.text(name).endswith("export default globalThis.mermaid;\n")
 
 
+def test_a_page_leaves_out_the_script_that_asks_for_jquery(build: Build) -> None:
+    home = build(
+        {"docs/source/index.rst": _page("A")},
+        conf='html_js_files = ["target-highlight.js", "own.js"]\n',
+    ).text("index.html")
+    assert "target-highlight.js" not in home
+    assert home.count("own.js") == 1
+
+
 def test_the_citation_extension_gets_a_copy_of_the_citation(
     build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
