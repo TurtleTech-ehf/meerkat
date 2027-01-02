@@ -32,6 +32,9 @@ from meerkat.cf_pages import (
     cf_headers_content,
     cf_middleware_js_content,
     cf_routes_json_content,
+    harden_headers_csp,
+    harden_html_scripts,
+    harden_site_output,
 )
 from meerkat.files import atomic_write_bytes
 
@@ -53,6 +56,9 @@ __all__ = [
     "clip_description",
     "ecosystem_nav_links",
     "extract_page_description",
+    "harden_headers_csp",
+    "harden_html_scripts",
+    "harden_site_output",
     "image_dimensions",
     "inject_image_dimensions",
     "parse_citation_cff",
@@ -1026,6 +1032,7 @@ def setup(app: Any) -> dict[str, Any]:
     app.add_config_value("meerkat_security_pgp_key", DEFAULT_PGP_FINGERPRINT, "html")
     app.add_config_value("meerkat_security_sign", "auto", "html")
     app.add_config_value("meerkat_enforce_image_dimensions", True, "html")
+    app.add_config_value("meerkat_harden_scripts", True, "html")
     app.add_config_value("meerkat_write_cf_pages", False, "html")
     app.add_config_value("meerkat_cf_functions_dir", "", "html")
     app.add_config_value("meerkat_cf_routes_include", None, "html")
@@ -1454,6 +1461,8 @@ def _on_build_finished(app: Any, exception: BaseException | None) -> None:
         _write_cf_pages(app, outdir)
     if getattr(config, "meerkat_enforce_image_dimensions", True):
         _enforce_outdir_image_dimensions(outdir)
+    if getattr(config, "meerkat_harden_scripts", True):
+        harden_site_output(outdir)
     if not getattr(config, "meerkat_stamp_sitemap", True):
         return
     sitemap = outdir / "sitemap.xml"
