@@ -169,7 +169,10 @@ public:
         const auto idx = static_cast<std::size_t>(key);
         if (idx >= {n_entries}) return;
         if constexpr ({n_entries} <= 64) {{
-            mask_.fetch_or(std::uint64_t{{1}} << idx, std::memory_order_relaxed);
+            const auto bit = std::uint64_t{{1}} << idx;
+            if ((mask_.load(std::memory_order_relaxed) & bit) == 0) {{
+                mask_.fetch_or(bit, std::memory_order_relaxed);
+            }}
         }} else {{
             std::lock_guard<std::mutex> lock(mu_);
             extra_[idx] = true;
@@ -375,7 +378,9 @@ static CITED_MASK: AtomicU64 = AtomicU64::new(ALWAYS_MASK);
 
 pub fn cite(key: CiteKey) {{
     let bit = 1u64 << (key as usize);
-    CITED_MASK.fetch_or(bit, Ordering::Relaxed);
+    if (CITED_MASK.load(Ordering::Relaxed) & bit) == 0 {{
+        CITED_MASK.fetch_or(bit, Ordering::Relaxed);
+    }}
 }}
 
 pub fn reset() {{
