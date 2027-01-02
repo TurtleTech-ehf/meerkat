@@ -46,6 +46,9 @@ DEFAULT_MARKDOWN_ROUTES: tuple[tuple[str, str], ...] = (
     ("/index.html", "/llms.txt"),
 )
 
+# The reading switch loads its script from the first address and its formatter from the second.
+_SNAPPER = ("https://snapper.turtletech.us", "https://app.snapper.turtletech.us")
+
 _MAX_ROUTE_RULES = 100
 _MAX_ROUTE_RULE_LEN = 100
 
@@ -56,7 +59,7 @@ def _default_csp(*, allow_mathjax_cdn: bool = True) -> str:
         "'unsafe-inline'",
         "'wasm-unsafe-eval'",
         "https://antics-api.turtletech.us",
-        "https://snapper.turtletech.us",
+        *_SNAPPER,
     ]
     font_src = ["'self'", "data:"]
     if allow_mathjax_cdn:
@@ -68,7 +71,7 @@ def _default_csp(*, allow_mathjax_cdn: bool = True) -> str:
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https:",
         f"font-src {' '.join(font_src)}",
-        "connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us",
+        f"connect-src 'self' https://antics-api.turtletech.us {' '.join(_SNAPPER)}",
         "base-uri 'self'",
         "form-action 'self'",
         "frame-ancestors 'self'",

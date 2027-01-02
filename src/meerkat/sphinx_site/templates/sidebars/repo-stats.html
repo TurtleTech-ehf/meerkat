@@ -1,0 +1,13 @@
+{#- Names the repository. The theme's own version asks its host for two counts on every page. -#}
+{%- set hosts = {"github": "GitHub", "gitlab": "GitLab"} -%}
+{%- if source_type in hosts and source_user and source_repo -%}
+<a class="repo-stats flex items-center" href="https://{{ source_type }}.com/{{ source_user }}/{{ source_repo }}">
+  <span class="w-8 flex items-center justify-around shrink-0 text-3xl">
+    <iconify-icon icon="simple-icons:{{ source_type }}"></iconify-icon>
+  </span>
+  <span class="flex-grow px-2 break-all">
+    <strong>{{ source_repo }}</strong>
+    <span class="flex text-sm">Source on {{ hosts[source_type] }}</span>
+  </span>
+</a>
+{%- endif -%}

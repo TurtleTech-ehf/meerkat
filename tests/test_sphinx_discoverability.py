@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -1476,6 +1477,12 @@ def test_cf_pages_artifacts_opt_in_and_scoped(tmp_path: Path) -> None:
     assert "Cross-Origin-Opener-Policy: same-origin" in headers
     assert "No-Vary-Search:" in headers
     assert "Content-Signal:" in headers
+    policy = re.search(r"Content-Security-Policy: (.*)", headers)
+    assert policy is not None
+    rules = dict(rule.split(None, 1) for rule in policy[1].split("; ") if " " in rule)
+    for kind in ("script-src", "connect-src"):  # the script of the reading switch and its formatter
+        assert "https://snapper.turtletech.us" in rules[kind].split()
+        assert "https://app.snapper.turtletech.us" in rules[kind].split()
 
     routes = json.loads(cf_routes_json_content())
     assert routes == {
