@@ -116,6 +116,7 @@ A manual lists the extensions that only it needs beside ``meerkat.sphinx_site``.
 settings here:
 
 * ``sphinxcontrib.mermaid`` takes its script from the site itself, as the pages do with the fonts.
+  A diagram is as high as its drawing, up to 32rem.
 * ``sphinxcontrib.bibtex`` reads the file ``references.bib`` beside ``conf.py``.
 * ``sphinxcontrib_rust`` writes its pages to the folder ``crates`` beside ``conf.py`` in each build,
   and a path in ``rust_crates`` is relative to ``conf.py``. The first build compiles the program
