@@ -111,6 +111,7 @@ _CITATION = (
     "explanation/citation",
 )
 _REDIRECT = re.compile(r"""<meta\b[^>]*http-equiv=["']?refresh\b""", re.IGNORECASE)
+_FOREIGN_FONT = re.compile(r"""@font-face\s*\{[^{}]*url\(\s*["']?https?://[^{}]*\}""")
 
 
 def setup(app: Any) -> dict[str, Any]:
@@ -135,6 +136,7 @@ def setup(app: Any) -> dict[str, Any]:
     app.connect("html-collect-pages", _on_collect_pages)
     app.connect("html-page-context", _on_page_context, priority=700)
     app.connect("build-finished", _on_build_finished)
+    app.add_js_file("meerkat-icons.js", priority=100)  # before the script of the theme
     app.add_css_file("meerkat-site.css")
     if "sphinx_ookcite" in app.config.extensions:
         app.add_css_file("meerkat-ookcite.css")
@@ -428,11 +430,19 @@ def _services(app: Any, pathto: Callable[..., str], pagename: str = "") -> list[
 
 
 def _on_build_finished(app: Any, exception: BaseException | None) -> None:
-    """Write the text files, and make the error page work at an address of any depth."""
+    """Write the text files, and make the error page work at an address of any depth.
+
+    The theme's rule for a font of another host goes: a policy may refuse that host, and
+    the browser then reports the rule on every page.
+    """
     if exception is not None or app.builder.name not in {"html", "dirhtml"}:
         return
     _write_texts(app)
     _copy_api_pages(app)
+    theme = Path(app.outdir) / "_static" / "shibuya.css"
+    if theme.is_file():  # a project can name a theme of its own
+        styles = theme.read_text(encoding="utf-8")
+        theme.write_text(_FOREIGN_FONT.sub("", styles), encoding="utf-8")
     page = Path(app.outdir) / "404.html"
     text = page.read_text(encoding="utf-8")
     if app.config.html_baseurl and "<base " not in text:

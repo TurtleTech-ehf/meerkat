@@ -63,6 +63,8 @@ What each page gets
   browser out of the count.
 * The fonts Atkinson Hyperlegible Next and JetBrains Mono, from the site itself. A build
   downloads them once. A project with its own ``partials/webfonts.html`` keeps its fonts.
+* The sign of GitHub or GitLab, drawn from a file of the site. The box beside the text names
+  the repository. Neither asks another host for anything.
 * An error page that works at every address, ``llms.txt`` with the title, address and
   description of every page, and ``llms-full.txt`` with their sources.
 
