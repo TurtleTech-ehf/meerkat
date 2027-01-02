@@ -3,6 +3,11 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.4](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.3..v0.13.4) - 2027-01-02
+#### Bug Fixes
+- (**cf-pages**) Allow the worker of MathJax and its tables in the content policy of a manual with formulas. A manual without MathJax keeps its narrow policy. - ([a21dba7](https://github.com/TurtleTech-ehf/meerkat/commit/a21dba7))
+
+- - -
 ## [v0.13.3](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.2..v0.13.3) - 2027-01-02
 #### Bug Fixes
 - (**sphinx**) Draw the signs of a manual from a file of the site. The box beside the text names the repository, and no page asks an icon server or the GitHub interface. - ([f886cca](https://github.com/TurtleTech-ehf/meerkat/commit/f886cca))
