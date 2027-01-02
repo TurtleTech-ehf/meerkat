@@ -419,3 +419,23 @@ def test_generated_names_do_not_clash(tmp_path: Path) -> None:
     for namespace in ("class", "eon::new"):
         with pytest.raises(ValueError, match="namespace"):
             generate_cpp_header(cfg, namespace=namespace)
+
+
+def test_cite_reads_mask_before_writing(tmp_path: Path) -> None:
+    cfg = _load_sample(tmp_path)
+    cpp = generate_cpp_header(cfg)
+    assert (
+        "            const auto bit = std::uint64_t{1} << idx;\n"
+        "            if ((mask_.load(std::memory_order_relaxed) & bit) == 0) {\n"
+        "                mask_.fetch_or(bit, std::memory_order_relaxed);\n"
+        "            }"
+    ) in cpp
+    assert "mask_.fetch_or(std::uint64_t{1} << idx" not in cpp
+
+    rust = generate_rust_module(cfg)
+    assert (
+        "    let bit = 1u64 << (key as usize);\n"
+        "    if (CITED_MASK.load(Ordering::Relaxed) & bit) == 0 {\n"
+        "        CITED_MASK.fetch_or(bit, Ordering::Relaxed);\n"
+        "    }"
+    ) in rust
