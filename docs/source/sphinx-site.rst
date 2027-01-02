@@ -116,12 +116,14 @@ A manual lists the extensions that only it needs beside ``meerkat.sphinx_site``.
 settings here:
 
 * ``sphinxcontrib.mermaid`` takes its script from the site itself, as the pages do with the fonts.
+  A diagram is as high as its drawing, up to 32rem.
 * ``sphinxcontrib.bibtex`` reads the file ``references.bib`` beside ``conf.py``.
 * ``sphinxcontrib_rust`` writes its pages to the folder ``crates`` beside ``conf.py`` in each build,
   and a path in ``rust_crates`` is relative to ``conf.py``. The first build compiles the program
   ``sphinx-rustdocgen`` in the version of the package, unless one is installed.
 * ``doxyrest`` and ``cpplexer`` are found in the environment that has the program ``doxyrest``,
-  when they stand behind ``meerkat.sphinx_site`` in the list.
+  when they stand behind ``meerkat.sphinx_site`` in the list. The pages leave out their script,
+  which needs jQuery, and the style sheet marks the target of a link.
 * ``sphinx_ookcite`` stops the build when it cannot read a collection within 25 seconds.
   It reads only files of the manual, so each build copies ``CITATION.cff`` of the repository beside
   ``conf.py``. A page names it with ``:cff: CITATION.cff``. Name the copy in ``.gitignore``.

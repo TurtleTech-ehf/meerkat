@@ -26,6 +26,24 @@ article figure figcaption {
   margin: 0.75rem auto;
   line-height: 1.55;
 }
+/* A Mermaid diagram is as high as its drawing, and at most 32rem. */
+article pre.mermaid {
+  height: auto;
+}
+article pre.mermaid > svg {
+  height: auto;
+  max-height: 32rem;
+}
+/* A link to a declaration from doxyrest lights it up for two seconds. */
+.doxyrest-title-code-block:target > pre,
+.doxyrest-code-target:target + * {
+  animation: meerkat-target 2s;
+}
+@keyframes meerkat-target {
+  25% {
+    box-shadow: 0 0 0 0.35rem color-mix(in srgb, var(--sy-c-link) 45%, transparent);
+  }
+}
 /* Graphviz draws dark lines on a clear ground, which the dark theme turns round. */
 .dark .yue img.drawing {
   filter: invert(1) hue-rotate(180deg);
