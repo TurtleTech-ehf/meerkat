@@ -1577,3 +1577,28 @@ def test_image_dimensions_and_html_injection(tmp_path: Path) -> None:
     assert '<img alt="diag" src="_images/diagram.svg" width="400" height="200">' in html_out
 
 
+def test_a_given_size_brings_the_other_one_in_proportion(tmp_path: Path) -> None:
+    static = tmp_path / "_static"
+    static.mkdir()
+    (static / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 512, 512))
+    (static / "wide.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 288 56"></svg>', encoding="utf-8"
+    )
+
+    def sized(tag: str) -> str:
+        return inject_image_dimensions(tag, tmp_path, tmp_path)
+
+    assert sized('<img class="light-logo" src="_static/logo.png" alt="kit" height="28" />') == (
+        '<img class="light-logo" src="_static/logo.png" alt="kit" height="28" width="28" />'
+    )
+    assert sized('<img src="_static/wide.svg" height="28">') == (
+        '<img src="_static/wide.svg" height="28" width="144">'
+    )
+    assert sized('<img src="_static/wide.svg" width="144px">') == (
+        '<img src="_static/wide.svg" width="144px" height="28">'
+    )
+    # A share of the column says nothing about pixels, so the tag stays as it is.
+    for share in ('<img src="_static/logo.png" width="50%">', '<img src="_static/logo.png" height="auto">'):
+        assert sized(share) == share
+
+
