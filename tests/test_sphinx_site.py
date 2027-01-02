@@ -135,6 +135,8 @@ def test_the_project_files_set_up_the_site(build: Build) -> None:
     )
     assert re.fullmatch(r"\d{4}, Ada Lovelace", config.copyright)
     assert (config.release, config.html_theme) == ("1.4.2", "shibuya")
+    assert config.html_baseurl == "https://demo.example/"
+    assert "<loc>https://demo.example/reference/units.html</loc>" in site.text("sitemap.xml")
     home, howto = site.text("index.html"), site.text("howto/index.html")
     assert '<link rel="canonical" href="https://demo.example/"' in home
     assert "custom.css" in home and "meerkat-site.css" in home
@@ -731,6 +733,15 @@ def test_a_site_brings_the_script_for_its_diagrams(
     name = "_static/mermaid/mermaid@1/dist/mermaid.mjs"
     assert name in site.text("index.html").replace("%40", "@")
     assert site.text(name).endswith("export default globalThis.mermaid;\n")
+
+
+def test_a_page_leaves_out_the_script_that_asks_for_jquery(build: Build) -> None:
+    home = build(
+        {"docs/source/index.rst": _page("A")},
+        conf='html_js_files = ["target-highlight.js", "own.js"]\n',
+    ).text("index.html")
+    assert "target-highlight.js" not in home
+    assert home.count("own.js") == 1
 
 
 def test_the_citation_extension_gets_a_copy_of_the_citation(
