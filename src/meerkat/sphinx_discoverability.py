@@ -938,11 +938,18 @@ def _svg_dimensions(path: Path) -> tuple[int, int] | tuple[()]:
     return ()
 
 
+def _pixels(length: str) -> int:
+    """The pixels of a size attribute, or 0 when it gives a share or another unit."""
+    match = _SVG_LENGTH.match(length)
+    return round(float(match.group(1))) if match else 0
+
+
 def inject_image_dimensions(page_html: str, page_dir: Path, outdir: Path) -> str:
     """Add missing ``width`` and ``height`` HTML attributes to local ``<img>`` tags.
 
-    Preserves existing attributes and their order, leaves remote or data URIs
-    untouched, and rejects paths that escape ``outdir``.
+    A tag that gives one of the two gets the other in the proportions of the
+    picture. Preserves existing attributes and their order, leaves remote or data
+    URIs untouched, and rejects paths that escape ``outdir``.
     """
     root = Path(outdir).resolve()
     base_dir = Path(page_dir).resolve()
@@ -976,11 +983,16 @@ def inject_image_dimensions(page_html: str, page_dir: Path, outdir: Path) -> str
         if not dims:
             return match.group(0)
         width, height = dims
-        additions: list[str] = []
-        if not has_width:
-            additions.append(f'width="{width}"')
-        if not has_height:
-            additions.append(f'height="{height}"')
+        if has_width or has_height:
+            given = _pixels(attrs["width"] if has_width else attrs["height"])
+            if not given:
+                return match.group(0)
+            if has_width:
+                additions = [f'height="{max(1, round(given * height / width))}"']
+            else:
+                additions = [f'width="{max(1, round(given * width / height))}"']
+        else:
+            additions = [f'width="{width}"', f'height="{height}"']
         trimmed = attrs_text.rstrip()
         trailing = attrs_text[len(trimmed) :]
         suffix = f" {' '.join(additions)}"
