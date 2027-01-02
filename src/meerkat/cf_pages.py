@@ -49,6 +49,9 @@ DEFAULT_MARKDOWN_ROUTES: tuple[tuple[str, str], ...] = (
 # The reading switch loads its script from the first address and its formatter from the second.
 _SNAPPER = ("https://snapper.turtletech.us", "https://app.snapper.turtletech.us")
 
+# MathJax loads its script, its fonts and the tables for screen readers from here.
+_MATHJAX = "https://cdn.jsdelivr.net"
+
 _MAX_ROUTE_RULES = 100
 _MAX_ROUTE_RULE_LEN = 100
 
@@ -62,16 +65,21 @@ def _default_csp(*, allow_mathjax_cdn: bool = True) -> str:
         *_SNAPPER,
     ]
     font_src = ["'self'", "data:"]
+    connect_src = ["'self'", "https://antics-api.turtletech.us", *_SNAPPER]
+    workers: list[str] = []
     if allow_mathjax_cdn:
-        script_src.append("https://cdn.jsdelivr.net")
-        font_src.append("https://cdn.jsdelivr.net")
+        for sources in (script_src, font_src, connect_src):
+            sources.append(_MATHJAX)
+        # The page starts the worker that prepares formulas for a screen reader from a blob address.
+        workers.append("worker-src 'self' blob:")
     directives = [
         "default-src 'self'",
         f"script-src {' '.join(script_src)}",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https:",
         f"font-src {' '.join(font_src)}",
-        f"connect-src 'self' https://antics-api.turtletech.us {' '.join(_SNAPPER)}",
+        f"connect-src {' '.join(connect_src)}",
+        *workers,
         "base-uri 'self'",
         "form-action 'self'",
         "frame-ancestors 'self'",
