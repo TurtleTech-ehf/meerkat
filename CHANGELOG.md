@@ -3,6 +3,12 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.3](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.2..v0.13.3) - 2027-01-02
+#### Bug Fixes
+- (**sphinx**) Draw the signs of a manual from a file of the site. The box beside the text names the repository, and no page asks an icon server or the GitHub interface. - ([f886cca](https://github.com/TurtleTech-ehf/meerkat/commit/f886cca))
+- (**cf-pages**) Allow the address that serves the formatter of the reading switch in the content policy. - ([3925f41](https://github.com/TurtleTech-ehf/meerkat/commit/3925f41))
+
+- - -
 ## [v0.13.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.1..v0.13.2) - 2027-01-02
 #### Performance
 - (**codegen-cite**) Read the citation mask before setting the bit in generated C++ and Rust citation registries so repeated calls skip exclusive cache-line writes. - ([9991e4c](https://github.com/TurtleTech-ehf/meerkat/commit/9991e4c))
