@@ -3,6 +3,13 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.14.0](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.6..v0.14.0) - 2027-01-02
+#### Features
+- (**sphinx**) Add post-build SHA-384 subresource integrity hashes on local static scripts and replace unsafe-inline in script-src with exact SHA-256 digests of executable inline scripts. - ([8062e2d](https://github.com/TurtleTech-ehf/meerkat/commit/8062e2d))
+#### CI & Automation
+- (**docs**) Keep the assembled site of each build. - ([f7744bb](https://github.com/TurtleTech-ehf/meerkat/commit/f7744bb))
+
+- - -
 ## [v0.13.6](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.5..v0.13.6) - 2027-01-02
 #### Bug Fixes
 - (**sphinx**) Give the address of a manual a final slash, and ask for sphinx-sitemap 2.9.1. Each address in the map of a site now leads to its page. - ([8f864d3](https://github.com/TurtleTech-ehf/meerkat/commit/8f864d3))
