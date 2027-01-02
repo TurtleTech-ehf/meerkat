@@ -3,6 +3,17 @@
 All notable changes to `TurtleTech-ehf/meerkat` are documented here.
 
 - - -
+## [v0.13.2](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.1..v0.13.2) - 2027-01-02
+#### Performance
+- (**codegen-cite**) Read the citation mask before setting the bit in generated C++ and Rust citation registries so repeated calls skip exclusive cache-line writes. - ([9991e4c](https://github.com/TurtleTech-ehf/meerkat/commit/9991e4c))
+#### Security
+- (**site**) Upgrade to SvelteKit 3.7.0 and Vite 8. - ([107174d](https://github.com/TurtleTech-ehf/meerkat/commit/107174d))
+#### Bug Fixes
+- (**site**) Declare PUBLIC_MEERKAT_VERSION via defineEnvVars for SvelteKit 3. - ([afc5705](https://github.com/TurtleTech-ehf/meerkat/commit/afc5705))
+#### CI & Automation
+- (**macos**) Drop develop from push branches to avoid duplicate PR runs. - ([ec5e915](https://github.com/TurtleTech-ehf/meerkat/commit/ec5e915))
+
+- - -
 ## [v0.13.1](https://github.com/TurtleTech-ehf/meerkat/compare/v0.13.0..v0.13.1) - 2027-01-01
 #### Bug Fixes
 - (**site**) Serve the same local fonts on the landing page and in the manual. Each font is fetched once. - ([f98544e](https://github.com/TurtleTech-ehf/meerkat/commit/f98544e))
