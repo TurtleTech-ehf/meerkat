@@ -844,6 +844,25 @@ def test_pinned_files_are_the_named_ones(tmp_path: Path, monkeypatch: pytest.Mon
             pins.write_pinned(pin, tmp_path / "other")
 
 
+def test_the_logo_of_a_manual_keeps_its_proportions(build: Build) -> None:
+    site = build(
+        {
+            "CITATION.cff": _CFF,
+            "meerkat.toml": _TOML,
+            "docs/source/index.rst": _page("Demo kit", "What the kit does."),
+            "docs/source/logo.png": _PNG_1200_BY_630,
+        },
+        conf='html_logo = "logo.png"\n',
+    )
+    assert site.warnings == ""
+    logos = re.findall(r'<img class="(?:light|dark)-logo"[^>]*>', site.text("index.html"))
+    assert logos
+    for logo in logos:
+        # The theme gives the height. 1200 by 630 points at 28 high are 53 wide.
+        assert 'height="28"' in logo
+        assert 'width="53"' in logo
+
+
 def test_sphinx_site_emits_sota_discovery_webmcp_and_image_dimensions(build: Build) -> None:
     site = build(
         {
