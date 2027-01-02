@@ -8,8 +8,17 @@ RFC 9110 ``Accept: text/markdown`` negotiation and fail-closed
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import html
 import json
+import os
+import re
+from pathlib import Path
 from typing import Mapping, Sequence
+from urllib.parse import unquote
+
+from meerkat.files import atomic_write_bytes
 
 __all__ = [
     "DEFAULT_CONTENT_SIGNAL",
@@ -19,6 +28,10 @@ __all__ = [
     "cf_headers_content",
     "cf_middleware_js_content",
     "cf_routes_json_content",
+    "fingerprinted_static_paths",
+    "harden_headers_csp",
+    "harden_html_scripts",
+    "harden_site_output",
 ]
 
 DEFAULT_CONTENT_SIGNAL = "ai-train=yes, search=yes, ai-input=yes"
@@ -55,15 +68,41 @@ _MATHJAX = "https://cdn.jsdelivr.net"
 _MAX_ROUTE_RULES = 100
 _MAX_ROUTE_RULE_LEN = 100
 
+_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_ATTR_RE = re.compile(
+    r"""([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"""
+)
+_EXECUTABLE_SCRIPT_TYPES = frozenset(
+    {
+        "",
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "module",
+    }
+)
+_FINGERPRINTED_ASSET_RE = re.compile(r"\.[0-9a-f]{8,}\.(?:css|js)$", re.IGNORECASE)
+_CSP_HEADER_RE = re.compile(r"^([ \t]*Content-Security-Policy:[ \t]*)(.+)$", re.IGNORECASE | re.MULTILINE)
 
-def _default_csp(*, allow_mathjax_cdn: bool = True) -> str:
-    script_src = [
-        "'self'",
-        "'unsafe-inline'",
-        "'wasm-unsafe-eval'",
-        "https://antics-api.turtletech.us",
-        *_SNAPPER,
-    ]
+
+def _default_csp(
+    *,
+    allow_mathjax_cdn: bool = True,
+    script_hashes: Sequence[str] | None = None,
+) -> str:
+    script_src = ["'self'"]
+    if script_hashes is None:
+        script_src.append("'unsafe-inline'")
+    else:
+        script_src.extend(script_hashes)
+    script_src.extend(
+        [
+            "'wasm-unsafe-eval'",
+            "https://antics-api.turtletech.us",
+            *_SNAPPER,
+        ]
+    )
     font_src = ["'self'", "data:"]
     connect_src = ["'self'", "https://antics-api.turtletech.us", *_SNAPPER]
     workers: list[str] = []
@@ -94,6 +133,7 @@ def cf_headers_content(
     content_signal: str = DEFAULT_CONTENT_SIGNAL,
     csp: str | None = None,
     allow_mathjax_cdn: bool = True,
+    script_hashes: Sequence[str] | None = None,
     extra_rules: str = "",
 ) -> str:
     """Build a Cloudflare Pages ``_headers`` file for a Sphinx site.
@@ -101,7 +141,11 @@ def cf_headers_content(
     Pass ``csp=""`` to omit ``Content-Security-Policy``; pass ``csp=None``
     for the default Sphinx-compatible policy.
     """
-    policy = _default_csp(allow_mathjax_cdn=allow_mathjax_cdn) if csp is None else csp.strip()
+    policy = (
+        _default_csp(allow_mathjax_cdn=allow_mathjax_cdn, script_hashes=script_hashes)
+        if csp is None
+        else csp.strip()
+    )
     signal = str(content_signal or DEFAULT_CONTENT_SIGNAL).strip()
     global_lines = [
         "/*",
@@ -389,3 +433,172 @@ def cf_middleware_js_content(
         "  });\n"
         "}\n"
     )
+
+
+def _parse_script_attrs(attr_text: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for match in _SCRIPT_ATTR_RE.finditer(attr_text):
+        key = match.group(1).lower()
+        val = (
+            match.group(2)
+            if match.group(2) is not None
+            else (match.group(3) if match.group(3) is not None else (match.group(4) or ""))
+        )
+        attrs[key] = html.unescape(val)
+    return attrs
+
+
+def harden_html_scripts(outdir: Path) -> list[str]:
+    """Attach SHA-384 SRI to local ``<script src>`` tags and collect inline script hashes."""
+    root = Path(outdir).resolve()
+    sri_cache: dict[Path, str] = {}
+    inline_hashes: set[str] = set()
+
+    for dirpath, _, filenames in os.walk(root):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(root)
+        if rel_dir.parts and rel_dir.parts[0] in {"_static", "_sources"}:
+            continue
+        for filename in sorted(filenames):
+            if not filename.endswith(".html"):
+                continue
+            page = here / filename
+            try:
+                original = page.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+
+            def replace(match: re.Match[str], page_dir: Path = here) -> str:
+                attrs_text = match.group(1)
+                body = match.group(2)
+                attrs = _parse_script_attrs(attrs_text)
+                if "src" not in attrs:
+                    script_type = attrs.get("type", "").split(";", 1)[0].strip().lower()
+                    if script_type in _EXECUTABLE_SCRIPT_TYPES and body:
+                        digest = base64.b64encode(
+                            hashlib.sha256(body.encode("utf-8")).digest()
+                        ).decode("ascii")
+                        inline_hashes.add(f"'sha256-{digest}'")
+                    return match.group(0)
+                src = attrs.get("src", "").strip()
+                if not src or src.startswith(("http://", "https://", "//", "data:", "blob:")):
+                    return match.group(0)
+                clean_src = unquote(src.split("?", 1)[0].split("#", 1)[0])
+                if not clean_src:
+                    return match.group(0)
+                target = (
+                    root / clean_src.lstrip("/")
+                    if clean_src.startswith("/")
+                    else page_dir / clean_src
+                )
+                try:
+                    resolved = target.resolve()
+                except OSError:
+                    return match.group(0)
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    return match.group(0)
+                integrity = sri_cache.get(resolved)
+                if integrity is None:
+                    integrity = "sha384-" + base64.b64encode(
+                        hashlib.sha384(resolved.read_bytes()).digest()
+                    ).decode("ascii")
+                    sri_cache[resolved] = integrity
+                if "integrity" in attrs:
+                    if attrs["integrity"] == integrity:
+                        return match.group(0)
+                    updated_attrs = re.sub(
+                        r"""\bintegrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)""",
+                        f'integrity="{integrity}"',
+                        attrs_text,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    return f"<script{updated_attrs}>{body}</script>"
+                return f'<script{attrs_text} integrity="{integrity}">{body}</script>'
+
+            updated = _SCRIPT_TAG_RE.sub(replace, original)
+            if updated != original:
+                atomic_write_bytes(page, updated.encode("utf-8"))
+
+    return sorted(inline_hashes)
+
+
+def fingerprinted_static_paths(outdir: Path) -> list[str]:
+    """Return site-root paths for content-hashed CSS/JS assets under ``_static``."""
+    root = Path(outdir).resolve()
+    static_dir = root / "_static"
+    if not static_dir.is_dir():
+        return []
+    found: list[str] = []
+    for asset in sorted(static_dir.rglob("*")):
+        if asset.is_file() and _FINGERPRINTED_ASSET_RE.search(asset.name):
+            found.append("/" + asset.relative_to(root).as_posix())
+    return found
+
+
+def harden_headers_csp(
+    headers_text: str,
+    script_hashes: Sequence[str],
+    *,
+    fingerprinted_paths: Sequence[str] = (),
+) -> str:
+    """Replace ``'unsafe-inline'`` in ``script-src`` with exact SHA-256 hashes and pin hashed assets."""
+    hashes = list(dict.fromkeys(script_hashes))
+
+    def rewrite_policy(match: re.Match[str]) -> str:
+        prefix, policy = match.group(1), match.group(2)
+        directives = [d.strip() for d in policy.split(";") if d.strip()]
+        out_directives: list[str] = []
+        for directive in directives:
+            parts = directive.split()
+            if parts and parts[0].lower() == "script-src":
+                filtered = [tok for tok in parts[1:] if tok.lower() != "'unsafe-inline'"]
+                new_tokens: list[str] = []
+                inserted = False
+                for tok in filtered:
+                    new_tokens.append(tok)
+                    if not inserted and tok.lower() == "'self'":
+                        for h in hashes:
+                            if h not in filtered:
+                                new_tokens.append(h)
+                        inserted = True
+                if not inserted:
+                    for h in hashes:
+                        if h not in new_tokens:
+                            new_tokens.append(h)
+                out_directives.append("script-src " + " ".join(new_tokens))
+            else:
+                out_directives.append(directive)
+        return prefix + "; ".join(out_directives)
+
+    rewritten = _CSP_HEADER_RE.sub(rewrite_policy, headers_text)
+    existing_headings = {line.strip() for line in rewritten.splitlines() if line and not line[0].isspace()}
+    additions: list[str] = []
+    for asset_path in fingerprinted_paths:
+        if asset_path in existing_headings:
+            continue
+        additions.append(
+            f"{asset_path}\n"
+            "  ! Cache-Control\n"
+            "  Cache-Control: public, max-age=31536000, immutable"
+        )
+    if additions:
+        rewritten = rewritten.rstrip("\n") + "\n\n" + "\n\n".join(additions) + "\n"
+    return rewritten
+
+
+def harden_site_output(outdir: Path) -> list[str]:
+    """Attach script SRI hashes across ``outdir`` and harden ``_headers`` when present."""
+    root = Path(outdir)
+    hashes = harden_html_scripts(root)
+    headers_path = root / "_headers"
+    if headers_path.is_file():
+        original = headers_path.read_text(encoding="utf-8")
+        updated = harden_headers_csp(
+            original,
+            hashes,
+            fingerprinted_paths=fingerprinted_static_paths(root),
+        )
+        if updated != original:
+            atomic_write_bytes(headers_path, updated.encode("utf-8"))
+    return hashes

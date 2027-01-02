@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -1516,10 +1517,36 @@ def test_cf_pages_artifacts_opt_in_and_scoped(tmp_path: Path) -> None:
     app.config.meerkat_write_cf_pages = True
     fn_dir = tmp_path / "custom-fn"
     app.config.meerkat_cf_functions_dir = str(fn_dir)
+    static_dir = Path(app.outdir) / "_static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    app_js = b"console.log('meerkat');\n"
+    (static_dir / "app.js").write_bytes(app_js)
+    (static_dir / "mystnb.11b39860a7a0cbfd.css").write_text("body{}\n", encoding="utf-8")
+    inline_code = "window.__theme='dark';"
+    (Path(app.outdir) / "index.html").write_text(
+        f"<!doctype html><html><head><script>{inline_code}</script>"
+        '<script type="application/ld+json">{"@type":"WebPage"}</script>'
+        '<script src="_static/app.js?v=123"></script>'
+        '<script defer src="https://antics-api.turtletech.us/antics.js"></script>'
+        "</head><body></body></html>",
+        encoding="utf-8",
+    )
     _callback(app, "build-finished")(app, None)
     assert (Path(app.outdir) / "_headers").is_file()
     assert (Path(app.outdir) / "_routes.json").is_file()
     assert (fn_dir / "_middleware.js").is_file()
+    rendered_html = (Path(app.outdir) / "index.html").read_text(encoding="utf-8")
+    expected_sri = "sha384-" + base64.b64encode(hashlib.sha384(app_js).digest()).decode("ascii")
+    assert f'<script src="_static/app.js?v=123" integrity="{expected_sri}"></script>' in rendered_html
+    assert '<script defer src="https://antics-api.turtletech.us/antics.js"></script>' in rendered_html
+    rendered_headers = (Path(app.outdir) / "_headers").read_text(encoding="utf-8")
+    expected_hash = "'sha256-" + base64.b64encode(hashlib.sha256(inline_code.encode("utf-8")).digest()).decode("ascii") + "'"
+    csp_line = re.search(r"Content-Security-Policy: (.*)", rendered_headers)
+    assert csp_line is not None
+    script_src_rule = dict(rule.split(None, 1) for rule in csp_line[1].split("; ") if " " in rule)["script-src"]
+    assert expected_hash in script_src_rule.split()
+    assert "'unsafe-inline'" not in script_src_rule.split()
+    assert "/_static/mystnb.11b39860a7a0cbfd.css\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable" in rendered_headers
 
 
 def test_image_dimensions_and_html_injection(tmp_path: Path) -> None:
